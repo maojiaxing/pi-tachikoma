@@ -1,0 +1,521 @@
+# pi-cockpit Agent Suite 实施计划
+
+配套文档：[设计稿](agent-suite-design.md)。设计稿回答"做成什么样"，本文回答"按什么顺序改哪些文件、怎么命名、怎么验收"。
+
+本文基于 pi-cockpit 1.0.0、Pi 1.6.0、Node 24.16.0 的现状编写。文中出现的现有文件、测试名、标识符都来自当前代码。
+
+## 0. 已确认的前提
+
+| 决定 | 内容 |
+| --- | --- |
+| 抽象 | 功能（`AgentExecutor`）和展示（`AgentPresenter`）同时抽象，两个后端各自实现 |
+| Herdr 后端 | 与现在相同：调 `hc` 命令开终端进程。在 Herdr 里子 agent 和 teammate 都开终端 |
+| 进程内后端 | 新做，含 agent 面板、转录查看器、workflow 视图 |
+| 顺序 | 重构 → 子 agent → fork/嵌套/worktree → Team → Workflow → 收尾 |
+| Workflow | 按 Claude Code 实现，不做 Herdr 侧视图 |
+| tintinweb | 完全不引用代码，只参考思路 |
+
+开工前需要你点头的三件事，都会改动本机状态：
+
+1. 在本目录 `git init` 并提交基线。现在这里不是 git 仓库，没有回滚手段。
+2. 把入口文件 `extensions/index.ts` 改名为 `extensions/context-meter.ts`（见第 2 节）。
+3. 期 1 结束时从 `~/.pi/agent/settings.json` 的 `packages` 里移除 `npm:@tintinweb/pi-subagents`，改之前备份。
+
+## 1. 工作方式
+
+### 1.1 这个目录是线上安装
+
+`~/.pi/agent/extensions/pi-cockpit` 就是 Pi 正在加载的扩展。在这里改坏一个文件，下一次 `/reload` 或新会话就会受影响。所以：
+
+- **在另一个目录开发。** 基线提交后，用 `git worktree add` 在 `~/.pi` 之外建工作副本，开发和测试都在那里做。测试找不到 Pi 时设置 `PI_PKG_ROOT`（README 已说明）。
+- **每期验收后才合回本目录。** 合并前本目录保持在上一个验收过的状态。
+- **期 1 带一个临时开关** `PI_COCKPIT_AGENT_SUITE=1`。不设时走现有的 `core_subagent*` 和三选一路由；设了才启用新接口。期 1 验收后删除开关和旧路径，不长期保留两套。
+
+### 1.2 提交规则
+
+- **先搬后改。** 移动和改名单独提交，不夹带行为变化；这类提交的验收标准是测试结果与搬之前完全一致。
+- **每个提交都能通过 `npm test`。** 不留"下一个提交再修"的中间状态。
+- **不为格式而改。** 现有代码用制表符缩进、双引号、分号、长行，新代码照此写，不整体重排。
+- 提交说明写清是"搬移""改名""行为变化"中的哪一种。
+
+### 1.3 每步的验证命令
+
+```bash
+npm test                    # 默认回归
+npm run typecheck           # 重构期新增，见 R0
+npm pack --dry-run          # 发布内容检查
+node --experimental-strip-types scripts/check-core-lifecycle.mts --run     # 改动 Herdr 后端时
+node --experimental-strip-types scripts/check-core-gui.mts --run           # 改动侧栏或标签时
+node --experimental-strip-types scripts/check-core-coexistence.mts --run   # 改动路由或 compat 时
+```
+
+后三个是现有的手动系统检查，需要真实的 Core 和 Herdr App。
+
+## 2. 目标目录结构
+
+```text
+pi-cockpit/
+├─ package.json
+├─ tsconfig.json               只用于类型检查
+├─ extensions/                 Pi 入口。每个文件只调用 src 里的一个 register 函数
+│  ├─ context-meter.ts         原 index.ts
+│  ├─ footer.ts
+│  ├─ command-aliases.ts
+│  └─ agents.ts
+├─ src/
+│  ├─ hud/                     context-meter.ts  footer.ts
+│  ├─ commands/                aliases.ts（/clear /exit；期 4 加 /effort）
+│  ├─ shared/                  legacy-names.ts  atomic-file.ts  file-lock.ts  redact.ts
+│  └─ agents/
+│     ├─ contracts.ts          两个抽象、用户操作、视图类型。只有类型
+│     ├─ suite.ts              组合根：选后端，装配，注册工具和命令
+│     ├─ settings.ts           设置和环境变量
+│     ├─ domain/               与后端无关的核心层
+│     │  ├─ definitions.ts     builtin-definitions.ts
+│     │  ├─ policy.ts          模型、工具集、信任、深度、并发
+│     │  ├─ registry.ts        运行登记和状态机
+│     │  ├─ notifications.ts   结果送达父会话
+│     │  ├─ view-model.ts      生成 SuiteSnapshot
+│     │  ├─ mailbox.ts
+│     │  ├─ worktree.ts                                   期 2
+│     │  ├─ task-board.ts  team.ts                        期 3
+│     │  └─ workflow/  engine.ts worker.ts journal.ts
+│     │               script-meta.ts output-schema.ts saved-workflows.ts   期 4
+│     ├─ backends/
+│     │  ├─ select-backend.ts
+│     │  ├─ in-process/
+│     │  │  ├─ executor.ts  session-factory.ts  child-session-context.ts
+│     │  │  ├─ presenter.ts
+│     │  │  └─ ui/  glyphs.ts agent-panel.ts transcript-viewer.ts
+│     │  │         background-list.ts cards.ts
+│     │  │         task-list.ts                            期 3
+│     │  │         workflow-view.ts workflow-approval.ts   期 4
+│     │  └─ herdr/
+│     │     ├─ executor.ts  hc-cli.ts  terminal-ownership.ts  monitor.ts
+│     │     │  launch.ts  resume.ts  credential-bootstrap.ts  protocol.ts
+│     │     ├─ presenter.ts
+│     │     └─ child/  main.ts  extension.ts
+│     ├─ tools/                agent.ts send-message.ts task-stop.ts list-agents.ts
+│     │                        worktree.ts（期 2） task-board.ts（期 3） workflow.ts（期 4）
+│     ├─ commands/             agents.ts tasks.ts list-agents.ts agent-backend.ts
+│     │                        subtask.ts（期 2） workflows.ts（期 4）
+│     └─ routing/              provenance.ts foreign-tool-gate.ts
+├─ skills/workflow-authoring/SKILL.md                     期 4
+├─ workflows/deep-research.js                             期 4
+├─ herdr/                      Herdr App 模块，不动
+├─ compat/herdr/               不动，期 5 评估
+├─ tests/
+│  ├─ support/                 harness.mts fake-timers.mts fake-hc.mts fixtures/
+│  ├─ architecture.test.mts    依赖方向和命名检查
+│  ├─ hud/  commands/
+│  └─ agents/  domain/ contract/ in-process/ herdr/ tools/ commands/ routing/
+├─ scripts/                    只放手动运行的脚本：check-*.mts install-*.mts
+└─ docs/
+```
+
+核心层的目录叫 `domain/` 而不是 `core/`：现有代码里 "Core" 一直指 Herdr Core（`core.ts`、`CoreRun`、`hc`），两个含义放在一起会读错。
+
+### 2.1 依赖方向
+
+| 模块 | 可以依赖 | 不可以依赖 |
+| --- | --- | --- |
+| `extensions/*` | `src/*` 的 register 函数 | 任何实现细节 |
+| `agents/contracts.ts` | 无 | 一切 |
+| `agents/domain/*` | `contracts.ts`、`shared/`、`settings.ts` | `backends/`、`tools/`、`commands/`、Pi TUI |
+| `agents/backends/in-process/*` | `contracts.ts`、`domain/` 的类型、`shared/` | `backends/herdr/` |
+| `agents/backends/herdr/*` | 同上 | `backends/in-process/` |
+| `backends/*/ui/*` | 本后端的展示器、`contracts.ts` | 执行器、`domain/` 的可变状态 |
+| `agents/tools/*`、`agents/commands/*` | `suite.ts` 暴露的接口、`contracts.ts` | `backends/` |
+| `agents/suite.ts` | 以上全部 | - |
+
+`tests/architecture.test.mts` 扫描 `import` 语句强制这张表，违反即测试失败。
+
+### 2.2 现有文件的去向
+
+| 现有文件 | 去向 | 方式 |
+| --- | --- | --- |
+| `extensions/index.ts` | 实现到 `src/hud/context-meter.ts`，入口改名 `extensions/context-meter.ts` | 搬移 |
+| `extensions/footer.ts` | 实现到 `src/hud/footer.ts`，入口保留 | 搬移 |
+| `extensions/command-aliases.ts` | 实现到 `src/commands/aliases.ts`，入口保留 | 搬移 |
+| `extensions/agents.ts` | 入口保留变薄；路由逻辑到 `src/agents/routing/`，期 1 末尾收缩 | 搬移，后改 |
+| `extensions/agents/backends.ts` | `src/agents/routing/provenance.ts` | 搬移 |
+| `extensions/agents/core.ts` | 拆成 `backends/herdr/` 下 6 个文件；角色发现到 `domain/definitions.ts`；结果送达到 `domain/notifications.ts` | 拆分 |
+| `extensions/agents/core-protocol.ts` | `backends/herdr/protocol.ts`；`redactDiagnostic` 到 `shared/redact.ts` | 搬移 |
+| `extensions/agents/core-bootstrap.ts` | `backends/herdr/credential-bootstrap.ts` | 搬移 |
+| `extensions/agents/core-child.ts` | `backends/herdr/child/main.ts` | 搬移 |
+| `extensions/agents/core-child-extension.ts` | `backends/herdr/child/extension.ts` | 搬移 |
+| `scripts/regression-*.test.mts` | `tests/` 下对应目录，见 6.2 | 搬移 |
+| `scripts/test-harness.mts` | `tests/support/harness.mts`、`fake-timers.mts` | 拆分 |
+| `scripts/check-*.mts`、`install-herdr-panel.mts` | 留在 `scripts/` | 只改 import 路径 |
+| `herdr/`、`compat/`、`docs/` | 不动 | - |
+
+`core.ts` 的拆分边界：
+
+| 新文件 | 承接的现有内容 |
+| --- | --- |
+| `hc-cli.ts` | `nativeBinding`、`coreCommand`、`missingTerminal`：`hc` 的调用和错误分类 |
+| `terminal-ownership.ts` | `ownedTerminal`、`resolveTarget`：按启动 ID 和所有权标签确认终端 |
+| `monitor.ts` | `startMonitor`：轮询、退出确认、清理、结果缓存 |
+| `launch.ts` | `launch` 的准备和派发：准入名额、模型和工具校验、写启动文件、`hc run` |
+| `resume.ts` | 恢复工具里的校验：会话归属、互斥锁、上一次是否确认退出 |
+| `executor.ts` | 运行时状态（`runtimeFor`、跨 `/reload` 的全局表）和 `AgentExecutor` 的实现 |
+
+搬移对旧会话的恢复没有影响：`childExtensionPath` 每次启动都用 `import.meta.url` 重新计算（`core.ts` 第 307 行），不读旧启动文件里存的路径。
+
+## 3. 命名规范
+
+### 3.1 文件和目录
+
+- 一律 kebab-case：`agent-panel.ts`、`select-backend.ts`。
+- 文件名说明它导出什么。不用 `utils.ts`、`helpers.ts`、`common.ts`、`misc.ts`，也不建只做转发的 `index.ts`。
+- 一个文件一个主题。超过约 300 行或出现第二个主题时拆分。
+- 测试文件与源文件路径对应：`src/agents/domain/registry.ts` 对 `tests/agents/domain/registry.test.mts`。
+- 手动脚本以动词开头：`check-*.mts`、`install-*.mts`。
+- 相对导入带 `.ts` 扩展名（`--experimental-strip-types` 的要求，现有代码已如此），类型用 `import type`。
+- 只有 Pi 要求的入口（`extensions/*.ts`、`child/extension.ts`）用默认导出，其余全部具名导出。
+
+### 3.2 领域词汇
+
+同一个概念只用一个词，代码、注释、文档一致。
+
+| 用这个词 | 含义 | 不要用 |
+| --- | --- | --- |
+| agent | 任何被派生出来的会话的统称 | child、worker |
+| subagent | 普通子 agent，结果返回调用者 | - |
+| fork | 继承完整对话的子 agent | clone |
+| teammate / lead / team | team 成员 / 主会话 / 一个会话的 team | member、leader |
+| definition | agent 定义文件解析后的结果 | role（现有 `CoreRole`） |
+| backend | 进程内或 Herdr | host、runtime |
+| executor / presenter | 功能抽象 / 展示抽象的实现 | runner、renderer |
+| snapshot / view | 展示用的只读数据 | state、model |
+| mailbox / inbox / message | 邮箱机制 / 某个 agent 的收件文件 / 一条消息 | queue、mail |
+| task | 任务列表里的一项 | todo、job |
+| background entry | `/tasks` 里的一行（agent 或 workflow 运行） | task（避免与上一行混淆） |
+| workflow / run / phase | 脚本 / 脚本的一次执行 / 进度分组 | job、stage |
+| terminal | Herdr Core 的终端 | pane（pane 是 Herdr App 的界面概念） |
+
+"Core" 只指 Herdr Core 这个产品。现有的 `Core*` 标识符在重构期改成 `Herdr*`（见 3.6）。
+
+Claude Code 的 `TaskStop` 接受 agent 和 workflow 运行，`task_id` 这个参数名照搬，但内部类型叫 `StopTarget`，不叫 task。
+
+### 3.3 类型
+
+PascalCase，接口不加 `I` 前缀。后缀有固定含义：
+
+| 后缀 | 含义 | 例子 |
+| --- | --- | --- |
+| `*Spec` | 启动所需的全部输入，已经过策略解析 | `AgentSpec` |
+| `*Record` | 落盘的持久状态 | `AgentRecord`、`TaskRecord` |
+| `*Handle` | 运行中对象的控制句柄 | `AgentHandle` |
+| `*Outcome` | 终态结果 | `AgentOutcome` |
+| `*View` | 展示数据 | `AgentView`、`WorkflowView` |
+| `*Event` | 事件 | `AgentEvent` |
+| `*Input` / `*Output` | 工具的入参和返回，字段与 Claude Code 一致 | `AgentInput`、`WorkflowOutput` |
+| `*Options` | 可选配置 | `PanelOptions` |
+
+联合类型的字面量用 kebab-case 字符串：`"in-process"`、`"workflow-agent"`。
+
+### 3.4 函数、变量、常量
+
+- 函数 camelCase，动词开头。前缀有固定含义：
+
+  | 前缀 | 含义 |
+  | --- | --- |
+  | `register*` | 向 Pi 注册工具、命令、事件 |
+  | `create*` | 构造并返回对象 |
+  | `resolve*` | 纯函数，由输入算出决定（`resolveToolSet`、`resolveModel`） |
+  | `read*` / `write*` | 文件读写 |
+  | `render*` | 纯函数，返回 `string[]` |
+  | `is*` / `has*` / `can*` | 返回布尔值 |
+  | `on*` | 事件处理器 |
+
+- 异步函数不加 `Async` 后缀。
+- 变量用完整单词，沿用现有风格：`extensionApi`、`context`、`parameters`，不写 `pi`、`ctx`、`params`。循环下标之外不用单字母。
+- 布尔值用肯定式：`isRunning`，不写 `notStopped`。
+- 带单位：`timeoutMs`、`durationMs`、`summaryLimitBytes`、`tokenCount`。时间点用 `*At`（毫秒时间戳）：`startedAt`。
+- 标识符：`agentId`、`runId`、`taskId`、`launchId`、`sessionId`、`terminalAddress`。集合用复数，映射用 `*ById`。
+- 模块级常量 UPPER_SNAKE_CASE：上限 `MAX_*`，默认值 `DEFAULT_*`，TypeBox 模式 `*_SCHEMA`（`AGENT_INPUT_SCHEMA`）。
+
+### 3.5 对外的名字
+
+这些名字是接口的一部分，按下表写死，不按内部规范改写：
+
+| 类别 | 规则 | 例子 |
+| --- | --- | --- |
+| 工具名 | 与 Claude Code 完全一致 | `Agent`、`SendMessage`、`TaskStop` |
+| 工具参数 | 与 Claude Code 完全一致，包括它混用的两种写法 | `subagent_type`、`run_in_background`、`task_id`；`taskId`、`addBlockedBy`、`scriptPath` |
+| 命令 | kebab-case | `/list-agents`、`/deep-research` |
+| 定义文件字段 | 与 Claude Code 一致 | `disallowedTools`、`maxTurns` |
+| 环境变量 | `PI_COCKPIT_` 前缀 | `PI_COCKPIT_AGENT_TEAMS`、`PI_COCKPIT_DISABLE_WORKFLOWS` |
+| 设置键 | camelCase，在 `cockpit.agents` 下 | `backend`、`maxDepth`、`workflows.sizeGuideline` |
+| 消息类型、widget 键 | `pi-cockpit:` 前缀加 kebab-case | `pi-cockpit:agent-result`、`pi-cockpit:agent-panel` |
+| `pi.events` 事件 | `cockpit:` 前缀加 kebab-case | `cockpit:subagent-stop`、`cockpit:teammate-idle` |
+| Herdr 标签 | snake_case，`cockpit_` 前缀 | `cockpit_kind`、`cockpit_name` |
+| 落盘文件 | kebab-case；JSON 键 camelCase；每个文件带 `version` | `agent-<agentId>.meta.json` |
+
+工具参数到内部命名的转换只发生在 `tools/*.ts` 里。`domain/` 和 `backends/` 里不出现 `subagent_type` 这样的写法。
+
+环境变量全表：
+
+| 变量 | 作用 | 默认 |
+| --- | --- | --- |
+| `PI_COCKPIT_AGENT_SUITE` | 期 1 的临时开关，验收后删除 | 关 |
+| `PI_COCKPIT_AGENT_BACKEND` | `auto`、`in-process`、`herdr` | `auto` |
+| `PI_COCKPIT_MAX_SUBAGENT_DEPTH` | 主会话之下的层数 | 3 |
+| `PI_COCKPIT_MAX_CONCURRENT_SUBAGENTS` | 进程内并发上限 | 20 |
+| `PI_COCKPIT_AGENT_STALL_TIMEOUT_MS` | 停滞窗口 | 期 4 确定 |
+| `PI_COCKPIT_AGENT_TEAMS` | 启用 team | 关 |
+| `PI_COCKPIT_DISABLE_WORKFLOWS` | 关闭 workflow | 关 |
+| `PI_COCKPIT_WORKFLOW_MAX_CONCURRENT_AGENTS` | 1–256 | 16 |
+
+### 3.6 旧名字
+
+已经写进会话文件、终端标签、环境的名字不能改，否则旧会话和正在跑的子进程会失联。它们集中放在 `src/shared/legacy-names.ts`，其他文件只引用常量：
+
+| 现有名字 | 用途 |
+| --- | --- |
+| `PI_CONTEXT_METER_CORE_CHILD`、`PI_CONTEXT_METER_CORE_RUNTIME_AUTH` | 子进程环境标记 |
+| `pi_context_meter_owner` | 终端所有权标签 |
+| `pi-context-meter:core-result`、`pi-context-meter:refresh-error` | 会话里的消息类型 |
+| `pi-context-meter-core-agents` | 旧 widget 键，`/reload` 时清理 |
+| `pi-context-meter:patched-editor-top-border` | 编辑器补丁标记 |
+| `__piContextMeterCoreRuntimes`、`__piContextMeterCoreChildHeaders` | 跨 `/reload` 的全局表 |
+| 包名 `pi-context-meter`、`pi-context-meter-herdr-compat` | 归属判断里的旧包名 |
+
+代码内部的标识符可以改，重构期一次改完：
+
+| 现有 | 改为 |
+| --- | --- |
+| `CoreRun`、`CoreRuntime`、`CoreTerminal` | `HerdrRun`、`HerdrRuntime`、`HerdrTerminal` |
+| `CoreLaunch`、`CoreOutcome`、`CoreActivity`、`CorePhase` | `HerdrLaunch`、`HerdrOutcome`、`HerdrActivity`、`HerdrChildPhase` |
+| `CoreRole`、`discoverRoles` | `AgentDefinition`、`discoverDefinitions` |
+| `CoreThinking`、`CORE_THINKING_LEVELS` | `ThinkingLevel`、`THINKING_LEVELS` |
+| `coreCommand` | `runHc` |
+| `createCoreBootstrap`、`readCoreBootstrap` | `createCredentialBootstrap`、`readCredentialBootstrap` |
+| `registerCoreAgents` | `registerLegacyCoreTools`，期 1 末尾删除 |
+| `AgentBackend`（`"herdr" \| "subagents" \| "core"`） | `DelegationPackage`，表示工具属于哪个外部委派包 |
+| `BACKENDS`、`backendForSource` | `DELEGATION_PACKAGES`、`delegationPackageForSource` |
+| `detectBackend` | `selectBackend`，返回 `"in-process" \| "herdr"` |
+| `agentRoutingExtension` | `registerAgents` |
+
+### 3.7 语言
+
+- 标识符和代码注释用英文，与现有 `agents/` 代码一致。
+- 给用户看的界面文字和通知用中文，与现有通知一致。
+- 工具描述、系统提示片段、返回给模型的错误信息用英文，与现有一致。
+- 测试名是一句英文陈述："主语 + 预期行为"，如 `a stopped agent refuses messages from the model`。
+
+### 3.8 怎么强制
+
+`tests/architecture.test.mts` 检查：
+
+- `src/` 和 `tests/` 下的文件名是 kebab-case，没有被禁用的文件名。
+- 2.1 的依赖方向。
+- `legacy-names.ts` 之外没有 `PI_CONTEXT_METER`、`pi_context_meter`、`pi-context-meter` 字面量。
+- `src/` 里没有 `Core[A-Z]` 开头的标识符。
+- `domain/` 和 `backends/` 里没有 `subagent_type`、`run_in_background`、`task_id` 字面量。
+
+类型后缀和函数前缀靠评审，不做自动检查。
+
+## 4. 重构期（R）：只调结构，不改行为
+
+验收标准：工具、命令、提示词、落盘格式全部不变；`npm test` 仍是 108 个用例加两个独立脚本全部通过；三个系统检查通过。
+
+| 步 | 内容 | 验证 |
+| --- | --- | --- |
+| R0 | `git init`，提交基线。记录 `npm test` 结果。加 `tsconfig.json` 和 `npm run typecheck`：README 说做过 TypeScript 5.9.3 NodeNext 严格检查，但仓库里没有配置，命令也没有记录 | 基线通过并记录 |
+| R1 | 测试搬到 `tests/`，按 6.2 改名；`test-harness.mts` 拆进 `tests/support/`；`npm test` 改用通配而不是逐个列文件；更新 `package.json` 的 `files` | 用例数仍是 108 |
+| R2 | 建 `src/`。HUD、页脚、命令别名的实现搬进去，`extensions/` 只留入口。`index.ts` 改名并更新 `pi.extensions` | `npm test`；新开一个 Pi 会话确认用量显示和页脚正常 |
+| R3 | 建 `shared/legacy-names.ts`，把 3.6 第一张表的字面量全部换成常量引用 | `npm test`；全文搜索确认字面量只剩一处 |
+| R4 | `core-protocol.ts`、`core-bootstrap.ts`、`core-child*.ts`、`backends.ts` 搬到 2.2 的位置，改 import | `npm test`；`check-core-lifecycle` |
+| R5 | 按 2.2 的边界拆 `core.ts`。五个 `core_*` 工具的注册暂时放在 `backends/herdr/legacy-tools.ts`，调用拆出来的模块 | `npm test`；`check-core-lifecycle`；`check-core-gui` |
+| R6 | 路由逻辑搬到 `routing/`，`extensions/agents.ts` 变薄 | `npm test`；`check-core-coexistence` |
+| R7 | 按 3.6 第二张表改内部标识符 | `npm test`；`typecheck` |
+| R8 | 加 `tests/architecture.test.mts` | 新测试通过 |
+| R9 | 更新 README 的测试说明和 `agent-backends.md` 里的文件路径 | - |
+
+R4 到 R7 每一步是一个或几个纯搬移、纯改名的提交。合回线上目录的时机是 R9 之后。
+
+## 5. 功能期
+
+每期开头列出依赖，每步写明产出文件。测试与实现同一步提交。
+
+### 期 1：统一的子 agent 接口
+
+依赖：重构期完成。
+
+| 步 | 内容 | 产出 |
+| --- | --- | --- |
+| 1.1 | 定义两个抽象、`SuiteActions`、视图类型、`AgentSpec`/`AgentRecord`/`AgentOutcome`/`AgentEvent`。确定设置存放位置（先验证 `pi.getSettings()` 是否保留未知键） | `contracts.ts`、`settings.ts` |
+| 1.2 | 定义文件解析：新字段 `disallowedTools`、`effort`、`maxTurns`、`background`、`color`；工具名大小写不敏感；三个内置类型；同名时项目优先、用户定义覆盖内置 | `domain/definitions.ts`、`builtin-definitions.ts` |
+| 1.3 | 策略纯函数：模型解析（`inherit`、精确 ID、别名）、`effort` 到 thinking 的映射、工具集（`tools` 减 `disallowedTools` 再与父会话取交集）、信任继承、并发上限。从 `launch.ts` 里把现有的同类判断抽出来共用 | `domain/policy.ts` |
+| 1.4 | 运行登记：ID 生成、名字到 ID 的映射和重名保护、状态机、父子关系、元数据落盘 | `domain/registry.ts` |
+| 1.5 | 结果送达：只送一次、16 KB 截断并给出完整结果路径、写输出文件。最小邮箱：向运行中的 agent 投递、向已结束的 agent 投递即恢复、拒绝向用户手动停掉的 agent 投递 | `domain/notifications.ts`、`domain/mailbox.ts` |
+| 1.6 | 执行器合约测试，先用假执行器跑通：启动、转向、中断、停止、恢复、结果只到一次、停止后确认退出 | `tests/agents/contract/` |
+| 1.7 | Herdr 执行器实现 `AgentExecutor`：启动文件升到版本 2（加 `kind`、`depth`、收件文件路径，仍能读版本 1）；子扩展监听收件文件并注入；启动时写 `cockpit_kind`、`cockpit_name` 标签；前台调用等待结果；活动文件补工具计数。去掉 `core_caller_ping` | `backends/herdr/*` |
+| 1.8 | 进程内执行器：用 `AsyncLocalStorage` 标记子会话构造，cockpit 的入口见到标记就不注册；共用父会话的模型运行时（先验证公开取法，否则用 `getApiKeyAndHeaders`）；工具限制；转录写到会话目录；事件转成 `AgentEvent`；`maxTurns` 到限时返回 partial；恢复 | `backends/in-process/executor.ts`、`session-factory.ts`、`child-session-context.ts` |
+| 1.9 | 两个执行器都通过 1.6 的合约测试 | `tests/agents/contract/*` |
+| 1.10 | 视图模型和进程内展示器：agent 面板、转录查看器、对话流卡片；RPC 模式降级为文本行 | `domain/view-model.ts`、`backends/in-process/presenter.ts`、`ui/*` |
+| 1.11 | Herdr 展示器：`open()` 触发侧栏模块现有的 `panel:<终端>` 命令 | `backends/herdr/presenter.ts` |
+| 1.12 | 后端选择和组合根 | `backends/select-backend.ts`、`suite.ts` |
+| 1.13 | 四个工具和系统提示片段 | `tools/agent.ts`、`send-message.ts`、`task-stop.ts`、`list-agents.ts` |
+| 1.14 | 四个命令 | `commands/agents.ts`、`tasks.ts`、`list-agents.ts`、`agent-backend.ts`、`ui/background-list.ts` |
+| 1.15 | 用开关在线上试用。通过后：开关默认开并删除；删除 `legacy-tools.ts` 和三选一路由；`routing/` 收缩为"拦截其他委派包的工具并在启动时提示移除"；按 6.3 迁移测试 | 删除旧路径 |
+| 1.16 | 备份并修改 `settings.json` 移除 tintinweb（需要你授权）。重写 `agent-backends.md`，更新 README | 文档 |
+
+验收：
+
+- 普通终端下不装 tintinweb，能派生、在面板里看到、打开转录、发消息转向、停止、对已结束的 agent 发消息恢复。
+- Herdr 下以上操作通过侧栏和终端完成，`check-core-lifecycle` 和 `check-core-gui` 通过。
+- 两个执行器通过同一套合约测试。
+- `-p` 模式下前台子 agent 能返回结果。
+- 模型看到的工具只有 `Agent`、`SendMessage`、`TaskStop`、`ListAgents`，没有 `core_*`。
+
+### 期 2：fork、嵌套、worktree
+
+依赖：期 1。
+
+| 步 | 内容 | 产出 |
+| --- | --- | --- |
+| 2.1 | 嵌套：`AgentSpec` 带深度，未到上限时给子 agent `Agent` 工具，到上限时不给。Herdr 终端里的 agent 以子模式加载 cockpit，再派生时用进程内后端。面板显示树和 `(+N)` | `domain/policy.ts`、`suite.ts`、`ui/agent-panel.ts` |
+| 2.2 | 并发上限：超出时报 `Concurrent subagent limit reached` 并告诉模型不要重试；恢复不占检查 | `domain/registry.ts` |
+| 2.3 | fork：复制父会话当前分支到子会话，沿用父会话的系统提示、工具、模型；fork 不能再 fork。`/subtask` 命令 | `backends/in-process/session-factory.ts`、`commands/subtask.ts` |
+| 2.4 | worktree：在 `.pi/worktrees/` 创建，从默认分支拉出；无改动时自动清理；有改动时保留并在结果里给出路径和分支 | `domain/worktree.ts` |
+| 2.5 | `Agent` 的 `isolation: "worktree"`、定义文件的 `isolation`；`EnterWorktree`、`ExitWorktree` | `tools/agent.ts`、`tools/worktree.ts` |
+| 2.6 | 定义文件的 `skills`（启动时注入全文）和 `omitClaudeMd`（先验证 Herdr 子进程有无对应启动参数） | `domain/definitions.ts`、两个执行器 |
+
+验收：三层嵌套在面板里显示为树，第四层没有 `Agent` 工具；`/subtask` 的结果回到主会话；两个 worktree 隔离的子 agent 同时改同一个文件互不影响。
+
+### 期 3：Agent Teams
+
+依赖：期 1 的邮箱和登记。默认关闭，`PI_COCKPIT_AGENT_TEAMS=1` 开启。
+
+| 步 | 内容 | 产出 |
+| --- | --- | --- |
+| 3.1 | team 身份：名字 `session-<会话 ID 前 8 位>`，配置文件含成员表，lead 的类型为 `team-lead`；会话结束删除配置目录 | `domain/team.ts` |
+| 3.2 | 完整邮箱：每个 agent 一个收件文件；原子写加文件锁；读取时校验格式，丢弃坏条目并保留好的；写失败时发送方收到错误；接收方看到的消息标明来自哪个 agent 而不是用户 | `domain/mailbox.ts`、`shared/atomic-file.ts`、`shared/file-lock.ts` |
+| 3.3 | 任务列表：三种状态、依赖和自动解除阻塞、认领用文件锁、任务目录在会话结束后保留 | `domain/task-board.ts` |
+| 3.4 | 四个 Task 工具，仅在启用 team 或 `tasks` 设置时注册 | `tools/task-board.ts` |
+| 3.5 | teammate 的形成：team 启用、交互模式、主会话调用带 `name` 的 `Agent`、不是 fork、调用上没有 `isolation` 时启动 teammate。工具集加 `SendMessage` 和 Task 工具；不能再建 teammate | `tools/agent.ts`、`domain/policy.ts` |
+| 3.6 | teammate 生命周期：进程内的会话在空闲时保留，收到消息继续；Herdr 的终端保持打开。空闲时自动通知 lead 并附最终回答，出错时通知失败原因；做完后自动认领下一个未分配且未阻塞的任务 | 两个执行器、`domain/team.ts` |
+| 3.7 | 关闭协议：请求、同意或拒绝并说明。消息字段自行定义，写进 `contracts.ts` | `domain/team.ts`、`tools/send-message.ts` |
+| 3.8 | 展示：面板里的 teammate 行、3 个以上空闲时折叠、全部空闲 30 秒后隐藏；任务列表视图 | `ui/agent-panel.ts`、`ui/task-list.ts` |
+| 3.9 | 在 `pi.events` 上发 `cockpit:subagent-start`、`subagent-stop`、`teammate-idle`、`task-created`、`task-completed`。`--teammate-mode` 参数 | `domain/team.ts`、`suite.ts` |
+
+验收：两个后端下各起三个 teammate，能互发消息、认领任务、依赖任务按序解锁；一个 teammate 空闲时 lead 被唤醒并拿到它的回答；请求关闭后 teammate 退出；会话结束后配置目录消失、任务目录还在。并发认领同一任务只有一个成功。
+
+### 期 4：Workflow
+
+依赖：期 1 的进程内后端。
+
+| 步 | 内容 | 产出 |
+| --- | --- | --- |
+| 4.0 | 拿到上游 `/workflow-authoring` skill 的原文，确定 `agent()` 除 `schema`、`label`、`stallMs` 之外的选项名 | 记入设计稿 |
+| 4.1 | 脚本检查：`meta` 是第一条语句且为纯字面量；含 `import()` 则拒绝；语法错误在启动前报出 | `domain/workflow/script-meta.ts` |
+| 4.2 | worker 运行时：脚本在 worker 线程里跑，只能通过消息请求启动 agent；`Date.now()`、`Math.random()`、无参 `new Date()` 抛错 | `domain/workflow/worker.ts` |
+| 4.3 | 引擎：`agent`、`parallel`、`pipeline`、`phase`、`log`、`args`；并发信号量；单次 4,096 项和每次运行 1,000 个 agent 的上限；`parallel`/`pipeline` 里失败给 `null`，直接 `await` 的失败结束运行；暂停、继续、停止 | `domain/workflow/engine.ts` |
+| 4.4 | 结构化输出：启动前检查自相矛盾的模式，校验失败最多重试 5 次。新增依赖 `ajv` | `domain/workflow/output-schema.ts`、`package.json` |
+| 4.5 | 停滞检测和重启，最多 5 次；等待自己的工具调用不计入窗口 | `domain/workflow/engine.ts` |
+| 4.6 | 日志和续跑：按启动顺序重放，第一个提示词变化或失败的 agent 及其之后全部重跑；找不到记录报 `nothing to resume`；旧运行的 agent 未退出时拒绝重启 | `domain/workflow/journal.ts` |
+| 4.7 | `Workflow` 工具：三种来源、脚本写入会话目录、`scriptPath` 要求会话有读取工具、返回 `async_launched`；启动审批（交互弹窗，非交互要求预先允许） | `tools/workflow.ts`、`ui/workflow-approval.ts` |
+| 4.8 | 展示：面板汇总行、三层视图和全部按键、`Large workflow` 警告、`/workflows` | `ui/workflow-view.ts`、`commands/workflows.ts` |
+| 4.9 | 保存和加载：项目级与用户级目录、同名时项目优先、写入前检查符号链接、保存对话框、保存后成为 `/<name>` | `domain/workflow/saved-workflows.ts` |
+| 4.10 | `/deep-research`、`workflow-authoring` skill、`ultracode` 关键词（只认用户亲手输入、反引号内不触发）、`/effort`、规模建议、关闭开关 | `workflows/`、`skills/`、`src/commands/aliases.ts` |
+
+验收：40 个文件的审计 workflow 跑完并返回一个汇总结果；中途停止后续跑，已完成的 agent 不重跑；改动第 N 个 agent 的提示词后，第 N 个及之后重跑；超过上限的 `parallel()` 报错而不是悄悄截断；Herdr 下视图显示在发起终端里。
+
+### 期 5：收尾
+
+| 步 | 内容 |
+| --- | --- |
+| 5.1 | `--agents <json>`、`--agent <name>`、定义文件的 `initialPrompt` |
+| 5.2 | `/batch` skill |
+| 5.3 | 在非 Windows 上验证 Herdr 后端 |
+| 5.4 | 评估退役 `pi-herdr-agents` 和 `compat/herdr` |
+| 5.5 | 评估 `memory`、`mcpServers`、`autoCompactWindow` |
+
+## 6. 测试
+
+### 6.1 分层
+
+| 层 | 内容 | 位置 |
+| --- | --- | --- |
+| 单元 | `domain/` 的每个模块；策略和视图模型是纯函数，直接断言 | `tests/agents/domain/` |
+| 合约 | 同一组用例对两个执行器各跑一遍 | `tests/agents/contract/` |
+| 展示 | `render*` 函数用固定快照和固定宽度断言输出行 | `tests/agents/in-process/` |
+| 集成 | 真实 Pi SDK、本地确定性模型、假的 `hc`（沿用现有做法） | `tests/agents/herdr/`、`tools/`、`commands/` |
+| 结构 | 依赖方向和命名 | `tests/architecture.test.mts` |
+| 系统 | 真实 Core 和 Herdr App，手动运行 | `scripts/check-*.mts` |
+
+默认回归不调用任何真实模型账户，这一点保持不变。
+
+### 6.2 现有测试的新位置
+
+| 现有 | 新位置 |
+| --- | --- |
+| `regression-stale-timer`、`regression-top-border`、`regression-refresh-recovery`、`regression-footer-env` | `tests/hud/` 下同名去掉 `regression-` 前缀 |
+| `regression-command-aliases` | `tests/commands/aliases.test.mts` |
+| `regression-agent-routing`、`regression-core-routing`、`regression-herdr-compat` | `tests/agents/routing/` |
+| `regression-core-host` | `tests/agents/herdr/executor.test.mts` |
+| `regression-core-policy` | `tests/agents/herdr/child-policy.test.mts` |
+| `regression-core-child` | `tests/agents/herdr/child-main.test.mts` |
+| `regression-core-bootstrap` | `tests/agents/herdr/credential-bootstrap.test.mts` |
+| `regression-herdr-panel` | `tests/agents/herdr/panel-navigation.test.mts` |
+
+`stale-timer` 和 `top-border` 现在是不用测试运行器的独立脚本，搬移时保持原样，`npm test` 里继续单独运行。
+
+### 6.3 期 1 切换时的测试迁移
+
+| 现有用例 | 处理 |
+| --- | --- |
+| 路由：按环境选后端的用例（`non-Herdr context selects pi-subagents`、`Herdr context selects native Herdr tools`、`session replacement rechecks the environment`，以及 `core-routing` 的 1 个） | 改写为后端选择：普通终端选进程内，Herdr 选 Herdr |
+| 路由：拦截另一个后端的工具、不误判无关包、按清单判断归属、不改动无变化的工具集等 10 个用例 | 保留，对象改为"其他委派包的工具" |
+| 路由：缺少所选后端时警告、晚注册检查、未激活的启动工具不可用共 3 个用例 | 改写为"检测到 tintinweb 时提示移除" |
+| Herdr 执行器的 20 个用例 | 保留断言，调用入口从 `core_subagent*` 改为执行器接口；`hidden named agents cannot be launched` 等策略类用例移到 `domain/policy.test.mts` |
+| 子进程策略、子进程启动、凭据通道共 12 个用例 | 保留；如有涉及 `core_caller_ping` 的断言，随该工具一起删除 |
+
+现在的 108 是运行时的用例数（部分用例按环境参数化）。迁移后不少于这个数，每个被删除或改写的用例在提交说明里写明原因。
+
+## 7. 兼容和迁移
+
+| 项 | 做法 |
+| --- | --- |
+| 正在运行的旧子进程 | 环境标记和所有权标签不变（3.6），监控和清理继续有效 |
+| 旧子会话的恢复 | 代码路径每次重新计算，搬移文件不影响。启动文件版本 2 的读取函数仍接受版本 1 |
+| 会话历史里的 `core_subagent` 调用 | 只是历史记录，不需要工具仍然存在 |
+| 旧的结果消息类型 | 渲染器保留对 `pi-context-meter:core-result` 的注册 |
+| `settings.json` | 期 1 末尾移除 tintinweb 一项，改前备份并记录前后哈希，沿用上次启用 compat 入口时的做法 |
+| 用户的定义文件 | `.pi/agents/*.md` 现有字段全部继续有效，`thinking` 作为 `effort` 的别名 |
+| 包内容 | `package.json` 的 `files` 加 `src`、`skills`、`workflows`、`tests`；加 `pi.skills` |
+
+## 8. 风险
+
+| 风险 | 应对 |
+| --- | --- |
+| 改坏线上扩展 | 1.1 的工作副本和开关 |
+| 拆 `core.ts` 时改变了时序（监控、准入名额、取消与获取的竞争） | R5 只搬不改；20 个执行器用例和 `check-core-lifecycle` 是护栏；有疑问的地方保持原函数体不动，只换文件 |
+| 进程内子会话拖垮父进程（没有崩溃隔离） | 并发上限；子会话的异常在执行器边界捕获并转成 failed；Herdr 下默认仍用终端 |
+| 取不到父会话的模型运行时 | 1.8 先验证；退路是现有的 `getApiKeyAndHeaders` |
+| 面板按键与编辑器冲突 | 1.10 先做最小面板验证按键，再做其余界面 |
+| workflow 的 worker 被当成安全边界 | 文档和审批弹窗写明它不是沙箱；控制点是启动前审批 |
+| Herdr 子进程带 `--single-threaded` 启动，worker 线程在其中的行为未知 | 不给子 agent `Workflow` 工具，workflow 只在发起会话的进程里跑 |
+| 两个后端行为逐渐分叉 | 合约测试；视图模型只在核心层生成 |
+
+## 9. 每期完成的定义
+
+1. 本期验收项全部通过。
+2. `npm test`、`npm run typecheck`、`npm pack --dry-run` 通过，`tests/architecture.test.mts` 通过。
+3. 改动了 Herdr 后端的，相应系统检查通过。
+4. 没有遗留的临时开关、被注释掉的代码、未使用的导出。
+5. README、`agent-backends.md`、设计稿里与本期相关的内容已更新。
+6. 合回线上目录，新开一个 Pi 会话确认加载正常。
+
+## 10. 仍待验证
+
+| 项 | 在哪一步解决 |
+| --- | --- |
+| `pi.getSettings()` 是否保留未知键 | 1.1 |
+| 是否有公开方式取得父会话的模型运行时 | 1.8 |
+| Herdr 子进程是否有不加载上下文文件的启动参数 | 2.6 |
+| `agent()` 的其余选项名 | 4.0 |
+| worker 线程在 `--single-threaded` 下的行为 | 不解决，按风险表规避 |

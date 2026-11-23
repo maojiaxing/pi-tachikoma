@@ -1,0 +1,92 @@
+/** Completion is a settled Pi run plus a nonce-bound artifact, never terminal status alone. */
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import { isRecord, readLaunch, readOutcome, redactDiagnostic, writeArtifact, type CoreOutcome, type CorePhase } from "./core-protocol.ts";
+
+interface CoreChildHeaders { id: string; headers?: Record<string, string | null>; }
+const globalState = globalThis as typeof globalThis & { __piContextMeterCoreChildHeaders?: CoreChildHeaders };
+
+export default async function coreChildExtension(extensionApi: ExtensionAPI): Promise<void> {
+	const metadataPath = process.env.PI_CONTEXT_METER_CORE_CHILD;
+	if (!metadataPath) throw new Error("Core child controls require an owned launch artifact");
+	const launch = readLaunch(metadataPath);
+	const runtimeAuthText = process.env.PI_CONTEXT_METER_CORE_RUNTIME_AUTH;
+	delete process.env.PI_CONTEXT_METER_CORE_RUNTIME_AUTH;
+	if (runtimeAuthText) {
+		const runtimeAuth: unknown = JSON.parse(runtimeAuthText);
+		if (!isRecord(runtimeAuth) || typeof runtimeAuth.provider !== "string" || typeof runtimeAuth.apiKey !== "string"
+			|| !launch.model.startsWith(`${runtimeAuth.provider}/`)
+			|| (runtimeAuth.headers !== undefined && (!isRecord(runtimeAuth.headers) || !Object.values(runtimeAuth.headers).every((header) => header === null || typeof header === "string")))) throw new Error("Invalid Core runtime credential binding");
+		// Pi's in-memory --api-key input installs the native runtime override before session_start.
+		// Resolved headers are literal HTTP values, not config templates; retain them only for reload.
+		globalState.__piContextMeterCoreChildHeaders = { id: launch.id, headers: runtimeAuth.headers as Record<string, string | null> | undefined };
+	}
+	const headers = globalState.__piContextMeterCoreChildHeaders?.id === launch.id ? globalState.__piContextMeterCoreChildHeaders.headers : undefined;
+	if (headers) extensionApi.on("before_provider_headers", (event, context) => {
+		if (context.model && `${context.model.provider}/${context.model.id}` === launch.model) Object.assign(event.headers, headers);
+	});
+	extensionApi.on("session_shutdown", (event) => { if (event.reason !== "reload") delete globalState.__piContextMeterCoreChildHeaders; });
+	let published = Boolean(readOutcome(launch.resultFile, launch.id));
+	let pendingOutcome: CoreOutcome | undefined;
+	const activity = (phase: CorePhase): void => {
+		writeArtifact(launch.activityFile, { version: 1, id: launch.id, phase, updatedAt: Date.now() });
+	};
+	const publish = (status: CoreOutcome["status"], summary: string, context: ExtensionContext): void => {
+		if (published) return;
+		writeArtifact(launch.resultFile, { version: 1, id: launch.id, status, summary });
+		published = true;
+		activity("finalizing");
+		context.shutdown();
+	};
+	extensionApi.on("session_start", () => { activity("starting"); });
+	const restrictTools = (): string[] => {
+		const selected = extensionApi.getActiveTools().filter((name) => launch.tools.includes(name));
+		extensionApi.setActiveTools(selected);
+		return selected;
+	};
+	extensionApi.on("session_start", () => { restrictTools(); });
+	extensionApi.on("before_agent_start", (event) => { event.systemPromptOptions.selectedTools = restrictTools(); });
+	extensionApi.on("turn_start", () => { restrictTools(); });
+	extensionApi.on("tool_result", () => { restrictTools(); });
+	extensionApi.on("tool_call", (event) => {
+		if (!launch.tools.includes(event.toolName)) return { block: true, reason: "This tool is outside the delegated Core child's stored tool policy." };
+	});
+	extensionApi.on("agent_start", () => { pendingOutcome = undefined; activity("active"); });
+	extensionApi.on("agent_settled", (event, context) => {
+		if (published) return;
+		if (event.aborted) { pendingOutcome = undefined; activity("interrupted"); return; }
+		const latest = [...context.sessionManager.getBranch()].reverse().find((entry) =>
+			entry.type === "message" && entry.message.role === "assistant");
+		if (latest?.type !== "message" || latest.message.role !== "assistant") { activity("waiting"); return; }
+		const message = latest.message;
+		if (message.stopReason === "error" || message.stopReason === "length") {
+			publish("failed", redactDiagnostic(message.errorMessage || `Child ended with ${message.stopReason}`), context);
+		} else if (pendingOutcome) {
+			publish(pendingOutcome.status, pendingOutcome.summary, context);
+		} else if (launch.autoExit && message.stopReason === "stop") {
+			publish("completed", message.content.filter((block) => block.type === "text").map((block) => block.text).join("\n"), context);
+		} else {
+			activity("waiting");
+		}
+	});
+	extensionApi.registerTool({
+		name: "core_subagent_done", label: "Complete Core task",
+		description: "Return the task summary to the parent and close this child. Only available in delegated Core sessions.",
+		parameters: Type.Object({ summary: Type.String() }, { additionalProperties: false }),
+		executionMode: "sequential",
+		async execute(_toolCallId, parameters) {
+			pendingOutcome = { version: 1, id: launch.id, status: "completed", summary: parameters.summary };
+			return { content: [{ type: "text", text: "Completion recorded; this child will close." }], details: {}, terminate: true };
+		},
+	});
+	extensionApi.registerTool({
+		name: "core_caller_ping", label: "Ask Core parent",
+		description: "Ask the parent for help, then close this child. The parent can resume the saved session with guidance.",
+		parameters: Type.Object({ message: Type.String() }, { additionalProperties: false }),
+		executionMode: "sequential",
+		async execute(_toolCallId, parameters) {
+			pendingOutcome = { version: 1, id: launch.id, status: "ping", summary: parameters.message };
+			return { content: [{ type: "text", text: "Help request recorded; this child will close." }], details: {}, terminate: true };
+		},
+	});
+}

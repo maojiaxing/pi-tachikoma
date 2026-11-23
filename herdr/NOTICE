@@ -1,0 +1,5 @@
+Herdr App
+
+Portions of this directory derive from the Herdr App 0.1.16 Agents and pane-header mods (https://github.com/herdrdev/herdr-app), licensed under the Apache License, Version 2.0. See LICENSE.herdr-app.
+
+Modified for pi-cockpit: background children, current-panel sidebar selection without floating terminal windows, fullscreen-on-selection, stopped child-click propagation, and non-destructive return to the original panel. Original Herdr mods remain unchanged.
