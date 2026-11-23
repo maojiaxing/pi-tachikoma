@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { dirname, isAbsolute, join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -33,12 +33,15 @@ async function waitFor(condition: () => boolean, label: string): Promise<void> {
 	}
 }
 
-async function createHost(testContext: TestContext, parentLabels: Record<string, string> = {}, withUI = false) {
+/** `suite` selects the unified Agent tools instead of the core_* tools; both drive the same Core host. */
+async function createHost(testContext: TestContext, parentLabels: Record<string, string> = {}, withUI = false, suite = false) {
 	const harness = createTestHarness();
 	const originalEnvironment = { ...process.env };
 	const originalExecFile = childProcess.execFile;
 	const socket = String.raw`\\.\pipe\core-host-fixture-` + randomUUID();
 	Object.assign(process.env, { HC_TERMINAL_ID: "t1", HC_TERMINAL_SOCKET: socket, HC_SOCKET: "wrong-endpoint", HC_SESSION: "core-host-fixture", PI_CODING_AGENT_DIR: join(harness.directory, "agent") });
+	if (suite) process.env.PI_COCKPIT_AGENT_SUITE = "1";
+	else delete process.env.PI_COCKPIT_AGENT_SUITE;
 	delete process.env.HERDR_ENV;
 	delete process.env.PI_CONTEXT_METER_CORE_CHILD;
 	const launches: HerdrLaunch[] = [];
@@ -138,7 +141,7 @@ async function createHost(testContext: TestContext, parentLabels: Record<string,
 						return stream;
 					},
 				});
-				for (const name of ["Agent", "core_statistics"]) api.registerTool({ name, label: "Unrelated fixture", description: "Not a delegation tool", parameters: { type: "object", properties: {} }, async execute() { return { content: [{ type: "text", text: "unrelated" }], details: {} }; } });
+				for (const name of suite ? ["core_statistics"] : ["Agent", "core_statistics"]) api.registerTool({ name, label: "Unrelated fixture", description: "Not a delegation tool", parameters: { type: "object", properties: {} }, async execute() { return { content: [{ type: "text", text: "unrelated" }], details: {} }; } });
 			}],
 		} });
 		assert.deepEqual(services.resourceLoader.getExtensions().errors, []);
@@ -188,8 +191,9 @@ async function createHost(testContext: TestContext, parentLabels: Record<string,
 			return result;
 		});
 	};
+	const suiteResults = () => runtime.session.messages.filter((message): message is ParentCustomMessage => message.role === "custom" && message.customType === "pi-cockpit:agent-result");
 	return {
-		harness, runtime, launches, terminals, panels, parentTerminal, commands, socket, results, finish, activate, widgets, widgetUpdates,
+		harness, runtime, launches, terminals, panels, parentTerminal, commands, socket, results, suiteResults, finish, activate, widgets, widgetUpdates,
 		request: async (name: string, parameters: ToolCall["arguments"]) => (await request([{ name, parameters }]))[0],
 		requestMany: request,
 		setDispatch(value: typeof dispatch) { dispatch = value; },
@@ -491,4 +495,79 @@ test("hidden named agents cannot be launched by the model", windowsOnly, async (
 	const result = await host.request("core_subagent", { name: "forbidden role", agent: "hidden", task: "fixture", tools: "read" });
 	assert.equal(result.isError, true);
 	assert.equal(host.launches.length, 0);
+});
+
+test("a suite agent runs in an owned Core terminal, and its confirmed exit delivers one result", async (testContext) => {
+	const host = await createHost(testContext, {}, true, true);
+	const launched = await host.request("Agent", { description: "survey", prompt: "survey the code", name: "surveyor" });
+	assert.equal(launched.isError, false, JSON.stringify(launched.content));
+	assert.deepEqual({ status: (launched.details as { status: string }).status, backend: (launched.details as { backend: string }).backend }, { status: "async_launched", backend: "herdr" });
+	assert.equal(host.launches.length, 1);
+	const [launch] = host.launches;
+	assert.ok(launch.inboxFile, "a suite child is given an inbox");
+	assert.equal(launch.name, "surveyor");
+	assert.ok(!launch.tools.some((name) => ["Agent", "SendMessage", "TaskStop", "ListAgents"].includes(name)), "delegation tools are not passed down");
+	const run = host.commands.find((command) => command.argumentsList[0] === "run")!.argumentsList;
+	assert.ok(run.includes(`pi_context_meter_owner=${launch.id}`), "the terminal carries the ownership label");
+	host.finish(launch);
+	await waitFor(() => host.suiteResults().length === 1, "suite result");
+	assert.match(String(host.suiteResults()[0].content), /Agent "surveyor" \([0-9a-f]{8}, general-purpose\) completed\.[\s\S]*FIXTURE_RESULT/);
+	assert.equal(host.results().length, 0, "the earlier result message type is not used for suite agents");
+	await new Promise((resolve) => setTimeout(resolve, 150));
+	assert.equal(host.suiteResults().length, 1);
+});
+
+test("a suite agent that failed its exit check is reported as failed", async (testContext) => {
+	const host = await createHost(testContext, {}, true, true);
+	await host.request("Agent", { description: "survey", prompt: "survey the code" });
+	host.finish(host.launches[0], "completed", 3);
+	await waitFor(() => host.suiteResults().length === 1, "suite failure");
+	assert.match(String(host.suiteResults()[0].content), /general-purpose\) failed\.[\s\S]*Child exit code 3 did not confirm a clean completion/);
+});
+
+test("SendMessage reaches a live Core agent through its inbox and resumes it after its exit", async (testContext) => {
+	const host = await createHost(testContext, {}, true, true);
+	await host.request("Agent", { description: "survey", prompt: "survey the code", name: "surveyor" });
+	const [first] = host.launches;
+	host.activate(first);
+	const delivered = await host.request("SendMessage", { to: "surveyor", message: "also count the files" });
+	assert.equal(delivered.isError, false, JSON.stringify(delivered.content));
+	assert.match(JSON.stringify(delivered.content), /Message delivered to agent \\"surveyor\\"/);
+	assert.deepEqual(JSON.parse(readFileSync(first.inboxFile!, "utf8")), [{ from: "main", text: "also count the files" }]);
+	assert.equal(host.launches.length, 1, "a live agent is steered, not relaunched");
+	rmSync(first.inboxFile!);
+	host.finish(first);
+	await waitFor(() => host.suiteResults().length === 1, "first suite result");
+	const resumed = await host.request("SendMessage", { to: "surveyor", message: "now check the tests" });
+	assert.equal(resumed.isError, false, JSON.stringify(resumed.content));
+	assert.match(JSON.stringify(resumed.content), /resumed in the background/);
+	assert.equal(host.launches.length, 2);
+	assert.equal(host.launches[1].sessionFile, first.sessionFile, "the resumed run continues the same conversation");
+	assert.match(readFileSync(host.launches[1].taskFile, "utf8"), /not a message from the user[\s\S]*now check the tests/);
+});
+
+test("a message left unread when a Core agent exits starts a new run instead of being lost", async (testContext) => {
+	const host = await createHost(testContext, {}, true, true);
+	await host.request("Agent", { description: "survey", prompt: "survey the code", name: "surveyor" });
+	const [first] = host.launches;
+	host.activate(first);
+	await host.request("SendMessage", { to: "surveyor", message: "late instruction" });
+	host.finish(first);
+	await waitFor(() => host.launches.length === 2, "the follow-up run");
+	assert.match(readFileSync(host.launches[1].taskFile, "utf8"), /late instruction/);
+	assert.equal(host.suiteResults().length, 0, "the interrupted result is not reported as final");
+});
+
+test("TaskStop kills the owned Core terminal and no result message follows", async (testContext) => {
+	const host = await createHost(testContext, {}, true, true);
+	await host.request("Agent", { description: "long", prompt: "long task", name: "runner" });
+	host.activate(host.launches[0]);
+	const stopped = await host.request("TaskStop", { task_id: "runner" });
+	assert.equal(stopped.isError, false, JSON.stringify(stopped.content));
+	assert.match(JSON.stringify(stopped.content), /was stopped/);
+	assert.equal(host.commands.filter((command) => command.argumentsList[0] === "kill").length, 1);
+	const refused = await host.request("SendMessage", { to: "runner", message: "continue" });
+	assert.equal(refused.isError, false, "a stop by the model does not forbid a later resume");
+	await new Promise((resolve) => setTimeout(resolve, 150));
+	assert.equal(host.suiteResults().length, 0);
 });

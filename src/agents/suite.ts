@@ -243,7 +243,20 @@ export class AgentSuite implements SuiteActions {
 		if (!registry || !record) return;
 		registry.update(record, { state: outcome.status, endedAt: Date.now(), error: outcome.error, activity: undefined });
 		writeOutputFile(record, outcome);
-		if (record.foreground || record.delivered) return;
+		const context = this.context;
+		if (outcome.unreadMessages?.length && outcome.status === "completed" && !record.delivered && context) {
+			// The agent ended before reading what it was sent, so its work is not finished: it continues with those messages.
+			const text = outcome.unreadMessages.map((message) => message.text).join("\n\n");
+			this.sendMessage(record.id, text, undefined, context, outcome.unreadMessages[0].from).catch(() => this.report(record, outcome));
+			return;
+		}
+		this.report(record, outcome);
+	}
+
+	/** Tells the parent conversation, unless its own tool call is waiting for the result or it was told already. */
+	private report(record: AgentRecord, outcome: AgentOutcome): void {
+		const registry = this.registry;
+		if (!registry || record.foreground || record.delivered) return;
 		// A session that was disposed without a shutdown event can no longer take messages; the result stays in its output file.
 		try { deliverOutcome(this.extensionApi, record, outcome); }
 		catch { return; }
