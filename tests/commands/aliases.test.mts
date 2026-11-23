@@ -5,14 +5,14 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { createTestHarness } from "./test-harness.mts";
+import { createTestHarness } from "../support/harness.mts";
 
 async function packageCommands(testContext: TestContext) {
 	const harness = createTestHarness();
 	testContext.after(() => harness.dispose());
 	const bundle = join(harness.directory, "pi-cockpit");
-	cpSync(new URL("../extensions/", import.meta.url), join(bundle, "extensions"), { recursive: true });
-	const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+	cpSync(new URL("../../extensions/", import.meta.url), join(bundle, "extensions"), { recursive: true });
+	const manifest = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
 	writeFileSync(join(bundle, "package.json"), JSON.stringify(manifest));
 	const sdk: typeof import("@earendil-works/pi-coding-agent") = await import(harness.moduleUrl("@earendil-works/pi-coding-agent"));
 	const resourceLoader = new sdk.DefaultResourceLoader({
@@ -73,6 +73,6 @@ test("/exit uses the graceful shutdown action, not process termination", async (
 	let shutdowns = 0;
 	await exit.handler("", { shutdown() { shutdowns++; } } as ExtensionCommandContext);
 	assert.equal(shutdowns, 1);
-	const entry = readFileSync(fileURLToPath(new URL("../extensions/command-aliases.ts", import.meta.url)), "utf8");
+	const entry = readFileSync(fileURLToPath(new URL("../../extensions/command-aliases.ts", import.meta.url)), "utf8");
 	assert.doesNotMatch(entry, /process\.exit|sendUserMessage/);
 });

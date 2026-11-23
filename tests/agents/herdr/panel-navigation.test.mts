@@ -9,7 +9,7 @@ async function navigationFixture() {
 	let focusSnapshot: { pane: string | null; terminal?: string; shown?: string | null } | null = null;
 	let terminalSnapshots: Array<{ address: string; parent: string | null; state: string; labels?: Record<string, string> }> = [];
 	const commands: Array<{ name: string; arguments: Record<string, unknown> }> = [];
-	const source = readFileSync(new URL("../herdr/panel.js", import.meta.url), "utf8");
+	const source = readFileSync(new URL("../../../herdr/panel.js", import.meta.url), "utf8");
 	const interfaceSource = source.replace(/^import .* from "herdr";\r?\n/m, "").replaceAll("export function", "function");
 	const navigation = new Function("run", "panes", "terminals", "focused", `${interfaceSource}; return { openAgentPanel, restoreAgentPanel };`)(
 		(name: string, argumentsObject: Record<string, unknown>) => commands.push({ name, arguments: argumentsObject }),
@@ -141,7 +141,7 @@ test("explicit header panels never select a different panel", async () => {
 
 test("child sidebar clicks stop bubbling and never open a terminal overlay", () => {
 	const selections: string[] = [];
-	const source = readFileSync(new URL("../herdr/mods/cockpit-agents/main.js", import.meta.url), "utf8");
+	const source = readFileSync(new URL("../../../herdr/mods/cockpit-agents/main.js", import.meta.url), "utf8");
 	const executable = source.replace(/^import .*;\r?\n/gm, "").replace("export default class Agents", "class Agents");
 	let clicked: (() => void) | undefined;
 	let propagationStopped = false;

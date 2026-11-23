@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createConnection } from "node:net";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
-import { createCoreBootstrap, readCoreBootstrap } from "../extensions/agents/core-bootstrap.ts";
+import { createCoreBootstrap, readCoreBootstrap } from "../../../extensions/agents/core-bootstrap.ts";
 
 test("Core bootstrap forwards caller auth without inheriting parent terminal or agent ownership", async (testContext) => {
 	const id = randomUUID();

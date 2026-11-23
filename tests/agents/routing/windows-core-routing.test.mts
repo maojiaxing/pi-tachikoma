@@ -4,7 +4,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { createTestHarness } from "./test-harness.mts";
+import { createTestHarness } from "../../support/harness.mts";
 
 test("Windows Core exposes built-in delegation and excludes the two external backends", {
 	skip: process.platform !== "win32",

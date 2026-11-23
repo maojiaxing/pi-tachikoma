@@ -6,7 +6,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { createTestHarness } from "./test-harness.mts";
+import { createTestHarness } from "../tests/support/harness.mts";
 
 if (process.platform !== "win32" || !process.argv.includes("--run")) {
 	console.log("SKIP: use --run on Windows to inspect coexistence with the installed backend packages.");

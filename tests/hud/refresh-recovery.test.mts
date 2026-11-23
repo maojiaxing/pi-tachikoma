@@ -1,7 +1,8 @@
 /** Regression: refresh failures, lifecycle changes and long labels must not lose the meter. */
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { createTestHarness, installFakeTimers } from "./test-harness.mts";
+import { installFakeTimers } from "../support/fake-timers.mts";
+import { createTestHarness } from "../support/harness.mts";
 
 const STALE_MESSAGE = "This extension ctx is stale after session replacement or reload.";
 const initialUsage = { tokens: 12345, contextWindow: 100000, percent: 12.345 };

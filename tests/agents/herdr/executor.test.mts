@@ -10,9 +10,9 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { AssistantMessage, AssistantMessageEventStream, ToolCall } from "@earendil-works/pi-ai";
 import type { AgentSession, ExtensionAPI, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
-import { readCoreBootstrap } from "../extensions/agents/core-bootstrap.ts";
-import { readLaunch, writeArtifact, type CoreLaunch, type CoreOutcome } from "../extensions/agents/core-protocol.ts";
-import { createTestHarness } from "./test-harness.mts";
+import { readCoreBootstrap } from "../../../extensions/agents/core-bootstrap.ts";
+import { readLaunch, writeArtifact, type CoreLaunch, type CoreOutcome } from "../../../extensions/agents/core-protocol.ts";
+import { createTestHarness } from "../../support/harness.mts";
 
 type ParentCustomMessage = Extract<AgentSession["messages"][number], { role: "custom" }>;
 

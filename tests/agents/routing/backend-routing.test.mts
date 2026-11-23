@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { createTestHarness } from "./test-harness.mts";
+import { createTestHarness } from "../../support/harness.mts";
 
 const ENVIRONMENT_KEYS = ["HERDR_ENV", "HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SOCKET"] as const;
 type Environment = Partial<Record<(typeof ENVIRONMENT_KEYS)[number], string>>;

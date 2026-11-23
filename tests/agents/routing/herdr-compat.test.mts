@@ -4,7 +4,7 @@ import { cpSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { createTestHarness } from "./test-harness.mts";
+import { createTestHarness } from "../../support/harness.mts";
 
 for (const nativeCore of [false, true]) {
 	test(`compatibility entry preserves installed factory outside Windows Core: native=${nativeCore}`, async (testContext) => {
@@ -39,7 +39,7 @@ export default function (api) {
  api.registerCommand("installed-herdr-fixture", { description: "fixture", handler: async () => {} });
 }`);
 		const compatibilityDirectory = join(harness.directory, "compatibility");
-		cpSync(fileURLToPath(new URL("../compat/herdr", import.meta.url)), compatibilityDirectory, { recursive: true });
+		cpSync(fileURLToPath(new URL("../../../compat/herdr", import.meta.url)), compatibilityDirectory, { recursive: true });
 		const sdk: typeof import("@earendil-works/pi-coding-agent") = await import(harness.moduleUrl("@earendil-works/pi-coding-agent"));
 		const loader = new sdk.DefaultResourceLoader({
 			cwd: harness.directory, agentDir: agentDirectory, settingsManager: sdk.SettingsManager.inMemory(),

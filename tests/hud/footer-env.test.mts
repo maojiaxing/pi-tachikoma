@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { resolve } from "node:path";
-import { createTestHarness, installFakeTimers } from "./test-harness.mts";
+import { installFakeTimers } from "../support/fake-timers.mts";
+import { createTestHarness } from "../support/harness.mts";
 
 type FooterComponent = {
 	invalidate(): void;

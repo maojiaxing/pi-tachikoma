@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 type ParentCustomMessage = Extract<import("@earendil-works/pi-coding-agent").AgentSession["messages"][number], { role: "custom" }>;
-import { createTestHarness } from "./test-harness.mts";
+import { createTestHarness } from "../tests/support/harness.mts";
 
 if (process.platform !== "win32" || !process.argv.includes("--run")) {
 	console.log("SKIP: use --run on Windows to create an isolated Core instance; no real provider is contacted.");

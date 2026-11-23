@@ -11,7 +11,7 @@ import { promisify } from "node:util";
 import type { AssistantMessage, AssistantMessageEventStream, ToolCall } from "@earendil-works/pi-ai";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { isRecord, readLaunch, redactDiagnostic, type CoreLaunch } from "../extensions/agents/core-protocol.ts";
-import { createTestHarness } from "./test-harness.mts";
+import { createTestHarness } from "../tests/support/harness.mts";
 
 if (process.platform !== "win32" || !process.argv.includes("--run")) {
 	console.log("SKIP: use --run in an existing Windows Herdr GUI terminal; this check temporarily switches panels via the Agents sidebar.");

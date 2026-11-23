@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { resolvePiRoot } from "./test-harness.mts";
+import { resolvePiRoot } from "../tests/support/harness.mts";
 
 const TYPESCRIPT_VERSION = "5.9.3";
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");

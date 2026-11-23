@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import type { AssistantMessage, AssistantMessageEventStream } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { createTestHarness } from "./test-harness.mts";
+import { createTestHarness } from "../../support/harness.mts";
 
 async function createChildFixture(testContext: TestContext, task: "policy" | "done" | "done-error" | "auth") {
 	const harness = createTestHarness();

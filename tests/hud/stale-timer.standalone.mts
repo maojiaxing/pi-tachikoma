@@ -1,6 +1,7 @@
 /** Regression: stale contexts stop safely and a fresh session resumes exactly one timer. */
 import assert from "node:assert/strict";
-import { createTestHarness, installFakeTimers } from "./test-harness.mts";
+import { installFakeTimers } from "../support/fake-timers.mts";
+import { createTestHarness } from "../support/harness.mts";
 
 const harness = createTestHarness();
 const timers = installFakeTimers();

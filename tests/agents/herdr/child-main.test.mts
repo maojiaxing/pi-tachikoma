@@ -6,9 +6,9 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
-import { createCoreBootstrap } from "../extensions/agents/core-bootstrap.ts";
-import { type CoreLaunch } from "../extensions/agents/core-protocol.ts";
-import { createTestHarness } from "./test-harness.mts";
+import { createCoreBootstrap } from "../../../extensions/agents/core-bootstrap.ts";
+import { type CoreLaunch } from "../../../extensions/agents/core-protocol.ts";
+import { createTestHarness } from "../../support/harness.mts";
 
 async function createFixture(testContext: TestContext) {
 	const harness = createTestHarness();
