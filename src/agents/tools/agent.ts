@@ -10,7 +10,7 @@ const AGENT_INPUT_SCHEMA = Type.Object({
 	model: Type.Optional(Type.String({ description: "\"inherit\", an exact provider/model-id, or a configured alias. Defaults to the agent type's model, then this conversation's." })),
 	effort: Type.Optional(Type.String({ description: "Reasoning effort: off, minimal, low, medium, high, xhigh or max. Defaults to the agent type's, then this conversation's." })),
 	run_in_background: Type.Optional(Type.Boolean({ description: "Defaults to true: return at once and receive the result later as a message. Set false to wait for the result." })),
-	name: Type.Optional(Type.String({ minLength: 1, pattern: "^[\\w-]+$", description: "A name to address the agent by in SendMessage and TaskStop." })),
+	name: Type.Optional(Type.String({ minLength: 1, description: "A name to address the agent by in SendMessage and TaskStop." })),
 }, { additionalProperties: false });
 
 export function registerAgentTool(extensionApi: ExtensionAPI, suite: AgentSuite): void {
@@ -39,6 +39,7 @@ export function registerAgentTool(extensionApi: ExtensionAPI, suite: AgentSuite)
 					status: outcome.status, agentId: record.id, name: record.name, agentType: record.definitionName, partial: outcome.partial === true,
 					resolvedModel: record.model, totalToolUseCount: record.toolCount, totalTokens: record.tokenCount,
 					totalDurationMs: (record.endedAt ?? Date.now()) - record.startedAt, outputFile: record.outputFile, backend: record.backend,
+					exitConfirmed: outcome.exitConfirmed, exitCode: outcome.exitCode,
 				},
 			};
 		},

@@ -60,10 +60,11 @@ function stateOf(status: string): AgentState | undefined {
 }
 
 function outcomeOf(outcome: HerdrOutcome): AgentOutcome {
-	if (outcome.status === "cancelled") return { status: "stopped", text: outcome.summary };
+	const exit = { exitConfirmed: outcome.exitConfirmed === true, exitCode: outcome.exitCode };
+	if (outcome.status === "cancelled") return { status: "stopped", text: outcome.summary, ...exit };
 	// A child that asked its caller for help ended its run; the question is its result.
-	if (outcome.status === "completed" || outcome.status === "ping") return { status: "completed", text: outcome.summary };
-	return { status: "failed", text: "", error: outcome.summary };
+	if (outcome.status === "completed" || outcome.status === "ping") return { status: "completed", text: outcome.summary, ...exit };
+	return { status: "failed", text: "", error: outcome.summary, ...exit };
 }
 
 /** Control over one agent that runs as a Pi process in an owned Core terminal. */

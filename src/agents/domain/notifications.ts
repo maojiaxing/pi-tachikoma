@@ -10,6 +10,8 @@ const SUMMARY_LIMIT_LINES = 1000;
 export interface AgentResultDetails {
 	agentId: string; name: string; definitionName: string; status: AgentOutcome["status"]; partial: boolean;
 	outputFile: string; sessionFile?: string; toolCount: number; tokenCount: number; durationMs: number;
+	/** Present for agents that ran as a process. */
+	exitConfirmed?: boolean; exitCode?: number;
 }
 
 /** The whole result goes to a file the model can read; the conversation gets a bounded summary. */
@@ -31,6 +33,7 @@ export function describeOutcome(record: AgentRecord, outcome: AgentOutcome): { c
 			agentId: record.id, name: record.name, definitionName: record.definitionName, status: outcome.status, partial: outcome.partial === true,
 			outputFile: record.outputFile, sessionFile: record.sessionFile, toolCount: record.toolCount, tokenCount: record.tokenCount,
 			durationMs: (record.endedAt ?? Date.now()) - record.startedAt,
+			exitConfirmed: outcome.exitConfirmed, exitCode: outcome.exitCode,
 		},
 	};
 }

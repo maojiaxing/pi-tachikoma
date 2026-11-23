@@ -15,6 +15,7 @@ if (process.platform !== "win32" || !process.argv.includes("--run")) {
 	console.log("SKIP: use --run on Windows to create an isolated Core instance; no real provider is contacted.");
 	process.exit(0);
 }
+const RESULT_MESSAGE_TYPE = "pi-cockpit:agent-result";
 const executeFile = promisify(execFile);
 const harness = createTestHarness();
 const originalEnvironment = { ...process.env };
@@ -55,12 +56,11 @@ credentials.push(providerKey);
 let providerRequests = 0;
 let childRequests = 0;
 const requestErrors: string[] = [];
-let heldSessionPath: string | undefined;
-let heldId: string | undefined;
-let busyId: string | undefined;
 let busyReady = false;
-let busySessionPath: string | undefined;
 let holdReady = false;
+let releaseHold: (() => void) | undefined;
+const holdBarrier = new Promise<void>((resolve) => { releaseHold = resolve; });
+let steerRequests = 0;
 let reloadReady = false;
 let releaseReload: (() => void) | undefined;
 const parallelSeen = new Set<number>();
@@ -82,16 +82,15 @@ const httpServer = createServer(async (request, response) => {
 		const userText = typeof latestUser?.content === "string" ? latestUser.content : JSON.stringify(latestUser?.content) ?? "";
 		const hasToolResult = payload.messages.at(-1)?.role === "tool";
 		const toolCall = (name: string, parameters: object, id = randomUUID()) => ({ id, type: "function" as const, function: { name, arguments: JSON.stringify(parameters) } });
+		const agent = (name: string, id?: ReturnType<typeof randomUUID>) => toolCall("Agent", { description: `fixture ${name}`, prompt: `FIXTURE_JOB:${name.split(" ")[0]}`, name }, id);
 		let message: { role: "assistant"; content: string | null; tool_calls?: Array<{ id: string; type: "function"; function: { name: string; arguments: string } }> };
 		if (userText.includes("START_CLI_AUTH") && !hasToolResult) {
-			message = { role: "assistant", content: null, tool_calls: [toolCall("core_subagent", { name: "cli-auth", task: "FIXTURE_JOB:cli-auth", tools: "read" })] };
+			message = { role: "assistant", content: null, tool_calls: [agent("cli-auth")] };
 		} else if (userText.includes("FIXTURE_JOB:cli-auth")) {
 			cliChildRequests++;
 			message = { role: "assistant", content: "CLI_PARENT_AUTH_OK" };
 		} else if (userText.includes("START_SINGLE") && !hasToolResult) {
-			message = { role: "assistant", content: null, tool_calls: [{ id: "launch-single", type: "function", function: {
-				name: "core_subagent", arguments: JSON.stringify({ name: "single 中文", task: "FIXTURE_JOB:single", cwd: workspace, tools: "read,write" }),
-			} }] };
+			message = { role: "assistant", content: null, tool_calls: [agent("single 中文")] };
 		} else if (userText.includes("FIXTURE_JOB:single")) {
 			childRequests++;
 			message = hasToolResult
@@ -100,7 +99,7 @@ const httpServer = createServer(async (request, response) => {
 					name: "write", arguments: JSON.stringify({ path: outputFile, content: "real Pi child 中文" }),
 				} }] };
 		} else if (userText.includes("START_PARALLEL") && !hasToolResult) {
-			message = { role: "assistant", content: null, tool_calls: [1, 2].map((number) => toolCall("core_subagent", { name: `parallel-${number}`, task: `FIXTURE_JOB:parallel-${number}`, tools: "read,write" })) };
+			message = { role: "assistant", content: null, tool_calls: [1, 2].map((number) => agent(`parallel-${number}`)) };
 		} else if (userText.includes("FIXTURE_JOB:parallel-")) {
 			const number = userText.includes("parallel-1") ? 1 : 2;
 			if (!hasToolResult) {
@@ -112,25 +111,21 @@ const httpServer = createServer(async (request, response) => {
 				? { role: "assistant", content: `PARALLEL_${number}_OK` }
 				: { role: "assistant", content: null, tool_calls: [toolCall("write", { path: parallelFiles[number - 1], content: `parallel ${number} 中文` })] };
 		} else if (userText.includes("START_BUSY") && !hasToolResult) {
-			message = { role: "assistant", content: null, tool_calls: [toolCall("core_subagent", { name: "busy", task: "FIXTURE_JOB:busy", tools: "read" })] };
-		} else if (userText.includes("INTERRUPT_BUSY") && !hasToolResult) {
-			message = { role: "assistant", content: null, tool_calls: [toolCall("core_subagent_interrupt", { id: busyId })] };
-		} else if (userText.includes("CANCEL_BUSY") && !hasToolResult) {
-			message = { role: "assistant", content: null, tool_calls: [toolCall("core_subagent_cancel", { id: busyId })] };
+			message = { role: "assistant", content: null, tool_calls: [agent("busy")] };
+		} else if (userText.includes("STOP_BUSY") && !hasToolResult) {
+			message = { role: "assistant", content: null, tool_calls: [toolCall("TaskStop", { task_id: "busy" })] };
 		} else if (userText.includes("RESUME_AFTER_EXIT") && !hasToolResult) {
-			message = { role: "assistant", content: null, tool_calls: [1, 2].map((number) => toolCall("core_subagent_resume", { name: `resumed-${number}`, sessionPath: busySessionPath, message: "FIXTURE_JOB:resumed" })) };
+			message = { role: "assistant", content: null, tool_calls: [toolCall("SendMessage", { to: "busy", message: "FIXTURE_JOB:resumed" })] };
 		} else if (userText.includes("FIXTURE_JOB:resumed")) {
 			message = { role: "assistant", content: "RESUMED_OK" };
 		} else if (userText.includes("START_FAILURES") && !hasToolResult) {
-			message = { role: "assistant", content: null, tool_calls: ["length", "done", "ping"].map((task) => toolCall("core_subagent", { name: task, task: `FIXTURE_JOB:${task}`, tools: "read", interactive: task !== "length" })) };
+			message = { role: "assistant", content: null, tool_calls: ["length", "done"].map((name) => agent(name)) };
 		} else if (userText.includes("FIXTURE_JOB:length")) {
 			message = { role: "assistant", content: "TRUNCATED_FIXTURE" };
 		} else if (userText.includes("FIXTURE_JOB:done")) {
 			message = { role: "assistant", content: null, tool_calls: [toolCall("core_subagent_done", { summary: "EXPLICIT_DONE_OK" })] };
-		} else if (userText.includes("FIXTURE_JOB:ping")) {
-			message = { role: "assistant", content: null, tool_calls: [toolCall("core_caller_ping", { message: "HELP_REQUIRED_OK" })] };
 		} else if (userText.includes("START_RELOAD") && !hasToolResult) {
-			message = { role: "assistant", content: null, tool_calls: [toolCall("core_subagent", { name: "reload-child", task: "FIXTURE_JOB:reload", tools: "read" })] };
+			message = { role: "assistant", content: null, tool_calls: [agent("reload-child")] };
 		} else if (userText.includes("FIXTURE_JOB:reload")) {
 			reloadReady = true;
 			await new Promise<void>((resolve) => { releaseReload = resolve; });
@@ -141,24 +136,20 @@ const httpServer = createServer(async (request, response) => {
 			response.write(`data: ${JSON.stringify({ id: randomUUID(), object: "chat.completion.chunk", model: "fixture", choices: [{ index: 0, delta: { role: "assistant", content: "WORK_IN_PROGRESS" }, finish_reason: null }] })}\n\n`);
 			return;
 		} else if (userText.includes("START_HOLD") && !hasToolResult) {
-			message = { role: "assistant", content: null, tool_calls: [{ id: "launch-hold", type: "function", function: {
-				name: "core_subagent", arguments: JSON.stringify({ name: "held", task: "FIXTURE_JOB:hold", tools: "read", interactive: true }),
-			} }] };
-		} else if (userText.includes("TRY_LIVE_RESUME") && !hasToolResult) {
-			message = { role: "assistant", content: null, tool_calls: [{ id: "resume-held", type: "function", function: {
-				name: "core_subagent_resume", arguments: JSON.stringify({ sessionPath: heldSessionPath, message: "FIXTURE_JOB:resume" }),
-			} }] };
-		} else if (userText.includes("CANCEL_HOLD") && !hasToolResult) {
-			message = { role: "assistant", content: null, tool_calls: [{ id: "cancel-held", type: "function", function: {
-				name: "core_subagent_cancel", arguments: JSON.stringify({ id: heldId }),
-			} }] };
-		} else if (userText.includes("FIXTURE_JOB:hold")) {
+			message = { role: "assistant", content: null, tool_calls: [agent("held")] };
+		} else if (userText.includes("STEER_HOLD") && !hasToolResult) {
+			message = { role: "assistant", content: null, tool_calls: [toolCall("SendMessage", { to: "held", message: "FIXTURE_STEER:extra" })] };
+		} else if (userText.includes("FIXTURE_STEER:extra")) {
+			// The message left in the child's inbox arrived as a later turn of the same run.
+			steerRequests++;
+			message = { role: "assistant", content: "STEER_OK" };
+		} else if (userText.includes("FIXTURE_JOB:held")) {
 			holdReady = true;
+			await holdBarrier;
 			message = { role: "assistant", content: "HOLD_READY" };
-		} else if (userText.includes("FIXTURE_JOB:resume")) {
-			message = { role: "assistant", content: "RESUME_OK" };
 		} else {
-			message = { role: "assistant", content: userText.includes("Core subagent") ? "PARENT_ACK" : "PARENT_IDLE" };
+			// The result message reaches the model as text or as JSON-encoded content, so its quotes may be escaped.
+			message = { role: "assistant", content: /Agent \\?"[^"\\]+\\?" \([0-9a-f]{8}, /.test(userText) ? "PARENT_ACK" : "PARENT_IDLE" };
 		}
 		const finishReason = userText.includes("FIXTURE_JOB:length") ? "length" : message.tool_calls ? "tool_calls" : "stop";
 		const completion = { id: randomUUID(), object: "chat.completion", created: Math.floor(Date.now() / 1000), model: "fixture", choices: [{ index: 0, message, finish_reason: finishReason }], usage: { prompt_tokens: 16, completion_tokens: 8, total_tokens: 24 } };
@@ -184,13 +175,11 @@ const pluginPath = join(directory, "pi-cockpit");
 for (const part of ["extensions", "src"]) cpSync(fileURLToPath(new URL(`../${part}`, import.meta.url)), join(pluginPath, part), { recursive: true });
 cpSync(fileURLToPath(new URL("../package.json", import.meta.url)), join(pluginPath, "package.json"));
 cpSync(fileURLToPath(new URL("../compat", import.meta.url)), join(pluginPath, "compat"), { recursive: true });
-const installedPackages = join(homedir(), ".pi", "agent", "npm", "node_modules");
-const herdrPackage = join(installedPackages, "pi-herdr-agents");
-const subagentsPackage = join(installedPackages, "@tintinweb", "pi-subagents");
-for (const packageDirectory of [herdrPackage, subagentsPackage]) assert.ok(existsSync(join(packageDirectory, "package.json")), "both external backends must already be installed");
+const herdrPackage = join(homedir(), ".pi", "agent", "npm", "node_modules", "pi-herdr-agents");
+assert.ok(existsSync(join(herdrPackage, "package.json")), "the external Herdr package must already be installed");
 writeFileSync(join(agentDirectory, "models.json"), JSON.stringify({ providers: { "core-check": provider } }));
 writeFileSync(join(agentDirectory, "settings.json"), JSON.stringify({
-	packages: [{ source: herdrPackage, extensions: [] }, subagentsPackage],
+	packages: [{ source: herdrPackage, extensions: [] }],
 	extensions: [pluginPath, join(pluginPath, "compat", "herdr")], defaultProvider: "core-check", defaultModel: "fixture", quietStartup: true,
 	defaultProjectTrust: "never", cacheWarming: "off", retry: { enabled: false }, compaction: { enabled: false }, lastChangelogVersion: "1.6.0",
 }));
@@ -204,13 +193,27 @@ const waitFor = async (condition: () => boolean, label: string, timeout = 45_000
 		await new Promise((resolve) => setTimeout(resolve, 100));
 	}
 };
+/** The suite keeps its agents on globalThis so they survive /reload; the check reads the same table to reach what no tool exposes. */
+interface TrackedAgent { id: string; name: string; state: string; sessionFile?: string; }
+interface TrackedHandle { interrupt(): Promise<void>; terminalAddress?: string; }
+const suiteState = (): { records: Map<string, TrackedAgent>; handles: Map<string, TrackedHandle> } => {
+	const suites = (globalThis as { __piCockpitAgentSuites?: Map<string, { records: Map<string, TrackedAgent>; handles: Map<string, TrackedHandle> }> }).__piCockpitAgentSuites;
+	const state = suites?.get(parent!.sessionId);
+	assert.ok(state, "the parent session must have a bound agent suite");
+	return state;
+};
+const tracked = (name: string): TrackedAgent => {
+	const record = [...suiteState().records.values()].find((candidate) => candidate.name === name);
+	assert.ok(record, `no tracked agent named ${name}`);
+	return record;
+};
 try {
 	await assert.rejects(command(["server", "status", "--json"]), "isolated endpoint must initially be unavailable");
 	const started = await commandJson(["server", "start", "--json"]);
 	isolatedPid = started.pid;
 	assert.notEqual(isolatedPid, originalStatus.pid);
 	const anchor = await commandJson(["run", "--json", "--bg", "--no-parent", "--no-notify", "--label", `picm_check_owner=${sessionName}`, "--", process.execPath, "-e", "setInterval(()=>{},1000)"]);
-	Object.assign(process.env, environment, { HC_TERMINAL_ID: anchor.address, HC_TERMINAL_SOCKET: socket, PI_CODING_AGENT_DIR: agentDirectory, PI_SKIP_VERSION_CHECK: "1", PI_OFFLINE: "1", [keyVariable]: providerKey });
+	Object.assign(process.env, environment, { HC_TERMINAL_ID: anchor.address, HC_TERMINAL_SOCKET: socket, PI_CODING_AGENT_DIR: agentDirectory, PI_SKIP_VERSION_CHECK: "1", PI_OFFLINE: "1", PI_COCKPIT_AGENT_SUITE: "1", [keyVariable]: providerKey });
 	const sdk: typeof import("@earendil-works/pi-coding-agent") = await import(harness.moduleUrl("@earendil-works/pi-coding-agent"));
 	const services = await sdk.createAgentSessionServices({ cwd: workspace, agentDir: agentDirectory });
 	assert.deepEqual(services.resourceLoader.getExtensions().errors, []);
@@ -219,86 +222,95 @@ try {
 	const created = await sdk.createAgentSessionFromServices({ services, model, thinkingLevel: "off", sessionManager: sdk.SessionManager.create(workspace, join(directory, "parent sessions")) });
 	parent = created.session;
 	parentRuntime = new sdk.AgentSessionRuntime(parent, services, async () => { throw new Error("replacement not used by this check"); });
-	await parent.bindExtensions({ mode: "print", onError: (error) => { requestErrors.push(error.error); } });
-	assert.ok(parent.getAllTools().some((tool) => tool.name === "Agent"), "the external non-Herdr backend must remain loaded");
-	assert.ok(!parent.getActiveToolNames().includes("Agent"));
-	await parent.prompt("START_SINGLE");
-	await waitFor(() => parent!.messages.some((message) => message.role === "custom" && message.customType === "pi-context-meter:core-result"), "automatic result");
-	await parent.waitForIdle();
-	const outcome = parent.messages.find((message) => message.role === "custom" && message.customType === "pi-context-meter:core-result");
-	assert.ok(outcome && outcome.role === "custom");
-	assert.equal((outcome.details as { status: string }).status, "completed", JSON.stringify(outcome));
-	assert.equal(readFileSync(outputFile, "utf8"), "real Pi child 中文");
-	assert.equal(parent.getLastAssistantText(), "PARENT_ACK");
-	assert.equal(childRequests, 2);
-	const results = () => parent!.messages.filter((message): message is ParentCustomMessage => message.role === "custom" && message.customType === "pi-context-meter:core-result");
+	// A UI host is what lets agents run in the background: without one the session ends with its turn.
+	const uiMethods = ["select", "confirm", "input", "notify", "setStatus", "setWorkingMessage", "setWorkingVisible", "setWorkingIndicator", "setHiddenThinkingLabel", "setWidget", "setFooter", "setHeader", "setTitle", "custom", "pasteToEditor", "setEditorText", "editor", "addAutocompleteProvider", "setEditorComponent", "getEditorComponent", "getTheme", "setTheme", "setToolsExpanded"];
+	const uiContext = { ...Object.fromEntries(uiMethods.map((name) => [name, () => undefined])), onTerminalInput: () => () => {}, getEditorText: () => "", getAllThemes: () => [], getToolsExpanded: () => false } as unknown as import("@earendil-works/pi-coding-agent").ExtensionUIContext;
+	await parent.bindExtensions({ mode: "rpc", uiContext, onError: (error) => { requestErrors.push(error.error); } });
+	for (const name of ["Agent", "SendMessage", "TaskStop", "ListAgents"]) assert.ok(parent.getActiveToolNames().includes(name), `${name} must be active`);
+	assert.deepEqual(parent.getActiveToolNames().filter((name) => name.startsWith("core_")), [], "the earlier core_* tools are gone");
+	const results = () => parent!.messages.filter((message): message is ParentCustomMessage => message.role === "custom" && message.customType === RESULT_MESSAGE_TYPE);
+	const resultOf = (name: string) => results().find((message) => (message.details as { name: string }).name === name);
 	const lastTool = (name: string) => {
 		const message = parent!.messages.findLast((message) => message.role === "toolResult" && message.toolName === name);
 		assert.ok(message && message.role === "toolResult", `missing ${name} result`);
 		return message;
 	};
+	await parent.prompt("START_SINGLE");
+	assert.deepEqual({ status: (lastTool("Agent").details as { status: string }).status, backend: (lastTool("Agent").details as { backend: string }).backend }, { status: "async_launched", backend: "herdr" });
+	await waitFor(() => results().length === 1, "automatic result");
+	await parent.waitForIdle();
+	const outcome = resultOf("single 中文");
+	assert.ok(outcome);
+	assert.equal((outcome.details as { status: string }).status, "completed", JSON.stringify(outcome));
+	assert.ok(typeof outcome.content === "string" && outcome.content.includes("CHILD_SINGLE_OK"));
+	assert.equal(readFileSync(outputFile, "utf8"), "real Pi child 中文");
+	assert.equal(parent.getLastAssistantText(), "PARENT_ACK");
+	assert.equal(childRequests, 2);
 	await parent.prompt("START_PARALLEL");
 	await waitFor(() => results().length === 3, "parallel child results");
 	await parent.waitForIdle();
 	assert.equal(parallelSeen.size, 2, "both children must reach the provider concurrently");
 	for (const [index, file] of parallelFiles.entries()) assert.equal(readFileSync(file, "utf8"), `parallel ${index + 1} 中文`);
 	await parent.prompt("START_HOLD");
-	const heldLaunch = lastTool("core_subagent");
-	heldSessionPath = (heldLaunch.details as { sessionFile: string }).sessionFile;
-	heldId = (heldLaunch.details as { id: string }).id;
-	await waitFor(() => holdReady, "interactive held child");
-	await parent.prompt("TRY_LIVE_RESUME");
-	const liveResume = parent.messages.findLast((message) => message.role === "toolResult" && message.toolName === "core_subagent_resume");
-	assert.ok(liveResume && liveResume.role === "toolResult");
-	const liveResumeBlocked = liveResume.isError === true;
-	await parent.prompt("CANCEL_HOLD");
-	await waitFor(() => results().length >= (liveResumeBlocked ? 4 : 5), "held child cleanup");
+	await waitFor(() => holdReady, "held child's first request");
+	const heldInbox: string = JSON.parse(readFileSync(`${tracked("held").sessionFile}.core.json`, "utf8")).inboxFile;
+	await parent.prompt("STEER_HOLD");
+	assert.equal(lastTool("SendMessage").isError, false, JSON.stringify(lastTool("SendMessage").content));
+	assert.ok(JSON.stringify(lastTool("SendMessage").content).includes("Message delivered"), "a live agent is steered, not relaunched");
+	await waitFor(() => !existsSync(heldInbox), "the live child must take the message from its inbox");
+	releaseHold?.();
+	await waitFor(() => results().length === 4, "steered child result");
 	await parent.waitForIdle();
-	assert.equal(liveResumeBlocked, true, "resume must reject a session whose previous child is still live");
+	assert.equal(steerRequests, 1, "the inbox message must become one further turn of the same run");
+	assert.ok(String(resultOf("held")?.content).includes("STEER_OK"));
 	await parent.prompt("START_BUSY");
-	const busyLaunch = lastTool("core_subagent");
-	busyId = (busyLaunch.details as { id: string }).id;
-	busySessionPath = (busyLaunch.details as { sessionFile: string }).sessionFile;
-	const busyMetadata = JSON.parse(readFileSync(`${busySessionPath}.core.json`, "utf8"));
 	await waitFor(() => busyReady, "busy streaming child");
-	await parent.prompt("INTERRUPT_BUSY");
-	assert.equal(lastTool("core_subagent_interrupt").isError, false);
+	const busy = tracked("busy");
+	const busyMetadata = JSON.parse(readFileSync(`${busy.sessionFile}.core.json`, "utf8"));
+	const busyHandle = suiteState().handles.get(busy.id);
+	assert.ok(busyHandle?.terminalAddress, "a running Core agent exposes its terminal");
+	const busyTerminal = busyHandle.terminalAddress;
+	await busyHandle.interrupt();
 	await waitFor(() => existsSync(busyMetadata.activityFile) && JSON.parse(readFileSync(busyMetadata.activityFile, "utf8")).phase === "interrupted", "Escape must abort the turn, not the process");
-	assert.equal((await commandJson(["get", (busyLaunch.details as { terminal: string }).terminal, "--json"])).state, "live");
+	assert.equal((await commandJson(["get", busyTerminal, "--json"])).state, "live");
 	assert.equal(results().length, 4, "interrupt must not publish a result");
-	await parent.prompt("CANCEL_BUSY");
-	await waitFor(() => results().length === 5, "cancelled busy child");
+	await parent.prompt("STOP_BUSY");
+	assert.equal(lastTool("TaskStop").isError, false, JSON.stringify(lastTool("TaskStop").content));
+	assert.ok(JSON.stringify(lastTool("TaskStop").content).includes("was stopped"));
+	assert.equal(tracked("busy").state, "stopped");
+	await assert.rejects(command(["get", busyTerminal, "--json"]), "the stopped child's terminal must have been removed after its confirmed exit");
 	await parent.waitForIdle();
-	assert.ok(results().some((message) => (message.details as { id: string; status: string }).id === busyId && (message.details as { status: string }).status === "cancelled"));
+	assert.equal(results().length, 4, "a stop is reported by the tool, not by a result message");
 	const runtimeKey = "!" + randomUUID() + "$literal";
 	providerKey = runtimeKey;
 	credentials.push(runtimeKey);
 	delete process.env[keyVariable];
 	await services.modelRuntime.setRuntimeApiKey("core-check", providerKey);
 	await parent.prompt("RESUME_AFTER_EXIT");
-	const resumes = parent.messages.filter((message) => message.role === "toolResult" && message.toolName === "core_subagent_resume" && message.toolCallId !== "resume-held");
-	assert.equal(resumes.length, 2);
-	assert.equal(resumes.filter((message) => message.role === "toolResult" && message.isError).length, 1, "only one concurrent resume may acquire the saved session");
-	await waitFor(() => results().length === 6, "resumed child completion");
+	assert.equal(lastTool("SendMessage").isError, false, JSON.stringify(lastTool("SendMessage").content));
+	assert.ok(JSON.stringify(lastTool("SendMessage").content).includes("resumed in the background"));
+	await waitFor(() => results().length === 5, "resumed child completion");
 	await parent.waitForIdle();
-	assert.ok(results().some((message) => typeof message.content === "string" && message.content.includes("RESUMED_OK")));
+	assert.ok(String(resultOf("busy")?.content).includes("RESUMED_OK"));
+	assert.equal((resultOf("busy")?.details as { agentId: string }).agentId, busy.id, "a resumed agent keeps its id");
 	assert.equal(readFileSync(join(agentDirectory, "auth.json"), "utf8").includes(providerKey), false, "runtime-only credential must not be persisted");
 	await parent.prompt("START_RELOAD");
 	await waitFor(() => reloadReady, "reload child readiness");
 	await parent.reload();
 	releaseReload?.();
-	await waitFor(() => results().length === 7, "result delivery after reload");
+	await waitFor(() => results().length === 6, "result delivery after reload");
 	await parent.waitForIdle();
 	await parent.prompt("START_FAILURES");
-	await waitFor(() => results().length === 10, "failed, explicit done and parent-help child outcomes");
+	await waitFor(() => results().length === 8, "failed and explicitly completed child outcomes");
 	await parent.waitForIdle();
-	for (const [name, status] of [["length", "failed"], ["done", "completed"], ["ping", "ping"]]) {
-		assert.ok(results().some((message) => (message.details as { name: string; status: string }).name === name && (message.details as { status: string }).status === status), `${name} must deliver ${status}`);
+	for (const [name, status] of [["length", "failed"], ["done", "completed"]]) {
+		assert.equal((resultOf(name)?.details as { status: string } | undefined)?.status, status, `${name} must deliver ${status}`);
 	}
-	assert.equal(new Set(results().map((message) => (message.details as { id: string }).id)).size, 10, "each owned child must deliver exactly one result");
+	assert.ok(String(resultOf("done")?.content).includes("EXPLICIT_DONE_OK"));
+	assert.equal(new Set(results().map((message) => (message.details as { agentId: string }).agentId)).size, 8, "each agent must deliver exactly one result");
 	for (const result of results()) {
 		assert.equal((result.details as { exitConfirmed: boolean }).exitConfirmed, true, "system checks require owned terminal exit evidence");
-		if (["completed", "ping"].includes((result.details as { status: string }).status)) assert.equal((result.details as { exitCode: number }).exitCode, 0, "successful child exit must be clean");
+		if ((result.details as { status: string }).status === "completed") assert.equal((result.details as { exitCode: number }).exitCode, 0, "successful child exit must be clean");
 	}
 	const inspectArtifacts = (path: string): void => {
 		for (const entry of readdirSync(path, { withFileTypes: true })) {
@@ -349,8 +361,9 @@ try {
 	});
 	cliParent.stderr!.setEncoding("utf8").on("data", (chunk: string) => { cliError += chunk; });
 	cliParent.stdin!.write(JSON.stringify({ id: "cli-auth", type: "prompt", message: "START_CLI_AUTH" }) + "\n");
-	await waitFor(() => cliRecords.some((record) => record.type === "message_end" && (record.message as { customType?: string } | undefined)?.customType === "pi-context-meter:core-result"), "literal CLI --api-key and resolved headers", 60_000);
-	const cliResult = cliRecords.find((record) => record.type === "message_end" && (record.message as { customType?: string } | undefined)?.customType === "pi-context-meter:core-result")!.message as { details: { status: string; exitConfirmed: boolean; exitCode: number }; content: string };
+	const isCliResult = (record: Record<string, unknown>): boolean => record.type === "message_end" && (record.message as { customType?: string } | undefined)?.customType === RESULT_MESSAGE_TYPE;
+	await waitFor(() => cliRecords.some(isCliResult), "literal CLI --api-key and resolved headers", 60_000);
+	const cliResult = cliRecords.find(isCliResult)!.message as { details: { status: string; exitConfirmed: boolean; exitCode: number }; content: string };
 	assert.equal(cliResult.details.status, "completed");
 	assert.equal(cliResult.details.exitConfirmed, true);
 	assert.equal(cliResult.details.exitCode, 0);
@@ -364,13 +377,13 @@ try {
 	cliParent.stdin!.end();
 	assert.equal(await cliExit, 0, "the unmodified CLI parent must exit cleanly");
 	cliParent = undefined;
-	assert.equal(cliRecords.filter((record) => record.type === "message_end" && (record.message as { customType?: string } | undefined)?.customType === "pi-context-meter:core-result").length, 1);
+	assert.equal(cliRecords.filter(isCliResult).length, 1);
 	assert.equal(credentials.some((credential) => (JSON.stringify(cliRecords) + cliError + cliOutput).includes(credential)), false, "credentials must not appear in CLI output");
 	inspectArtifacts(join(directory, "CLI parent sessions"));
 	assert.equal(credentials.some((credential) => readFileSync(join(agentDirectory, "auth.json"), "utf8").includes(credential)), false);
-	const passedEvidence = { compatibilityConfiguration: true, externalSubagentsRetained: true, single: true, parallel: true, parentWakeup: true, callerEnvironmentAuth: true, runtimeOnlyAuth: true, literalParentCliApiKey: true, storedAuthOverride: true, resolvedLiteralHeaders: true, nullableHeaders: true, interrupt: true, cancel: true, resume: true, resumeExclusivity: true, reload: true, failedOutcome: true, explicitDone: true, callerPing: true, credentialArtifactsClean: true, windowsChinesePaths: true, isolatedOriginalExitCodesChecked: true, uniqueSdkResults: 10, uniqueCliResults: 1, childRequests, cliChildRequests, providerRequests, piVersion: "1.6.0", coreVersion: started.version };
+	const passedEvidence = { compatibilityConfiguration: true, unifiedTools: true, single: true, parallel: true, parentWakeup: true, callerEnvironmentAuth: true, runtimeOnlyAuth: true, literalParentCliApiKey: true, storedAuthOverride: true, resolvedLiteralHeaders: true, nullableHeaders: true, inboxSteering: true, interrupt: true, stop: true, resume: true, reload: true, failedOutcome: true, explicitDone: true, credentialArtifactsClean: true, windowsChinesePaths: true, isolatedOriginalExitCodesChecked: true, uniqueSdkResults: 8, uniqueCliResults: 1, childRequests, cliChildRequests, providerRequests, piVersion: "1.6.0", coreVersion: started.version };
 	writeFileSync(join(directory, "passed.json"), JSON.stringify(passedEvidence, null, 2));
-	console.log("PASS: single/parallel Pi children, automatic results, env/runtime/CLI auth, literal/nullable headers, interrupt/cancel/resume, reload, failure/done/ping, Windows space/Chinese paths");
+	console.log("PASS: single/parallel Pi children through Agent, automatic results, env/runtime/CLI auth, literal/nullable headers, inbox steering, interrupt, TaskStop, resume by SendMessage, reload, failure/done, Windows space/Chinese paths");
 } finally {
 	if (cliParent && cliParent.exitCode === null && cliParent.signalCode === null) {
 		cliParent.stdin?.end();

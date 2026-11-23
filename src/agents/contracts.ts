@@ -77,6 +77,9 @@ export interface AgentOutcome {
 	error?: string;
 	/** Messages that were accepted for the agent but had not been read when it ended. */
 	unreadMessages?: AgentMessage[];
+	/** Set by a backend that runs the agent as a process: whether its exit was observed, and with which code. */
+	exitConfirmed?: boolean;
+	exitCode?: number;
 }
 
 export type AgentEvent =
