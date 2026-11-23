@@ -8,10 +8,10 @@ import { promisify } from "node:util";
 import { getAgentDir, getPackageDir, parseFrontmatter, SessionManager, truncateHead,
 	type ExtensionAPI, type ExtensionContext, type ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
-import { createCoreBootstrap, type CoreRuntimeAuth } from "./core-bootstrap.ts";
-import { backendForSource } from "./backends.ts";
+import { createCoreBootstrap, type CoreRuntimeAuth } from "./credential-bootstrap.ts";
+import { backendForSource } from "../../routing/provenance.ts";
 import { CORE_THINKING_LEVELS, isRecord, readJson, readLaunch, readOutcome, redactDiagnostic, writeArtifact,
-	type CoreLaunch, type CoreOutcome } from "./core-protocol.ts";
+	type CoreLaunch, type CoreOutcome } from "./protocol.ts";
 
 const executeFile = promisify(execFile);
 const THINKING_SCHEMA = Type.Union(CORE_THINKING_LEVELS.map((level) => Type.Literal(level)));
@@ -304,7 +304,7 @@ export function registerCoreAgents(extensionApi: ExtensionAPI): void {
 		const child: CoreLaunch = {
 			version: 1, id, name: parameters.name, cwd, agentDir: getAgentDir(), cliPath,
 			ownerSessionId: runtime.id, binding: runtime.binding, resourceName,
-			childExtensionPath: fileURLToPath(new URL("./core-child-extension.ts", import.meta.url)),
+			childExtensionPath: fileURLToPath(new URL("./child/extension.ts", import.meta.url)),
 			sessionFile: childSession, taskFile: join(directory, "task.md"), resultFile: join(directory, "result.json"), activityFile: join(directory, "activity.json"),
 			model, thinking: thinking as CoreLaunch["thinking"], tools: [...new Set([...requestedTools, ...CONTROL_TOOLS])],
 			autoExit: parameters.interactive !== true, projectTrusted: (!previous || previous.projectTrusted) && context.isProjectTrusted() && realpathSync(context.cwd) === realpathSync(cwd), systemPromptFile,
@@ -333,7 +333,7 @@ export function registerCoreAgents(extensionApi: ExtensionAPI): void {
 				"--name", run.resourceName, "--label", `pi_context_meter_owner=${id}`, "--",
 				// Node 24 on Windows races V8 background task teardown after fetch (#61999).
 				// Disable V8 background tasks only in this child; async I/O and other children remain concurrent.
-				process.execPath, "--single-threaded", "--experimental-strip-types", fileURLToPath(new URL("./core-child.ts", import.meta.url)), metadataPath,
+				process.execPath, "--single-threaded", "--experimental-strip-types", fileURLToPath(new URL("./child/main.ts", import.meta.url)), metadataPath,
 			]));
 			if (!isRecord(response) || typeof response.address !== "string") throw new Error("Core launch returned no terminal identity");
 			const terminal = await ownedTerminal(runtime, run);

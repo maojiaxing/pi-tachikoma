@@ -1,7 +1,7 @@
 /** Completion is a settled Pi run plus a nonce-bound artifact, never terminal status alone. */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { isRecord, readLaunch, readOutcome, redactDiagnostic, writeArtifact, type CoreOutcome, type CorePhase } from "./core-protocol.ts";
+import { isRecord, readLaunch, readOutcome, redactDiagnostic, writeArtifact, type CoreOutcome, type CorePhase } from "../protocol.ts";
 
 interface CoreChildHeaders { id: string; headers?: Record<string, string | null>; }
 const globalState = globalThis as typeof globalThis & { __piContextMeterCoreChildHeaders?: CoreChildHeaders };

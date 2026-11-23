@@ -6,8 +6,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
-import { createCoreBootstrap } from "../../../extensions/agents/core-bootstrap.ts";
-import { type CoreLaunch } from "../../../extensions/agents/core-protocol.ts";
+import { createCoreBootstrap } from "../../../src/agents/backends/herdr/credential-bootstrap.ts";
+import { type CoreLaunch } from "../../../src/agents/backends/herdr/protocol.ts";
 import { createTestHarness } from "../../support/harness.mts";
 
 async function createFixture(testContext: TestContext) {
@@ -16,7 +16,7 @@ async function createFixture(testContext: TestContext) {
 	mkdirSync(directory);
 	harness.copyExtension("agents.ts", "agents.ts");
 	const metadataPath = join(directory, "launch.json");
-	const childPath = join(harness.directory, "extensions", "agents", "core-child.ts");
+	const childPath = join(harness.directory, "src", "agents", "backends", "herdr", "child", "main.ts");
 	const literalKey = "!" + randomUUID() + "$literal";
 	const launch: CoreLaunch = {
 		version: 1, id: randomUUID(), name: "CLI fixture", cwd: directory,
@@ -94,7 +94,7 @@ test("Core runtime authentication overrides a stored credential without persisti
 	const sdk: typeof import("@earendil-works/pi-coding-agent") = await import(fixture.harness.moduleUrl("@earendil-works/pi-coding-agent"));
 	const manifest: { bin: { pi: string } } = JSON.parse(readFileSync(join(sdk.getPackageDir(), "package.json"), "utf8"));
 	fixture.launch.cliPath = resolve(sdk.getPackageDir(), manifest.bin.pi);
-	fixture.launch.childExtensionPath = join(fixture.harness.directory, "extensions", "agents", "core-child-extension.ts");
+	fixture.launch.childExtensionPath = join(fixture.harness.directory, "src", "agents", "backends", "herdr", "child", "extension.ts");
 	const authFile = join(fixture.launch.agentDir, "auth.json");
 	const storedAuth = JSON.stringify({ "core-child-fixture": { type: "api_key", key: "unrelated-stored-fixture" } });
 	writeFileSync(authFile, storedAuth);

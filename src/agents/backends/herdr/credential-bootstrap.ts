@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { createConnection, createServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { isRecord } from "./core-protocol.ts";
+import { isRecord } from "./protocol.ts";
 
 export interface CoreRuntimeAuth {
 	provider: string;

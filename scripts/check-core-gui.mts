@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { AssistantMessage, AssistantMessageEventStream, ToolCall } from "@earendil-works/pi-ai";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
-import { isRecord, readLaunch, redactDiagnostic, type CoreLaunch } from "../extensions/agents/core-protocol.ts";
+import { isRecord, readLaunch, redactDiagnostic, type CoreLaunch } from "../src/agents/backends/herdr/protocol.ts";
 import { createTestHarness } from "../tests/support/harness.mts";
 
 if (process.platform !== "win32" || !process.argv.includes("--run")) {

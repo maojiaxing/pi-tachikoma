@@ -1,7 +1,7 @@
 /** Run the installed Pi directly in Core's terminal; no shell or PATH-based Pi lookup. */
 import { pathToFileURL } from "node:url";
-import { readLaunch, redactDiagnostic, writeArtifact } from "./core-protocol.ts";
-import { readCoreBootstrap } from "./core-bootstrap.ts";
+import { readLaunch, redactDiagnostic, writeArtifact } from "../protocol.ts";
+import { readCoreBootstrap } from "../credential-bootstrap.ts";
 
 const metadataPath = process.argv[2];
 if (!metadataPath) throw new Error("Missing Core child launch artifact");
