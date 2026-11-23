@@ -9,7 +9,7 @@ const pluginRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const packageName = "@earendil-works/pi-coding-agent";
 
 /** Prefer an explicit override, then Pi's managed installation. */
-function resolvePiRoot(): string {
+export function resolvePiRoot(): string {
 	const override = process.env.PI_PKG_ROOT;
 	if (override) {
 		const root = resolve(override);

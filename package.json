@@ -7,7 +7,8 @@
   "license": "MIT",
   "files": ["extensions/index.ts", "extensions/footer.ts", "extensions/agents.ts", "extensions/command-aliases.ts", "extensions/agents", "compat", "herdr", "README.md", "docs", "scripts"],
   "scripts": {
-    "test": "node --experimental-strip-types scripts/regression-stale-timer.test.mts && node --experimental-strip-types scripts/regression-top-border.test.mts && node --experimental-strip-types --test --test-reporter=tap scripts/regression-refresh-recovery.test.mts scripts/regression-footer-env.test.mts scripts/regression-agent-routing.test.mts scripts/regression-herdr-compat.test.mts scripts/regression-core-routing.test.mts scripts/regression-core-policy.test.mts scripts/regression-core-host.test.mts scripts/regression-core-bootstrap.test.mts scripts/regression-core-child.test.mts scripts/regression-herdr-panel.test.mts scripts/regression-command-aliases.test.mts"
+    "test": "node --experimental-strip-types scripts/regression-stale-timer.test.mts && node --experimental-strip-types scripts/regression-top-border.test.mts && node --experimental-strip-types --test --test-reporter=tap scripts/regression-refresh-recovery.test.mts scripts/regression-footer-env.test.mts scripts/regression-agent-routing.test.mts scripts/regression-herdr-compat.test.mts scripts/regression-core-routing.test.mts scripts/regression-core-policy.test.mts scripts/regression-core-host.test.mts scripts/regression-core-bootstrap.test.mts scripts/regression-core-child.test.mts scripts/regression-herdr-panel.test.mts scripts/regression-command-aliases.test.mts",
+    "typecheck": "node --experimental-strip-types scripts/typecheck.mts"
   },
   "pi": {
     "extensions": ["./extensions/index.ts", "./extensions/footer.ts", "./extensions/agents.ts", "./extensions/command-aliases.ts"]
