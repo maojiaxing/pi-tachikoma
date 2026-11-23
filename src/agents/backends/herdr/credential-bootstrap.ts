@@ -4,6 +4,7 @@ import { createConnection, createServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { isRecord } from "./protocol.ts";
+import { BOOTSTRAP_PIPE_PREFIX, CHILD_ENV_PREFIX } from "../../../shared/legacy-names.ts";
 
 export interface CoreRuntimeAuth {
 	provider: string;
@@ -19,12 +20,12 @@ export interface CoreBootstrap {
 
 export async function createCoreBootstrap(id: string, environment: NodeJS.ProcessEnv, runtimeAuth?: CoreRuntimeAuth): Promise<{ socket: string; close(): void }> {
 	const socket = process.platform === "win32"
-		? String.raw`\\.\pipe` + "\\" + `pi-context-meter-${randomUUID()}`
+		? String.raw`\\.\pipe` + "\\" + `${BOOTSTRAP_PIPE_PREFIX}${randomUUID()}`
 		: join(tmpdir(), `picm-${randomUUID()}.sock`);
 	const payload: CoreBootstrap = {
 		version: 1, id, runtimeAuth,
 		environment: Object.fromEntries(Object.entries(environment).filter((entry): entry is [string, string] =>
-			typeof entry[1] === "string" && !/^(?:HC_|HERDR_|PI_CONTEXT_METER_CORE_|PI_SESSION_|PI_SUBAGENT_|PI_DENY_TOOLS$|PI_HERDR_AGENTS_SESSION$|PI_LAUNCH_SESSION_ENV$|PI_ENTRYPOINT$|PI_RUNTIMES$|PI_PROVIDER$|PI_MODEL$|PI_REASONING_LEVEL$|TERM(?:_.*)?$|COLORTERM$)/i.test(entry[0]))),
+			typeof entry[1] === "string" && !new RegExp(`^(?:HC_|HERDR_|${CHILD_ENV_PREFIX}|PI_SESSION_|PI_SUBAGENT_|PI_DENY_TOOLS$|PI_HERDR_AGENTS_SESSION$|PI_LAUNCH_SESSION_ENV$|PI_ENTRYPOINT$|PI_RUNTIMES$|PI_PROVIDER$|PI_MODEL$|PI_REASONING_LEVEL$|TERM(?:_.*)?$|COLORTERM$)`, "i").test(entry[0]))),
 	};
 	let timeout: ReturnType<typeof setTimeout> | undefined;
 	let closed = false;

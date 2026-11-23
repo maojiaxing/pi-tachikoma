@@ -2,16 +2,17 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { isRecord, readLaunch, readOutcome, redactDiagnostic, writeArtifact, type CoreOutcome, type CorePhase } from "../protocol.ts";
+import { CHILD_HEADERS_GLOBAL_KEY, CHILD_LAUNCH_ENV, CHILD_RUNTIME_AUTH_ENV } from "../../../../shared/legacy-names.ts";
 
 interface CoreChildHeaders { id: string; headers?: Record<string, string | null>; }
-const globalState = globalThis as typeof globalThis & { __piContextMeterCoreChildHeaders?: CoreChildHeaders };
+const globalState = globalThis as typeof globalThis & { [CHILD_HEADERS_GLOBAL_KEY]?: CoreChildHeaders };
 
 export default async function coreChildExtension(extensionApi: ExtensionAPI): Promise<void> {
-	const metadataPath = process.env.PI_CONTEXT_METER_CORE_CHILD;
+	const metadataPath = process.env[CHILD_LAUNCH_ENV];
 	if (!metadataPath) throw new Error("Core child controls require an owned launch artifact");
 	const launch = readLaunch(metadataPath);
-	const runtimeAuthText = process.env.PI_CONTEXT_METER_CORE_RUNTIME_AUTH;
-	delete process.env.PI_CONTEXT_METER_CORE_RUNTIME_AUTH;
+	const runtimeAuthText = process.env[CHILD_RUNTIME_AUTH_ENV];
+	delete process.env[CHILD_RUNTIME_AUTH_ENV];
 	if (runtimeAuthText) {
 		const runtimeAuth: unknown = JSON.parse(runtimeAuthText);
 		if (!isRecord(runtimeAuth) || typeof runtimeAuth.provider !== "string" || typeof runtimeAuth.apiKey !== "string"
@@ -19,13 +20,13 @@ export default async function coreChildExtension(extensionApi: ExtensionAPI): Pr
 			|| (runtimeAuth.headers !== undefined && (!isRecord(runtimeAuth.headers) || !Object.values(runtimeAuth.headers).every((header) => header === null || typeof header === "string")))) throw new Error("Invalid Core runtime credential binding");
 		// Pi's in-memory --api-key input installs the native runtime override before session_start.
 		// Resolved headers are literal HTTP values, not config templates; retain them only for reload.
-		globalState.__piContextMeterCoreChildHeaders = { id: launch.id, headers: runtimeAuth.headers as Record<string, string | null> | undefined };
+		globalState[CHILD_HEADERS_GLOBAL_KEY] = { id: launch.id, headers: runtimeAuth.headers as Record<string, string | null> | undefined };
 	}
-	const headers = globalState.__piContextMeterCoreChildHeaders?.id === launch.id ? globalState.__piContextMeterCoreChildHeaders.headers : undefined;
+	const headers = globalState[CHILD_HEADERS_GLOBAL_KEY]?.id === launch.id ? globalState[CHILD_HEADERS_GLOBAL_KEY].headers : undefined;
 	if (headers) extensionApi.on("before_provider_headers", (event, context) => {
 		if (context.model && `${context.model.provider}/${context.model.id}` === launch.model) Object.assign(event.headers, headers);
 	});
-	extensionApi.on("session_shutdown", (event) => { if (event.reason !== "reload") delete globalState.__piContextMeterCoreChildHeaders; });
+	extensionApi.on("session_shutdown", (event) => { if (event.reason !== "reload") delete globalState[CHILD_HEADERS_GLOBAL_KEY]; });
 	let published = Boolean(readOutcome(launch.resultFile, launch.id));
 	let pendingOutcome: CoreOutcome | undefined;
 	const activity = (phase: CorePhase): void => {

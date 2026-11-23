@@ -2,6 +2,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { registerCoreAgents } from "../backends/herdr/legacy-tools.ts";
 import { BACKENDS, backendForSource, type AgentBackend } from "./provenance.ts";
+import { AGENT_PROMPT_SECTION, CHILD_LAUNCH_ENV } from "../../shared/legacy-names.ts";
 
 type ToolInfo = ReturnType<ExtensionAPI["getAllTools"]>[number];
 
@@ -15,7 +16,7 @@ function detectBackend(environment: NodeJS.ProcessEnv): AgentBackend {
 
 export function registerAgentRouting(extensionApi: ExtensionAPI): void {
 	let backend = detectBackend(process.env);
-	const coreChild = Boolean(process.env.PI_CONTEXT_METER_CORE_CHILD);
+	const coreChild = Boolean(process.env[CHILD_LAUNCH_ENV]);
 	if (backend === "core" && !coreChild) registerCoreAgents(extensionApi);
 	let warnedUnavailable = false;
 	const sourceBackends = new Map<string, AgentBackend | undefined>();
@@ -70,7 +71,7 @@ export function registerAgentRouting(extensionApi: ExtensionAPI): void {
 		event.systemPromptOptions.selectedTools = selectTools(event.systemPromptOptions.selectedTools);
 		const selected = BACKENDS[backend];
 		const alternatives = Object.entries(BACKENDS).filter(([name]) => name !== backend).map(([, definition]) => `${definition.label} (${definition.packageName})`);
-		event.systemPromptOptions.sections.pi_context_meter_agents = [
+		event.systemPromptOptions.sections[AGENT_PROMPT_SECTION] = [
 			`The selected agent backend is ${selected.label} (${selected.packageName}).`,
 			backend === "core"
 				? coreChild

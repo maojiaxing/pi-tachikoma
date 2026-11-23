@@ -1,6 +1,7 @@
 /** Tracked Core children of one Pi parent; the table survives /reload on globalThis. */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { CoreLaunch, CoreOutcome } from "./protocol.ts";
+import { RUNTIMES_GLOBAL_KEY } from "../../../shared/legacy-names.ts";
 
 export interface CoreTerminal { address: string; state: "live" | "finished"; exitCode?: number; }
 export interface CoreRun {
@@ -31,5 +32,5 @@ export interface CoreRuntime {
 	runs: Map<string, CoreRun>;
 }
 
-const globalState = globalThis as typeof globalThis & { __piContextMeterCoreRuntimes?: Map<string, CoreRuntime> };
-export const runtimes = globalState.__piContextMeterCoreRuntimes ??= new Map<string, CoreRuntime>();
+const globalState = globalThis as typeof globalThis & { [RUNTIMES_GLOBAL_KEY]?: Map<string, CoreRuntime> };
+export const runtimes = globalState[RUNTIMES_GLOBAL_KEY] ??= new Map<string, CoreRuntime>();

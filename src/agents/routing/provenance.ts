@@ -2,6 +2,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { FORMER_COMPAT_PACKAGE_NAME, FORMER_PACKAGE_NAME } from "../../shared/legacy-names.ts";
 
 export type AgentBackend = "herdr" | "subagents" | "core";
 type ToolInfo = ReturnType<ExtensionAPI["getAllTools"]>[number];
@@ -14,8 +15,8 @@ export const BACKENDS = {
 
 function backendForPackage(packageName: unknown): AgentBackend | undefined {
 	// Existing sessions and saved resource metadata can still carry the former package names.
-	if (packageName === BACKENDS.core.packageName || packageName === "pi-context-meter") return "core";
-	if (packageName === BACKENDS.herdr.packageName || packageName === "pi-cockpit-herdr-compat" || packageName === "pi-context-meter-herdr-compat") return "herdr";
+	if (packageName === BACKENDS.core.packageName || packageName === FORMER_PACKAGE_NAME) return "core";
+	if (packageName === BACKENDS.herdr.packageName || packageName === "pi-cockpit-herdr-compat" || packageName === FORMER_COMPAT_PACKAGE_NAME) return "herdr";
 	if (packageName === BACKENDS.subagents.packageName) return "subagents";
 	return undefined;
 }

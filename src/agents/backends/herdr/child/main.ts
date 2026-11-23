@@ -2,6 +2,7 @@
 import { pathToFileURL } from "node:url";
 import { readLaunch, redactDiagnostic, writeArtifact } from "../protocol.ts";
 import { readCoreBootstrap } from "../credential-bootstrap.ts";
+import { CHILD_ENV_PREFIX, CHILD_LAUNCH_ENV, CHILD_RUNTIME_AUTH_ENV } from "../../../../shared/legacy-names.ts";
 
 const metadataPath = process.argv[2];
 if (!metadataPath) throw new Error("Missing Core child launch artifact");
@@ -12,12 +13,12 @@ try {
 	const bootstrap = await readCoreBootstrap(launch.bootstrapSocket, launch.id);
 	// Keep Core's new terminal binding, but discard agent/session ownership inherited from its service.
 	for (const name of Object.keys(process.env)) {
-		if (/^(?:HERDR_|PI_CONTEXT_METER_CORE_|PI_SESSION_|PI_SUBAGENT_|PI_DENY_TOOLS$|PI_HERDR_AGENTS_SESSION$|PI_LAUNCH_SESSION_ENV$|PI_ENTRYPOINT$|PI_RUNTIMES$|PI_PROVIDER$|PI_MODEL$|PI_REASONING_LEVEL$)/i.test(name)) delete process.env[name];
+		if (new RegExp(`^(?:HERDR_|${CHILD_ENV_PREFIX}|PI_SESSION_|PI_SUBAGENT_|PI_DENY_TOOLS$|PI_HERDR_AGENTS_SESSION$|PI_LAUNCH_SESSION_ENV$|PI_ENTRYPOINT$|PI_RUNTIMES$|PI_PROVIDER$|PI_MODEL$|PI_REASONING_LEVEL$)`, "i").test(name)) delete process.env[name];
 	}
 	Object.assign(process.env, bootstrap.environment);
-	if (bootstrap.runtimeAuth) process.env.PI_CONTEXT_METER_CORE_RUNTIME_AUTH = JSON.stringify(bootstrap.runtimeAuth);
+	if (bootstrap.runtimeAuth) process.env[CHILD_RUNTIME_AUTH_ENV] = JSON.stringify(bootstrap.runtimeAuth);
 	process.env.PI_CODING_AGENT_DIR = launch.agentDir;
-	process.env.PI_CONTEXT_METER_CORE_CHILD = metadataPath;
+	process.env[CHILD_LAUNCH_ENV] = metadataPath;
 	const argumentsList = [
 		"--session", launch.sessionFile, "--name", launch.name, "--model", launch.model, "--thinking", launch.thinking,
 		"--tools", launch.tools.join(","),

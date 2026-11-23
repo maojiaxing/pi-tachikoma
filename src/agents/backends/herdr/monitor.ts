@@ -5,6 +5,7 @@ import { coreCommand, missingTerminal } from "./hc-cli.ts";
 import { isRecord, readJson, readOutcome, redactDiagnostic, writeArtifact } from "./protocol.ts";
 import { runtimes, type CoreRun, type CoreRuntime, type CoreTerminal } from "./run-state.ts";
 import { ownedTerminal } from "./terminal-ownership.ts";
+import { CORE_RESULT_MESSAGE_TYPE } from "../../../shared/legacy-names.ts";
 
 export function startMonitor(runtime: CoreRuntime, run: CoreRun): void {
 	if (run.timer) clearTimeout(run.timer);
@@ -79,7 +80,7 @@ export function startMonitor(runtime: CoreRuntime, run: CoreRun): void {
 						const truncation = truncateHead(run.outcome.summary, { maxBytes: 16_000, maxLines: 1000 });
 						const truncationNotice = truncation.truncated ? `\n[Result truncated; full summary: ${run.launch.resultFile}]` : "";
 						runtime.api?.sendMessage({
-							customType: "pi-context-meter:core-result", display: true,
+							customType: CORE_RESULT_MESSAGE_TYPE, display: true,
 							content: `Core subagent "${run.launch.name}" ${run.outcome.status}.\n\n${truncation.content}${truncationNotice}\n\nSession: ${run.launch.sessionFile}${run.cleanupWarning ?? ""}`,
 							details: { id: run.launch.id, name: run.launch.name, status: run.outcome.status, sessionFile: run.launch.sessionFile, terminal: run.terminal, exitConfirmed: run.outcome.exitConfirmed === true, exitCode: run.outcome.exitCode },
 						}, { triggerTurn: true, deliverAs: "steer" });

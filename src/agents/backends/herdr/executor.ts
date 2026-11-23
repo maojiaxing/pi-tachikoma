@@ -4,6 +4,7 @@ import { nativeBinding } from "./hc-cli.ts";
 import { createLauncher } from "./launch.ts";
 import { startMonitor } from "./monitor.ts";
 import { runtimes, type CoreRuntime } from "./run-state.ts";
+import { FORMER_AGENT_WIDGET_KEY } from "../../../shared/legacy-names.ts";
 
 /** Binds the tracked runs to the current session and keeps their monitors alive across /reload. */
 export function createCoreHost(extensionApi: ExtensionAPI) {
@@ -23,7 +24,7 @@ export function createCoreHost(extensionApi: ExtensionAPI) {
 
 	extensionApi.on("session_start", (_event, context) => {
 		// The native Agents sidebar owns this list. Remove any widget left by an older load.
-		if (context.hasUI && context.mode === "tui") context.ui.setWidget("pi-context-meter-core-agents", undefined);
+		if (context.hasUI && context.mode === "tui") context.ui.setWidget(FORMER_AGENT_WIDGET_KEY, undefined);
 		const runtime = runtimeFor(context);
 		runtime.deliver = true;
 		for (const run of runtime.runs.values()) startMonitor(runtime, run);

@@ -13,11 +13,12 @@
 
 import { CustomEditor, type ContextUsage, type ExtensionAPI, type ExtensionContext, type Theme } from "@earendil-works/pi-coding-agent";
 import { Editor, sliceByColumn, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { EDITOR_PATCH_SYMBOL_KEY, REFRESH_ERROR_ENTRY_TYPE } from "../shared/legacy-names.ts";
 
 const REFRESH_MS = 1000;
 const MIN_PREFIX_WIDTH = 8;
 // Keep the pre-rename symbol so reloading an existing Pi session reuses its border wrapper.
-const PATCH_FLAG = Symbol.for("pi-context-meter:patched-editor-top-border");
+const PATCH_FLAG = Symbol.for(EDITOR_PATCH_SYMBOL_KEY);
 const ANSI_RE = /\x1b\[[0-9;]*m/g;
 
 /** Adopt fresh lifecycle contexts rather than retaining only session_start's ctx. */
@@ -165,7 +166,7 @@ export function registerContextMeter(pi: ExtensionAPI): void {
 		const message = diagnosticMessage(error);
 		if (reportedErrors.get(phase) === message) return;
 		reportedErrors.set(phase, message);
-		try { pi.appendEntry("pi-context-meter:refresh-error", { phase, message }); }
+		try { pi.appendEntry(REFRESH_ERROR_ENTRY_TYPE, { phase, message }); }
 		catch { /* Diagnostics must not interrupt recovery. */ }
 		try { activeContext?.ui.notify("上下文用量暂时无法刷新，正在自动重试。", "warning"); }
 		catch { /* UI feedback is optional while a session is changing. */ }

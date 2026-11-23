@@ -2,12 +2,13 @@
 import { coreCommand } from "./hc-cli.ts";
 import { isRecord } from "./protocol.ts";
 import type { CoreRun, CoreRuntime, CoreTerminal } from "./run-state.ts";
+import { TERMINAL_OWNER_LABEL } from "../../../shared/legacy-names.ts";
 
 export async function ownedTerminal(runtime: CoreRuntime, run: CoreRun): Promise<CoreTerminal> {
 	const value: unknown = JSON.parse(await coreCommand(runtime, ["get", run.terminal ?? run.resourceName, "--json"]));
 	if (!isRecord(value) || typeof value.address !== "string" || !/^t[0-9a-z]+$/.test(value.address)
 		|| (value.state !== "live" && value.state !== "finished")
-		|| !isRecord(value.labels) || value.labels.pi_context_meter_owner !== run.launch.id
+		|| !isRecord(value.labels) || value.labels[TERMINAL_OWNER_LABEL] !== run.launch.id
 		|| (run.terminal !== undefined && value.address !== run.terminal)) {
 		throw new Error("Core terminal ownership changed; refusing to control an unrelated terminal");
 	}

@@ -13,6 +13,7 @@ import { startMonitor } from "./monitor.ts";
 import { CORE_THINKING_LEVELS, isRecord, readJson, writeArtifact, type CoreLaunch } from "./protocol.ts";
 import type { CoreRun, CoreRuntime } from "./run-state.ts";
 import { ownedTerminal } from "./terminal-ownership.ts";
+import { TERMINAL_OWNER_LABEL } from "../../../shared/legacy-names.ts";
 
 /** Lifecycle tools every child receives in addition to its bounded tool set. */
 export const CONTROL_TOOLS = ["core_subagent_done", "core_caller_ping"];
@@ -107,7 +108,7 @@ export function createLauncher(extensionApi: ExtensionAPI, runtimeFor: (context:
 		try {
 			const response: unknown = JSON.parse(await coreCommand(runtime, [
 				"run", "--json", "--bg", "--no-notify", "--parent", parentAddress, "--outlive-parent", "--cwd", cwd,
-				"--name", run.resourceName, "--label", `pi_context_meter_owner=${id}`, "--",
+				"--name", run.resourceName, "--label", `${TERMINAL_OWNER_LABEL}=${id}`, "--",
 				// Node 24 on Windows races V8 background task teardown after fetch (#61999).
 				// Disable V8 background tasks only in this child; async I/O and other children remain concurrent.
 				process.execPath, "--single-threaded", "--experimental-strip-types", fileURLToPath(new URL("./child/main.ts", import.meta.url)), metadataPath,
