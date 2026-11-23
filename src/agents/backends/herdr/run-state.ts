@@ -21,6 +21,8 @@ export interface HerdrRun {
 	interruptedAt?: number;
 	timer?: ReturnType<typeof setTimeout>;
 	closeBootstrap?: () => void;
+	/** Set for agents of the unified suite: receives the outcome in place of the legacy result message. */
+	onOutcome?: (outcome: HerdrOutcome) => void;
 }
 export interface HerdrRuntime {
 	id: string;

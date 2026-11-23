@@ -4,7 +4,7 @@ import { Type } from "typebox";
 import { discoverDefinitions } from "../../domain/definitions.ts";
 import { createHerdrHost } from "./executor.ts";
 import { runHc, missingTerminal } from "./hc-cli.ts";
-import { THINKING_LEVELS } from "./protocol.ts";
+import { THINKING_LEVELS } from "../../domain/policy.ts";
 import { readResumableLaunch } from "./resume.ts";
 import type { HerdrTerminal } from "./run-state.ts";
 import { ownedTerminal, resolveTarget } from "./terminal-ownership.ts";

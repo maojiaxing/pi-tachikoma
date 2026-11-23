@@ -2,7 +2,10 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { isRecord, readLaunch, readOutcome, redactDiagnostic, writeArtifact, type HerdrOutcome, type HerdrChildPhase } from "../protocol.ts";
+import { AGENT_MESSAGE_TYPE, formatAgentMessage, takeInbox } from "../../../domain/mailbox.ts";
 import { CHILD_HEADERS_GLOBAL_KEY, CHILD_LAUNCH_ENV, CHILD_RUNTIME_AUTH_ENV } from "../../../../shared/legacy-names.ts";
+
+const INBOX_POLL_INTERVAL_MS = 500;
 
 interface ChildHeaders { id: string; headers?: Record<string, string | null>; }
 const globalState = globalThis as typeof globalThis & { [CHILD_HEADERS_GLOBAL_KEY]?: ChildHeaders };
@@ -40,6 +43,18 @@ export default async function herdrChildExtension(extensionApi: ExtensionAPI): P
 		context.shutdown();
 	};
 	extensionApi.on("session_start", () => { activity("starting"); });
+	if (launch.inboxFile) {
+		const inboxFile = launch.inboxFile;
+		// Other agents leave messages in this file; this process is its only reader.
+		const inboxTimer = setInterval(() => {
+			for (const message of takeInbox(inboxFile)) {
+				extensionApi.sendMessage({ customType: AGENT_MESSAGE_TYPE, content: formatAgentMessage(message), display: true, details: { from: message.from, summary: message.summary } },
+					{ triggerTurn: true, deliverAs: "steer" });
+			}
+		}, INBOX_POLL_INTERVAL_MS);
+		inboxTimer.unref();
+		extensionApi.on("session_shutdown", () => { clearInterval(inboxTimer); });
+	}
 	const restrictTools = (): string[] => {
 		const selected = extensionApi.getActiveTools().filter((name) => launch.tools.includes(name));
 		extensionApi.setActiveTools(selected);

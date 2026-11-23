@@ -4,13 +4,14 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync,
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getAgentDir, getPackageDir, SessionManager,
-	type ExtensionAPI, type ExtensionContext, type ExtensionToolContext } from "@earendil-works/pi-coding-agent";
+	type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { discoverDefinitions } from "../../domain/definitions.ts";
 import { delegationPackageForSource } from "../../domain/tool-provenance.ts";
 import { createCredentialBootstrap, type HerdrRuntimeAuth } from "./credential-bootstrap.ts";
 import { runHc } from "./hc-cli.ts";
 import { startMonitor } from "./monitor.ts";
-import { THINKING_LEVELS, isRecord, readJson, writeArtifact, type HerdrLaunch } from "./protocol.ts";
+import { THINKING_LEVELS } from "../../domain/policy.ts";
+import { isRecord, readJson, writeArtifact, type HerdrLaunch, type HerdrOutcome } from "./protocol.ts";
 import type { HerdrRun, HerdrRuntime } from "./run-state.ts";
 import { ownedTerminal } from "./terminal-ownership.ts";
 import { TERMINAL_OWNER_LABEL } from "../../../shared/legacy-names.ts";
@@ -24,9 +25,14 @@ export interface LaunchParameters {
 	systemPrompt?: string; interactive?: boolean;
 }
 
+/** Present when the unified agent suite starts the child instead of a core_* tool. */
+export interface SuiteLaunchOptions {
+	onOutcome: (outcome: HerdrOutcome) => void;
+}
+
 export function createLauncher(extensionApi: ExtensionAPI, runtimeFor: (context: ExtensionContext) => HerdrRuntime) {
 	let pendingLaunches = 0;
-	return async (parameters: LaunchParameters, context: ExtensionToolContext, previous?: HerdrLaunch) => {
+	return async (parameters: LaunchParameters, context: ExtensionContext, previous?: HerdrLaunch, suite?: SuiteLaunchOptions) => {
 		const runtime = runtimeFor(context);
 		const pendingCount = [...runtime.runs.values()].filter((run) => !run.outcome).length;
 		if (pendingCount + pendingLaunches >= 8) throw new Error("At most eight Core child launches can be tracked concurrently");
@@ -54,7 +60,7 @@ export function createLauncher(extensionApi: ExtensionAPI, runtimeFor: (context:
 		const toolOwners = new Map(extensionApi.getAllTools().map((tool) => [tool.name, delegationPackageForSource(tool.sourceInfo)]));
 		const activeTools = extensionApi.getActiveTools().filter((name) => toolOwners.get(name) === undefined);
 		const requestedTools = previous?.tools.filter((name) => !CONTROL_TOOLS.includes(name))
-			?? (parameters.tools ?? definition?.tools)?.split(",").map((name) => name.trim()).filter(Boolean) ?? activeTools;
+			?? (parameters.tools?.split(",") ?? definition?.tools)?.map((name) => name.trim()).filter(Boolean) ?? activeTools;
 		if (requestedTools.some((name) => !activeTools.includes(name))) throw new Error("Child tools cannot widen the parent's active tool policy");
 		const packageDirectory = getPackageDir();
 		const manifest = readJson(join(packageDirectory, "package.json"));
@@ -87,6 +93,7 @@ export function createLauncher(extensionApi: ExtensionAPI, runtimeFor: (context:
 			model, thinking: thinking as HerdrLaunch["thinking"], tools: [...new Set([...requestedTools, ...CONTROL_TOOLS])],
 			autoExit: parameters.interactive !== true, projectTrusted: (!previous || previous.projectTrusted) && context.isProjectTrusted() && realpathSync(context.cwd) === realpathSync(cwd), systemPromptFile,
 		};
+		if (suite) child.inboxFile = join(directory, "inbox.json");
 		writeFileSync(child.taskFile, `${parameters.task}\n\nDo not start other agents. Summarize your result in the final assistant response.`, { encoding: "utf8", mode: 0o600 });
 		const metadataPath = join(directory, "launch.json");
 		const reservationFile = `${childSession}.core.lock`;
@@ -100,7 +107,7 @@ export function createLauncher(extensionApi: ExtensionAPI, runtimeFor: (context:
 			writeArtifact(metadataPath, child);
 			writeArtifact(`${child.sessionFile}.core.json`, child);
 		} catch (error) { bootstrap.close(); rmSync(reservationFile, { force: true }); throw error; }
-		const run: HerdrRun = { launch: child, resourceName, status: "starting", cancelled: false, reservationFile, closeBootstrap: bootstrap.close };
+		const run: HerdrRun = { launch: child, resourceName, status: "starting", cancelled: false, reservationFile, closeBootstrap: bootstrap.close, onOutcome: suite?.onOutcome };
 		runtime.runs.set(id, run);
 		preparing = false;
 		pendingLaunches--;

@@ -1,0 +1,164 @@
+/** The two abstractions every backend implements, and the data they exchange with the domain layer. Types only. */
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+
+export type BackendKind = "in-process" | "herdr";
+export type AgentKind = "subagent" | "fork" | "teammate" | "workflow-agent";
+export type AgentState = "starting" | "running" | "idle" | "interrupted" | "completed" | "failed" | "stopped";
+export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+export type DefinitionSource = "builtin" | "user" | "project";
+
+/** Everything a backend needs to start one agent. Policy has already been applied; backends decide nothing. */
+export interface AgentSpec {
+	id: string;
+	name: string;
+	kind: AgentKind;
+	definitionName: string;
+	description: string;
+	prompt: string;
+	/** The definition's body. Appended to the agent's system prompt. */
+	instructions?: string;
+	/** Exact `provider/model-id`. */
+	model: string;
+	thinkingLevel: ThinkingLevel;
+	tools: string[];
+	cwd: string;
+	/** Layers below the main conversation; the main conversation's own agents are at 1. */
+	depth: number;
+	parentId?: string;
+	maxTurns?: number;
+	projectTrusted: boolean;
+	color?: string;
+	/** Where the agent's transcript and artifacts are kept. */
+	directory: string;
+}
+
+/** Persisted state of one agent. One record covers every run of the agent, including resumed ones. */
+export interface AgentRecord {
+	version: 1;
+	id: string;
+	name: string;
+	kind: AgentKind;
+	backend: BackendKind;
+	definitionName: string;
+	description: string;
+	model: string;
+	thinkingLevel: ThinkingLevel;
+	tools: string[];
+	cwd: string;
+	depth: number;
+	parentId?: string;
+	maxTurns?: number;
+	instructions?: string;
+	projectTrusted: boolean;
+	color?: string;
+	directory: string;
+	sessionFile?: string;
+	outputFile: string;
+	state: AgentState;
+	startedAt: number;
+	endedAt?: number;
+	/** The caller awaits this run's result instead of receiving a notification. */
+	foreground: boolean;
+	/** Set when the user, not the model, stopped the agent. Such an agent is not resumed by a model's message. */
+	stoppedByUser?: boolean;
+	/** The latest outcome has reached the parent conversation. */
+	delivered?: boolean;
+	activity?: string;
+	toolCount: number;
+	tokenCount: number;
+	error?: string;
+}
+
+export interface AgentOutcome {
+	status: "completed" | "failed" | "stopped";
+	text: string;
+	/** The agent stopped at its turn limit; its work can be continued by resuming it. */
+	partial?: boolean;
+	error?: string;
+	/** Messages that were accepted for the agent but had not been read when it ended. */
+	unreadMessages?: AgentMessage[];
+}
+
+export type AgentEvent =
+	| { type: "state"; state: AgentState }
+	| { type: "activity"; activity: string }
+	| { type: "tool"; toolName: string }
+	| { type: "usage"; tokenCount: number }
+	| { type: "session"; sessionFile: string };
+
+export interface AgentMessage {
+	/** Display name of the sender: `main`, or an agent's name. */
+	from: string;
+	text: string;
+	summary?: string;
+}
+
+/** Control over one running agent. */
+export interface AgentHandle {
+	readonly id: string;
+	/** Steers the current turn, or continues an idle agent with a new one. */
+	deliver(message: AgentMessage): Promise<void>;
+	/** Ends the current turn and keeps the agent. */
+	interrupt(): Promise<void>;
+	/** Ends the agent. Resolves once its exit is confirmed. */
+	stop(): Promise<void>;
+	readonly settled: Promise<AgentOutcome>;
+	onEvent(listener: (event: AgentEvent) => void): () => void;
+}
+
+/** Functional abstraction: where and how an agent runs. */
+export interface AgentExecutor {
+	readonly backend: BackendKind;
+	start(spec: AgentSpec, context: ExtensionContext): Promise<AgentHandle>;
+	/** Starts a new run of a settled agent with its earlier conversation, under the same id. */
+	resume(record: AgentRecord, message: AgentMessage, context: ExtensionContext): Promise<AgentHandle>;
+}
+
+export interface AgentView {
+	id: string;
+	name: string;
+	backend: BackendKind;
+	kind: AgentKind;
+	definitionName: string;
+	description: string;
+	color?: string;
+	model: string;
+	parentId?: string;
+	depth: number;
+	descendantCount: number;
+	state: AgentState;
+	partial?: boolean;
+	activity?: string;
+	toolCount: number;
+	tokenCount: number;
+	startedAt: number;
+	endedAt?: number;
+	error?: string;
+	sessionFile?: string;
+}
+
+/** Everything a presenter draws, produced by the domain layer. Presenters add nothing to it. */
+export interface SuiteSnapshot {
+	agents: AgentView[];
+}
+
+export type ViewTarget = { agent: string } | { list: "background" | "agents" };
+
+/** What a user can do from any view. Presenters call these; they never reach an executor. */
+export interface SuiteActions {
+	stop(agentId: string): Promise<void>;
+	interrupt(agentId: string): Promise<void>;
+	message(agentId: string, text: string): Promise<void>;
+	dismiss(agentId: string): void;
+	open(target: ViewTarget): Promise<boolean>;
+}
+
+/** Presentation abstraction: how agents are shown, and how the user reaches them. */
+export interface AgentPresenter {
+	readonly backend: BackendKind;
+	/** Called on every change of the snapshot. */
+	update(snapshot: SuiteSnapshot, context: ExtensionContext): void;
+	/** Shows the target. Returns false when this presenter does not own it. */
+	open(target: ViewTarget, snapshot: SuiteSnapshot, actions: SuiteActions, context: ExtensionContext): Promise<boolean>;
+	dispose(): void;
+}

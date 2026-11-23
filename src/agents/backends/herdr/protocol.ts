@@ -2,9 +2,9 @@
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
+import type { ThinkingLevel } from "../../contracts.ts";
+import { THINKING_LEVELS } from "../../domain/policy.ts";
 
-export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
-export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type HerdrChildPhase = "starting" | "active" | "waiting" | "interrupted" | "finalizing";
 export interface HerdrLaunch {
 	version: 1;
@@ -28,6 +28,8 @@ export interface HerdrLaunch {
 	autoExit: boolean;
 	projectTrusted: boolean;
 	systemPromptFile?: string;
+	/** Messages from other agents are left here for the child to pick up. */
+	inboxFile?: string;
 }
 export interface HerdrOutcome {
 	version: 1;
@@ -65,7 +67,7 @@ export function readLaunch(path: string): HerdrLaunch {
 			typeof value[key] === "string" && isAbsolute(value[key]))
 		|| (value.bootstrapSocket !== undefined && (typeof value.bootstrapSocket !== "string" || !value.bootstrapSocket))
 		|| ["ownerSessionId", "binding", "resourceName"].some((key) => value[key] !== undefined && (typeof value[key] !== "string" || !value[key]))
-		|| (value.systemPromptFile !== undefined && (typeof value.systemPromptFile !== "string" || !isAbsolute(value.systemPromptFile)))) {
+		|| ["systemPromptFile", "inboxFile"].some((key) => value[key] !== undefined && (typeof value[key] !== "string" || !isAbsolute(value[key])))) {
 		throw new Error("Invalid pi-cockpit Core launch artifact");
 	}
 	return value as unknown as HerdrLaunch;

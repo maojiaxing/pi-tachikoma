@@ -1,0 +1,147 @@
+/** Runs agents as Pi sessions inside the parent process. */
+import type { AgentSession, AgentSessionEvent, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { AgentEvent, AgentExecutor, AgentHandle, AgentMessage, AgentOutcome, AgentRecord, AgentSpec } from "../../contracts.ts";
+import { formatAgentMessage } from "../../domain/mailbox.ts";
+import { createChildSession, type ChildSession } from "./session-factory.ts";
+
+const ACTIVITY_LIMIT = 60;
+/** Arguments that say what a tool call is about, in the order they are looked for. */
+const SUBJECT_ARGUMENTS = ["path", "file_path", "command", "pattern", "query", "url", "description"];
+
+function describeToolCall(toolName: string, toolArguments: unknown): string {
+	const record = toolArguments !== null && typeof toolArguments === "object" ? toolArguments as Record<string, unknown> : {};
+	const subject = SUBJECT_ARGUMENTS.map((name) => record[name]).find((value): value is string => typeof value === "string" && value.length > 0);
+	const text = subject ? `${toolName} ${subject.replace(/\s+/g, " ")}` : toolName;
+	return text.length > ACTIVITY_LIMIT ? `${text.slice(0, ACTIVITY_LIMIT - 1)}…` : text;
+}
+
+/** Pi resolves a failed provider call instead of rejecting, so the last assistant message says how the run ended. */
+function failureOf(session: AgentSession): string | undefined {
+	const last = [...session.messages].reverse().find((message) => message.role === "assistant");
+	if (!last || last.role !== "assistant") return "The agent produced no response.";
+	if (last.stopReason === "error") return last.errorMessage?.trim() || "The model request failed without a message.";
+	return undefined;
+}
+
+export class InProcessHandle implements AgentHandle {
+	readonly id: string;
+	readonly settled: Promise<AgentOutcome>;
+	/** The live session, for this backend's transcript view. Undefined once the agent has settled. */
+	session: AgentSession | undefined;
+	private child: ChildSession | undefined;
+	private readonly listeners = new Set<(event: AgentEvent) => void>();
+	private readonly replayed = new Map<string, AgentEvent>();
+	private resolveSettled!: (outcome: AgentOutcome) => void;
+	private unsubscribe: (() => void) | undefined;
+	private stopRequested = false;
+	private interruptRequested = false;
+	private settledAlready = false;
+
+	constructor(id: string) {
+		this.id = id;
+		this.settled = new Promise((resolve) => { this.resolveSettled = resolve; });
+	}
+
+	/** Opens the session and starts the first turn. A session that cannot be built rejects here, before any agent exists. */
+	async begin(open: () => Promise<ChildSession>, prompt: string): Promise<void> {
+		this.child = await open();
+		const session = this.session = this.child.session;
+		if (session.sessionFile) this.emit({ type: "session", sessionFile: session.sessionFile });
+		this.unsubscribe = session.subscribe((event) => this.translate(event));
+		void this.turn(prompt);
+	}
+
+	/** A listener that subscribes after the agent has started still learns its transcript and current state. */
+	onEvent(listener: (event: AgentEvent) => void): () => void {
+		this.listeners.add(listener);
+		for (const event of this.replayed.values()) listener(event);
+		return () => { this.listeners.delete(listener); };
+	}
+
+	async deliver(message: AgentMessage): Promise<void> {
+		const session = this.session;
+		if (!session || this.settledAlready) throw new Error("The agent has already finished.");
+		const text = formatAgentMessage(message);
+		if (session.isStreaming) await session.steer(text);
+		else void this.turn(text);
+	}
+
+	async interrupt(): Promise<void> {
+		if (!this.session?.isStreaming) return;
+		this.interruptRequested = true;
+		await this.session.abort();
+	}
+
+	async stop(): Promise<void> {
+		if (this.settledAlready) return;
+		this.stopRequested = true;
+		if (this.session?.isStreaming) await this.session.abort();
+		else this.settle({ status: "stopped", text: this.session?.getLastAssistantText() ?? "" });
+		await this.settled;
+	}
+
+	private emit(event: AgentEvent): void {
+		if (event.type === "state" || event.type === "session") this.replayed.set(event.type, event);
+		for (const listener of [...this.listeners]) listener(event);
+	}
+
+	private translate(event: AgentSessionEvent): void {
+		if (event.type === "tool_execution_start") {
+			this.emit({ type: "tool", toolName: event.toolName });
+			this.emit({ type: "activity", activity: describeToolCall(event.toolName, event.args) });
+		} else if (event.type === "turn_end" && this.session) {
+			this.emit({ type: "usage", tokenCount: this.session.getSessionStats().tokens.total });
+		}
+	}
+
+	private async turn(text: string): Promise<void> {
+		const session = this.session;
+		if (!session) return;
+		this.interruptRequested = false;
+		this.emit({ type: "state", state: "running" });
+		let rejection: string | undefined;
+		try { await session.prompt(text); }
+		catch (error) { rejection = error instanceof Error ? error.message : String(error); }
+		const output = session.getLastAssistantText() ?? "";
+		if (this.stopRequested) return this.settle({ status: "stopped", text: output });
+		const partial = this.child?.turnLimitReached() === true;
+		if (this.interruptRequested && !partial) {
+			// The session stays open: a message continues it, and stop ends it.
+			this.emit({ type: "state", state: "interrupted" });
+			return;
+		}
+		const failure = rejection ?? (partial ? undefined : failureOf(session));
+		this.settle(failure ? { status: "failed", text: output, error: failure } : { status: "completed", text: output, partial: partial || undefined });
+	}
+
+	private settle(outcome: AgentOutcome): void {
+		if (this.settledAlready) return;
+		this.settledAlready = true;
+		this.unsubscribe?.();
+		this.session?.dispose();
+		this.session = undefined;
+		this.resolveSettled(outcome);
+	}
+}
+
+export function createInProcessExecutor(): AgentExecutor {
+	const open = (source: AgentSpec | AgentRecord, context: ExtensionContext): Promise<ChildSession> => createChildSession({
+		context, cwd: source.cwd, model: source.model, thinkingLevel: source.thinkingLevel, tools: source.tools, instructions: source.instructions,
+		maxTurns: source.maxTurns, projectTrusted: source.projectTrusted, directory: source.directory,
+		sessionFile: "sessionFile" in source ? source.sessionFile : undefined,
+	});
+	return {
+		backend: "in-process",
+		async start(spec, context) {
+			const handle = new InProcessHandle(spec.id);
+			await handle.begin(() => open(spec, context), spec.prompt);
+			return handle;
+		},
+		async resume(record, message, context) {
+			if (!record.sessionFile) throw new Error(`Agent ${record.id} has no saved conversation to resume.`);
+			const handle = new InProcessHandle(record.id);
+			await handle.begin(() => open(record, context), formatAgentMessage(message));
+			return handle;
+		},
+	};
+}
