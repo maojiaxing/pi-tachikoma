@@ -72,6 +72,7 @@ pi-cockpit/
 │     ├─ settings.ts           设置和环境变量
 │     ├─ domain/               与后端无关的核心层
 │     │  ├─ definitions.ts     builtin-definitions.ts
+│     │  ├─ tool-provenance.ts 工具属于哪个委派包
 │     │  ├─ policy.ts          模型、工具集、信任、深度、并发
 │     │  ├─ registry.ts        运行登记和状态机
 │     │  ├─ notifications.ts   结果送达父会话
@@ -91,7 +92,7 @@ pi-cockpit/
 │     │  │         task-list.ts                            期 3
 │     │  │         workflow-view.ts workflow-approval.ts   期 4
 │     │  └─ herdr/
-│     │     ├─ executor.ts  hc-cli.ts  terminal-ownership.ts  monitor.ts
+│     │     ├─ executor.ts  run-state.ts  hc-cli.ts  terminal-ownership.ts  monitor.ts
 │     │     │  launch.ts  resume.ts  credential-bootstrap.ts  protocol.ts
 │     │     ├─ presenter.ts
 │     │     └─ child/  main.ts  extension.ts
@@ -99,7 +100,7 @@ pi-cockpit/
 │     │                        worktree.ts（期 2） task-board.ts（期 3） workflow.ts（期 4）
 │     ├─ commands/             agents.ts tasks.ts list-agents.ts agent-backend.ts
 │     │                        subtask.ts（期 2） workflows.ts（期 4）
-│     └─ routing/              provenance.ts foreign-tool-gate.ts
+│     └─ routing/              foreign-tool-gate.ts（期 1 之前是 legacy-routing.ts）
 ├─ skills/workflow-authoring/SKILL.md                     期 4
 ├─ workflows/deep-research.js                             期 4
 ├─ herdr/                      Herdr App 模块，不动
@@ -138,8 +139,8 @@ pi-cockpit/
 | `extensions/footer.ts` | 实现到 `src/hud/footer.ts`，入口保留 | 搬移 |
 | `extensions/command-aliases.ts` | 实现到 `src/commands/aliases.ts`，入口保留 | 搬移 |
 | `extensions/agents.ts` | 入口保留变薄；路由逻辑到 `src/agents/routing/`，期 1 末尾收缩 | 搬移，后改 |
-| `extensions/agents/backends.ts` | `src/agents/routing/provenance.ts` | 搬移 |
-| `extensions/agents/core.ts` | 拆成 `backends/herdr/` 下 6 个文件；角色发现到 `domain/definitions.ts`；结果送达到 `domain/notifications.ts` | 拆分 |
+| `extensions/agents/backends.ts` | `src/agents/domain/tool-provenance.ts`。子进程工具策略和路由都要用它，所以放在核心层 | 搬移 |
+| `extensions/agents/core.ts` | 拆成 `backends/herdr/` 下 7 个文件，五个 `core_*` 工具暂放 `legacy-tools.ts`；角色发现到 `domain/definitions.ts`；结果送达到 `domain/notifications.ts` | 拆分 |
 | `extensions/agents/core-protocol.ts` | `backends/herdr/protocol.ts`；`redactDiagnostic` 到 `shared/redact.ts` | 搬移 |
 | `extensions/agents/core-bootstrap.ts` | `backends/herdr/credential-bootstrap.ts` | 搬移 |
 | `extensions/agents/core-child.ts` | `backends/herdr/child/main.ts` | 搬移 |
@@ -153,12 +154,13 @@ pi-cockpit/
 
 | 新文件 | 承接的现有内容 |
 | --- | --- |
+| `run-state.ts` | `HerdrRun`、`HerdrRuntime`、`HerdrTerminal` 三个类型和跨 `/reload` 的全局运行表 |
 | `hc-cli.ts` | `nativeBinding`、`coreCommand`、`missingTerminal`：`hc` 的调用和错误分类 |
 | `terminal-ownership.ts` | `ownedTerminal`、`resolveTarget`：按启动 ID 和所有权标签确认终端 |
 | `monitor.ts` | `startMonitor`：轮询、退出确认、清理、结果缓存 |
 | `launch.ts` | `launch` 的准备和派发：准入名额、模型和工具校验、写启动文件、`hc run` |
 | `resume.ts` | 恢复工具里的校验：会话归属、互斥锁、上一次是否确认退出 |
-| `executor.ts` | 运行时状态（`runtimeFor`、跨 `/reload` 的全局表）和 `AgentExecutor` 的实现 |
+| `executor.ts` | 把运行表绑定到当前会话（`runtimeFor`、会话开始和结束的处理）；期 1 起实现 `AgentExecutor` |
 
 搬移对旧会话的恢复没有影响：`childExtensionPath` 每次启动都用 `import.meta.url` 重新计算（`core.ts` 第 307 行），不读旧启动文件里存的路径。
 
@@ -319,6 +321,8 @@ PascalCase，接口不加 `I` 前缀。后缀有固定含义：
 
 ## 4. 重构期（R）：只调结构，不改行为
 
+状态：**已完成**。结果见 4.1。
+
 验收标准：工具、命令、提示词、落盘格式全部不变；`npm test` 仍是 108 个用例加两个独立脚本全部通过；三个系统检查通过。
 
 | 步 | 内容 | 验证 |
@@ -335,6 +339,17 @@ PascalCase，接口不加 `I` 前缀。后缀有固定含义：
 | R9 | 更新 README 的测试说明和 `agent-backends.md` 里的文件路径 | - |
 
 R4 到 R7 每一步是一个或几个纯搬移、纯改名的提交。合回线上目录的时机是 R9 之后。
+
+### 4.1 重构期的结果
+
+- 工作副本在 `~/Workspace/pi-cockpit-dev`，分支 `refactor/structure`，共 10 个提交，每个提交都通过 `npm test`。
+- `npm test`：115 个用例通过，即原有 108 个加 7 条结构规则；两个独立 HUD 脚本通过。`npm run typecheck` 通过。
+- `check-core-coexistence` 和 `check-core-lifecycle`（隔离的 Core 实例）通过。`check-core-gui` 没有运行：重构期没有改动 `herdr/` 下的模块，而它要操作正在使用的 Herdr 窗口。
+- 与计划的三处出入：
+  - 实际顺序是 R0、R1、R2、R4、R5、R6、R3、R7、R8、R9。集中旧名字（R3）放在拆分之后做，避免同一批文件改两遍。
+  - `core.ts` 拆出了第 7 个文件 `run-state.ts`，放共享的类型和全局运行表，否则 `hc-cli.ts` 和 `executor.ts` 会互相引用。
+  - `provenance.ts` 进了 `domain/` 而不是 `routing/`，原因见 2.2。
+- 两个独立 HUD 脚本改名为 `*.standalone.mts`，这样通配的 `*.test.mts` 不会把它们算进用例数。
 
 ## 5. 功能期
 
@@ -453,9 +468,10 @@ R4 到 R7 每一步是一个或几个纯搬移、纯改名的提交。合回线�
 
 | 现有 | 新位置 |
 | --- | --- |
-| `regression-stale-timer`、`regression-top-border`、`regression-refresh-recovery`、`regression-footer-env` | `tests/hud/` 下同名去掉 `regression-` 前缀 |
+| `regression-stale-timer`、`regression-top-border` | `tests/hud/stale-timer.standalone.mts`、`top-border.standalone.mts` |
+| `regression-refresh-recovery`、`regression-footer-env` | `tests/hud/` 下同名去掉 `regression-` 前缀 |
 | `regression-command-aliases` | `tests/commands/aliases.test.mts` |
-| `regression-agent-routing`、`regression-core-routing`、`regression-herdr-compat` | `tests/agents/routing/` |
+| `regression-agent-routing`、`regression-core-routing`、`regression-herdr-compat` | `tests/agents/routing/` 下的 `backend-routing`、`windows-core-routing`、`herdr-compat` |
 | `regression-core-host` | `tests/agents/herdr/executor.test.mts` |
 | `regression-core-policy` | `tests/agents/herdr/child-policy.test.mts` |
 | `regression-core-child` | `tests/agents/herdr/child-main.test.mts` |

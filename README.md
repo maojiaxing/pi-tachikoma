@@ -58,7 +58,7 @@ The first occurrence of a refresh error produces a warning and a `pi-context-met
 | `/clear` | Start a fresh session, like `/new`; cancelled switches preserve the current session |
 | `/exit` | Gracefully shut down Pi, like `/quit`; the session is persisted normally |
 
-Both commands ship in `extensions/command-aliases.ts` and are loaded through the package manifest. If an older standalone `~/.pi/agent/extensions/command-aliases.ts` is installed, remove it or move it outside the extensions directory to avoid duplicate commands. Run `/reload` to load the integrated aliases.
+Both commands are implemented in `src/commands/aliases.ts`, registered by the `extensions/command-aliases.ts` entry, and are loaded through the package manifest. If an older standalone `~/.pi/agent/extensions/command-aliases.ts` is installed, remove it or move it outside the extensions directory to avoid duplicate commands. Run `/reload` to load the integrated aliases.
 
 ### Automatic agent backend selection
 
@@ -120,9 +120,9 @@ The user configuration is now enabled and an independent, offline Pi CLI started
 
 ## Tests
 
-The latest validation passed **108/108** Node test-runner cases, the two standalone HUD/border scripts, strict TypeScript 5.9.3 NodeNext checking and `npm pack --dry-run`. Sidebar/alias regressions cover no duplicate prompt widgets, direct current-panel selection, parent return and package-level single command registration. A real Herdr GUI check with isolated local-provider children also passed and restored the original panel.
+The latest validation passed **115/115** Node test-runner cases (108 behaviour cases and 7 structure rules), the two standalone HUD/border scripts, strict TypeScript 5.9.3 NodeNext checking and `npm pack --dry-run`. Sidebar/alias regressions cover no duplicate prompt widgets, direct current-panel selection, parent return and package-level single command registration. A real Herdr GUI check with isolated local-provider children also passed and restored the original panel.
 
-Run `npm test` with Node.js supporting `--experimental-strip-types`. Managed Pi installations are detected automatically; for other layouts, set `PI_PKG_ROOT` to your installed `@earendil-works/pi-coding-agent` directory. Both flat and nested peer dependencies are supported.
+Run `npm test` with Node.js supporting `--experimental-strip-types`, and `npm run typecheck` for the strict TypeScript check (TypeScript comes from `npx`; the package keeps no `node_modules`). Tests live in `tests/`, grouped like `src/`; `tests/architecture.test.mts` enforces file naming and the dependency direction between layers. `scripts/` holds only the manually run checks below. Managed Pi installations are detected automatically; for other layouts, set `PI_PKG_ROOT` to your installed `@earendil-works/pi-coding-agent` directory. Both flat and nested peer dependencies are supported.
 
 The tests use the real installed Editor/CustomEditor with deterministic timers and temporary imports. They cover stale-session cleanup, transient read/repaint recovery, 25 consecutive turns, percentages above 100, ANSI/Chinese/emoji working labels, widths 1–160, scrolling, unknown/zero usage, diagnostics redaction, RPC mode, hot reload and shutdown. Footer tests cover explicit `HERDR_ENV` priority, automatic Herdr Core detection, missing/empty markers, empty rendering at widths 1–160, and cleanup when the footer is recreated.
 

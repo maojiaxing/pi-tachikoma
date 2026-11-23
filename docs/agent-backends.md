@@ -12,7 +12,7 @@ The Windows branch runs inside `pi-cockpit` (formerly `pi-context-meter`). It wa
 
 `HC_TERMINAL_SOCKET` takes priority over a stale `HC_SOCKET` for CLI calls. `HERDR_ENV` also controls footer visibility, but setting it to `0` does not remove a native Core binding. Selection refreshes at session startup or `/reload`; changing the actual Core binding while children are tracked requires a Pi restart.
 
-`extensions/agents.ts` removes unselected package tools from the declared loadout and blocks their `tool_call` events, including nested/deferred calls. Ownership comes from Pi source metadata or the nearest package manifest, not generic tool names. Hidden or deliberately inactive direct tools remain unavailable; deferred exposure remains subject to the package's own loading policy. There is no automatic backend fallback.
+`src/agents/routing/legacy-routing.ts` (entry: `extensions/agents.ts`) removes unselected package tools from the declared loadout and blocks their `tool_call` events, including nested/deferred calls. Ownership comes from Pi source metadata or the nearest package manifest, not generic tool names. Hidden or deliberately inactive direct tools remain unavailable; deferred exposure remains subject to the package's own loading policy. There is no automatic backend fallback.
 
 External manual slash commands and existing agents keep their package ownership. Tool selection does not unregister those commands or adopt their children.
 
@@ -37,16 +37,16 @@ The [JSON Patch record](windows-core-activation.patch.json) describes the change
 
 The design references the CLI transport in [`pi-herdr-subagents@0.4.0`, commit `530f3b8`](https://github.com/0xRichardH/pi-herdr-subagents/blob/530f3b8fcfe49a3d6ddce61e3a4b5fbdd213fbaf/pi-extension/subagents/herdr-core.ts). That package was inspected without installation or execution and is not a dependency. Its Bash startup and Pi 1.3.x dependencies were not adopted.
 
-`core.ts` resolves the running Node executable and installed Pi manifest's `bin.pi`. The launch shape is:
+`src/agents/backends/herdr/launch.ts` resolves the running Node executable and installed Pi manifest's `bin.pi`. The launch shape is:
 
 ```text
 hc run --json --bg --no-notify --parent <caller-terminal> --outlive-parent --cwd <directory>
   --name <resource> --label pi_context_meter_owner=<launch-id>
   -- <absolute-node> --single-threaded --experimental-strip-types
-     <absolute-core-child.ts> <absolute-launch.json>
+     <absolute-child/main.ts> <absolute-launch.json>
 ```
 
-Arguments are passed as an array without a shell. Core may use a Windows named pipe. Spaces, absolute paths and Chinese characters are preserved. `core-child.ts` receives caller bootstrap data, prepares Pi's in-memory CLI arguments, and imports the installed Pi CLI **inside the Core-owned Node process**. There is no separate wrapper process whose exit could conceal the actual child's exit.
+Arguments are passed as an array without a shell. Core may use a Windows named pipe. Spaces, absolute paths and Chinese characters are preserved. `backends/herdr/child/main.ts` receives caller bootstrap data, prepares Pi's in-memory CLI arguments, and imports the installed Pi CLI **inside the Core-owned Node process**. There is no separate wrapper process whose exit could conceal the actual child's exit.
 
 ### Tools and lifecycle
 
@@ -76,7 +76,7 @@ Launches require an exact authenticated `provider/model-id`. Explicit model choi
 
 Tools are bounded by the parent's active set after delegation-package tools are excluded. Children receive their two lifecycle controls in addition. A blanket child `tool_call` gate also blocks nested/deferred tools outside that stored set; `--tools` alone is insufficient in Pi 1.6.0. Project trust is inherited only for the same canonical working directory, and resume cannot elevate stored trust. Pi trust and tool policy are **not an operating-system sandbox**: trusted extensions and permitted shell/code tools run with normal user permissions.
 
-`core-bootstrap.ts` provides a one-use, launch-ID-bound local channel with a 90-second lifetime and a 15-second child read timeout. Invalid nonces do not consume it; successful reads cannot be replayed. Caller environment is filtered to exclude parent/Core/Herdr ownership markers. Child startup also clears stale agent/session markers inherited from the Core service while preserving the new Core terminal binding.
+`backends/herdr/credential-bootstrap.ts` provides a one-use, launch-ID-bound local channel with a 90-second lifetime and a 15-second child read timeout. Invalid nonces do not consume it; successful reads cannot be replayed. Caller environment is filtered to exclude parent/Core/Herdr ownership markers. Child startup also clears stale agent/session markers inherited from the Core service while preserving the new Core terminal binding.
 
 Environment credentials come from the caller rather than relying on Core's startup environment. When Pi reports a runtime-only key, the host resolves it and optional HTTP headers through `ModelRegistry.getApiKeyAndHeaders`. Secrets do not enter Core's OS launch arguments, launch/task/result artifacts or persisted authentication files. The child adds `--api-key` **only to Pi's in-memory parser input after bootstrap** so Pi's native runtime override wins over existing stored credentials. The process command line created by Core remains credential-free. Leading `!` and `$` in these already-resolved keys stay literal.
 

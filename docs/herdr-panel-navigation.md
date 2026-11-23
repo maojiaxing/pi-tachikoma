@@ -51,9 +51,9 @@ node --experimental-strip-types scripts/check-core-gui.mts --run
 node --experimental-strip-types scripts/check-core-lifecycle.mts --run
 ```
 
-- `regression-core-host.test.mts`：提示栏列表清理及 launch/interrupt/reload/monitor 不再写入列表；默认无 panel、parent 树、uncertain launch、resume、cancel 和确认退出。
-- `regression-herdr-panel.test.mts`：真实子代理行点击处理、不冒泡/不打开悬浮窗、替换当前 panel（含子代理已拥有其他 panel）、反复全屏切换、顶层代理与原 panel 恢复、标题栏明确目标、远端 panel、无效/循环 parent 和 mod-only panel。
-- `regression-command-aliases.test.mts`：包发现与 reload 仅注册一份别名、成功新建会话后不使用旧 ctx、取消反馈和优雅退出。
+- `tests/agents/herdr/executor.test.mts`：提示栏列表清理及 launch/interrupt/reload/monitor 不再写入列表；默认无 panel、parent 树、uncertain launch、resume、cancel 和确认退出。
+- `tests/agents/herdr/panel-navigation.test.mts`：真实子代理行点击处理、不冒泡/不打开悬浮窗、替换当前 panel（含子代理已拥有其他 panel）、反复全屏切换、顶层代理与原 panel 恢复、标题栏明确目标、远端 panel、无效/循环 parent 和 mod-only panel。
+- `tests/commands/aliases.test.mts`：包发现与 reload 仅注册一份别名、成功新建会话后不使用旧 ctx、取消反馈和优雅退出。
 - `herdr-app check`：已对安装的两份克隆模块通过真实宿主检查。
 - 最终 GUI 检查（Herdr App 0.1.16 / Core 0.1.22 / Pi 1.6.0）通过：2 个后台 Pi 子终端、原生 Agents 树、反复切换和恢复、无新增标签页、reload/resume、完成/取消、3 条唯一且确认退出的结果。
 - 最终 GUI 证据：`C:/Users/maojiaxing/DevTools/msys/tmp/pi-cockpit-gui-evidence-FYZE1z/passed.json`。连续两次验证均通过；`initialStatuses` 保留原始 `done` 状态，侧栏将后台子代理的该状态映射为 idle。较早仅接受 `idle` 的测试断言已修正，不能把其超时当作通过。
