@@ -1,6 +1,6 @@
 /** Select external backends, or the built-in Windows Core execution host. */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { registerCoreAgents } from "../src/agents/backends/herdr/executor.ts";
+import { registerCoreAgents } from "../src/agents/backends/herdr/legacy-tools.ts";
 import { BACKENDS, backendForSource, type AgentBackend } from "../src/agents/routing/provenance.ts";
 
 type ToolInfo = ReturnType<ExtensionAPI["getAllTools"]>[number];
