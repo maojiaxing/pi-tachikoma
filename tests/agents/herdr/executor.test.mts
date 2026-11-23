@@ -10,8 +10,8 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { AssistantMessage, AssistantMessageEventStream, ToolCall } from "@earendil-works/pi-ai";
 import type { AgentSession, ExtensionAPI, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
-import { readCoreBootstrap } from "../../../src/agents/backends/herdr/credential-bootstrap.ts";
-import { readLaunch, writeArtifact, type CoreLaunch, type CoreOutcome } from "../../../src/agents/backends/herdr/protocol.ts";
+import { readCredentialBootstrap } from "../../../src/agents/backends/herdr/credential-bootstrap.ts";
+import { readLaunch, writeArtifact, type HerdrLaunch, type HerdrOutcome } from "../../../src/agents/backends/herdr/protocol.ts";
 import { createTestHarness } from "../../support/harness.mts";
 
 type ParentCustomMessage = Extract<AgentSession["messages"][number], { role: "custom" }>;
@@ -41,7 +41,7 @@ async function createHost(testContext: TestContext, parentLabels: Record<string,
 	Object.assign(process.env, { HC_TERMINAL_ID: "t1", HC_TERMINAL_SOCKET: socket, HC_SOCKET: "wrong-endpoint", HC_SESSION: "core-host-fixture", PI_CODING_AGENT_DIR: join(harness.directory, "agent") });
 	delete process.env.HERDR_ENV;
 	delete process.env.PI_CONTEXT_METER_CORE_CHILD;
-	const launches: CoreLaunch[] = [];
+	const launches: HerdrLaunch[] = [];
 	const terminals = new Map<string, TerminalRecord>();
 	const parentTerminal: TerminalRecord = { address: "t1", name: "parent", state: "live", exit_code: 0, labels: parentLabels, parent: null };
 	const panels = new Set<string>();
@@ -61,7 +61,7 @@ async function createHost(testContext: TestContext, parentLabels: Record<string,
 		Object.assign(process.env, originalEnvironment);
 		harness.dispose();
 	});
-	const activate = (launch: CoreLaunch): TerminalRecord => {
+	const activate = (launch: HerdrLaunch): TerminalRecord => {
 		const argumentsList = commands.find((command) => command.argumentsList[0] === "run" && command.argumentsList.at(-1) === join(dirname(launch.taskFile), "launch.json"))!.argumentsList;
 		const labels: Record<string, string> = {};
 		for (let index = 0; index < argumentsList.length; index++) {
@@ -162,7 +162,7 @@ async function createHost(testContext: TestContext, parentLabels: Record<string,
 	await bind();
 	let disposed = false;
 	const results = () => runtime.session.messages.filter((message): message is ParentCustomMessage => message.role === "custom" && message.customType === "pi-context-meter:core-result");
-	const finish = (launch: CoreLaunch, status: CoreOutcome["status"] = "completed", exitCode = 0): void => {
+	const finish = (launch: HerdrLaunch, status: HerdrOutcome["status"] = "completed", exitCode = 0): void => {
 		const terminal = [...terminals.values()].find((record) => record.name === launch.resourceName) ?? activate(launch);
 		terminal.labels.pi_context_meter_owner = launch.id;
 		terminal.state = "finished";
@@ -423,7 +423,7 @@ test("quit detaches monitoring and closes unused credential channels without kil
 	await host.dispose();
 	assert.equal([...host.terminals.values()][0].state, "live");
 	assert.equal(host.commands.filter((command) => command.argumentsList[0] === "kill").length, 0);
-	await assert.rejects(readCoreBootstrap(launch.bootstrapSocket!, launch.id), "a disposed parent must not retain a usable credential channel");
+	await assert.rejects(readCredentialBootstrap(launch.bootstrapSocket!, launch.id), "a disposed parent must not retain a usable credential channel");
 	assert.equal(existsSync(`${launch.sessionFile}.core.lock`), true, "quit alone does not prove exit or permit resume");
 	assert.equal(host.results().length, 0);
 });

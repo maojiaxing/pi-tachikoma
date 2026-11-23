@@ -2,7 +2,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { isRecord } from "./protocol.ts";
-import type { CoreRuntime } from "./run-state.ts";
+import type { HerdrRuntime } from "./run-state.ts";
 
 const executeFile = promisify(execFile);
 
@@ -10,7 +10,7 @@ export function nativeBinding(): string {
 	return JSON.stringify([process.env.HC_TERMINAL_ID, process.env.HC_TERMINAL_SOCKET || process.env.HC_SOCKET, process.env.HC_SESSION]);
 }
 
-export async function coreCommand(runtime: CoreRuntime, argumentsList: string[], signal?: AbortSignal): Promise<string> {
+export async function runHc(runtime: HerdrRuntime, argumentsList: string[], signal?: AbortSignal): Promise<string> {
 	if (!runtime.executable) {
 		const environment = { ...runtime.environment, HC_SOCKET: runtime.environment.HC_TERMINAL_SOCKET || runtime.environment.HC_SOCKET };
 		for (const candidate of ["hc", "herdr-core"]) {

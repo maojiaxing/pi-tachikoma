@@ -3,13 +3,13 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { nativeBinding } from "./hc-cli.ts";
 import { createLauncher } from "./launch.ts";
 import { startMonitor } from "./monitor.ts";
-import { runtimes, type CoreRuntime } from "./run-state.ts";
+import { runtimes, type HerdrRuntime } from "./run-state.ts";
 import { FORMER_AGENT_WIDGET_KEY } from "../../../shared/legacy-names.ts";
 
 /** Binds the tracked runs to the current session and keeps their monitors alive across /reload. */
-export function createCoreHost(extensionApi: ExtensionAPI) {
-	let currentRuntime: CoreRuntime | undefined;
-	const runtimeFor = (context: ExtensionContext): CoreRuntime => {
+export function createHerdrHost(extensionApi: ExtensionAPI) {
+	let currentRuntime: HerdrRuntime | undefined;
+	const runtimeFor = (context: ExtensionContext): HerdrRuntime => {
 		const id = context.sessionManager.getSessionId();
 		let runtime = runtimes.get(id);
 		if (runtime && runtime.binding !== nativeBinding()) throw new Error("Core identity changed; restart Pi before launching or controlling children");

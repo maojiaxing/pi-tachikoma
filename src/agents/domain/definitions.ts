@@ -3,13 +3,13 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { getAgentDir, parseFrontmatter, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-export interface CoreRole {
+export interface AgentDefinition {
 	name: string; description: string; body: string; hidden: boolean;
 	model?: string; thinking?: string; tools?: string; cwd?: string;
 }
 
-export function discoverRoles(context: ExtensionContext): CoreRole[] {
-	const roles = new Map<string, CoreRole>();
+export function discoverDefinitions(context: ExtensionContext): AgentDefinition[] {
+	const definitions = new Map<string, AgentDefinition>();
 	const directories = [join(getAgentDir(), "agents")];
 	if (context.isProjectTrusted()) directories.push(join(context.cwd, ".pi", "agents"));
 	for (const directory of directories) {
@@ -18,7 +18,7 @@ export function discoverRoles(context: ExtensionContext): CoreRole[] {
 			const { frontmatter, body } = parseFrontmatter(readFileSync(join(directory, filename), "utf8"));
 			const name = typeof frontmatter.name === "string" ? frontmatter.name : filename.slice(0, -3);
 			if (!/^[\w-]+$/.test(name)) continue;
-			roles.set(name, {
+			definitions.set(name, {
 				name, body, description: typeof frontmatter.description === "string" ? frontmatter.description : "",
 				hidden: frontmatter["disable-model-invocation"] === true,
 				model: typeof frontmatter.model === "string" ? frontmatter.model : undefined,
@@ -28,5 +28,5 @@ export function discoverRoles(context: ExtensionContext): CoreRole[] {
 			});
 		}
 	}
-	return [...roles.values()];
+	return [...definitions.values()];
 }

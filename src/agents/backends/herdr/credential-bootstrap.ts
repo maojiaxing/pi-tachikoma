@@ -6,23 +6,23 @@ import { tmpdir } from "node:os";
 import { isRecord } from "./protocol.ts";
 import { BOOTSTRAP_PIPE_PREFIX, CHILD_ENV_PREFIX } from "../../../shared/legacy-names.ts";
 
-export interface CoreRuntimeAuth {
+export interface HerdrRuntimeAuth {
 	provider: string;
 	apiKey: string;
 	headers?: Record<string, string | null>;
 }
-export interface CoreBootstrap {
+export interface CredentialBootstrap {
 	version: 1;
 	id: string;
 	environment: Record<string, string>;
-	runtimeAuth?: CoreRuntimeAuth;
+	runtimeAuth?: HerdrRuntimeAuth;
 }
 
-export async function createCoreBootstrap(id: string, environment: NodeJS.ProcessEnv, runtimeAuth?: CoreRuntimeAuth): Promise<{ socket: string; close(): void }> {
+export async function createCredentialBootstrap(id: string, environment: NodeJS.ProcessEnv, runtimeAuth?: HerdrRuntimeAuth): Promise<{ socket: string; close(): void }> {
 	const socket = process.platform === "win32"
 		? String.raw`\\.\pipe` + "\\" + `${BOOTSTRAP_PIPE_PREFIX}${randomUUID()}`
 		: join(tmpdir(), `picm-${randomUUID()}.sock`);
-	const payload: CoreBootstrap = {
+	const payload: CredentialBootstrap = {
 		version: 1, id, runtimeAuth,
 		environment: Object.fromEntries(Object.entries(environment).filter((entry): entry is [string, string] =>
 			typeof entry[1] === "string" && !new RegExp(`^(?:HC_|HERDR_|${CHILD_ENV_PREFIX}|PI_SESSION_|PI_SUBAGENT_|PI_DENY_TOOLS$|PI_HERDR_AGENTS_SESSION$|PI_LAUNCH_SESSION_ENV$|PI_ENTRYPOINT$|PI_RUNTIMES$|PI_PROVIDER$|PI_MODEL$|PI_REASONING_LEVEL$|TERM(?:_.*)?$|COLORTERM$)`, "i").test(entry[0]))),
@@ -68,7 +68,7 @@ export async function createCoreBootstrap(id: string, environment: NodeJS.Proces
 	return { socket, close };
 }
 
-export async function readCoreBootstrap(socket: string, id: string): Promise<CoreBootstrap> {
+export async function readCredentialBootstrap(socket: string, id: string): Promise<CredentialBootstrap> {
 	const text = await new Promise<string>((resolve, reject) => {
 		const connection = createConnection(socket);
 		let response = "";
@@ -89,5 +89,5 @@ export async function readCoreBootstrap(socket: string, id: string): Promise<Cor
 			|| (value.runtimeAuth.headers !== undefined && (!isRecord(value.runtimeAuth.headers) || !Object.values(value.runtimeAuth.headers).every((header) => header === null || typeof header === "string")))))) {
 		throw new Error("Invalid owned Core child bootstrap response");
 	}
-	return value as unknown as CoreBootstrap;
+	return value as unknown as CredentialBootstrap;
 }

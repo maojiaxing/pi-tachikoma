@@ -1,7 +1,7 @@
 /** Run the installed Pi directly in Core's terminal; no shell or PATH-based Pi lookup. */
 import { pathToFileURL } from "node:url";
 import { readLaunch, redactDiagnostic, writeArtifact } from "../protocol.ts";
-import { readCoreBootstrap } from "../credential-bootstrap.ts";
+import { readCredentialBootstrap } from "../credential-bootstrap.ts";
 import { CHILD_ENV_PREFIX, CHILD_LAUNCH_ENV, CHILD_RUNTIME_AUTH_ENV } from "../../../../shared/legacy-names.ts";
 
 const metadataPath = process.argv[2];
@@ -10,7 +10,7 @@ const launch = readLaunch(metadataPath);
 try {
 	process.chdir(launch.cwd);
 	if (!launch.bootstrapSocket) throw new Error("Core child requires a caller bootstrap channel");
-	const bootstrap = await readCoreBootstrap(launch.bootstrapSocket, launch.id);
+	const bootstrap = await readCredentialBootstrap(launch.bootstrapSocket, launch.id);
 	// Keep Core's new terminal binding, but discard agent/session ownership inherited from its service.
 	for (const name of Object.keys(process.env)) {
 		if (new RegExp(`^(?:HERDR_|${CHILD_ENV_PREFIX}|PI_SESSION_|PI_SUBAGENT_|PI_DENY_TOOLS$|PI_HERDR_AGENTS_SESSION$|PI_LAUNCH_SESSION_ENV$|PI_ENTRYPOINT$|PI_RUNTIMES$|PI_PROVIDER$|PI_MODEL$|PI_REASONING_LEVEL$)`, "i").test(name)) delete process.env[name];

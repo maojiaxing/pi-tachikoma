@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { AssistantMessage, AssistantMessageEventStream, ToolCall } from "@earendil-works/pi-ai";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
-import { isRecord, readLaunch, redactDiagnostic, type CoreLaunch } from "../src/agents/backends/herdr/protocol.ts";
+import { isRecord, readLaunch, redactDiagnostic, type HerdrLaunch } from "../src/agents/backends/herdr/protocol.ts";
 import { createTestHarness } from "../tests/support/harness.mts";
 
 if (process.platform !== "win32" || !process.argv.includes("--run")) {
@@ -36,7 +36,7 @@ assert.ok(process.env.HC_TERMINAL_SOCKET || process.env.HC_SOCKET, "The check re
 const originalEnvironment = { ...process.env };
 const coreEnvironment = { ...process.env, HC_SOCKET: process.env.HC_TERMINAL_SOCKET || process.env.HC_SOCKET };
 const executeFile = promisify(execFile);
-const coreCommand = async (argumentsList: string[]): Promise<unknown> => JSON.parse((await executeFile("hc", argumentsList, {
+const runHc = async (argumentsList: string[]): Promise<unknown> => JSON.parse((await executeFile("hc", argumentsList, {
 	env: coreEnvironment, timeout: 15_000, encoding: "utf8", windowsHide: true,
 })).stdout);
 const appCommand = async (argumentsList: string[]): Promise<string> => (await executeFile(appExecutable, argumentsList, {
@@ -60,9 +60,9 @@ const guiTerminals = async (): Promise<Map<string, GuiTerminal>> => {
 	}
 	return terminals;
 };
-const originalCoreStatus = await coreCommand(["server", "status", "--json"]);
+const originalCoreStatus = await runHc(["server", "status", "--json"]);
 assert.ok(isRecord(originalCoreStatus) && typeof originalCoreStatus.pid === "number");
-const parentTerminal = await coreCommand(["get", parentAddress, "--json"]);
+const parentTerminal = await runHc(["get", parentAddress, "--json"]);
 assert.ok(isRecord(parentTerminal) && parentTerminal.address === parentAddress && parentTerminal.state === "live" && isRecord(parentTerminal.labels));
 const parentLabels = parentTerminal.labels;
 const parentPane = (await guiTerminals()).get(parentAddress);
@@ -94,7 +94,7 @@ const copiedPlugin = join(harness.directory, "pi-cockpit");
 mkdirSync(agentDirectory);
 for (const part of ["extensions", "src"]) cpSync(join(pluginRoot, part), join(copiedPlugin, part), { recursive: true });
 cpSync(join(pluginRoot, "package.json"), join(copiedPlugin, "package.json"));
-const launches: CoreLaunch[] = [];
+const launches: HerdrLaunch[] = [];
 let runtime: import("@earendil-works/pi-coding-agent").AgentSessionRuntime | undefined;
 let parent: AgentSession | undefined;
 let childRequests = 0;
@@ -198,7 +198,7 @@ try {
 	};
 	const initialAddresses = children.map(terminalAddress);
 	for (const childAddress of initialAddresses) {
-		const terminal = await coreCommand(["get", childAddress, "--json"]);
+		const terminal = await runHc(["get", childAddress, "--json"]);
 		assert.ok(isRecord(terminal));
 		assert.equal(terminal.parent, parentAddress, "Agents sidebar needs the real Core parent, not a parallel host list");
 		assert.ok(isRecord(terminal.labels));
@@ -212,7 +212,7 @@ try {
 	}, "background children in the native Agents tree without automatic panes");
 	const childStatuses = new Map<string, string>();
 	await waitFor(async () => {
-		const terminals = await Promise.all(initialAddresses.map((childAddress) => coreCommand(["get", childAddress, "--json"])));
+		const terminals = await Promise.all(initialAddresses.map((childAddress) => runHc(["get", childAddress, "--json"])));
 		for (const [index, terminal] of terminals.entries()) {
 			if (isRecord(terminal) && isRecord(terminal.status) && typeof terminal.status.state === "string") childStatuses.set(initialAddresses[index], terminal.status.state);
 		}
@@ -230,7 +230,7 @@ try {
 		await appCommand(["do", `cockpit-agents.panel:${childAddress}`]);
 		await waitFor(async () => {
 			const terminals = await guiTerminals();
-			const current = await coreCommand(["get", childAddress, "--json"]);
+			const current = await runHc(["get", childAddress, "--json"]);
 			return !terminals.has(childAddress) && isRecord(current) && current.state === "live" && await shownInParent(childAddress);
 		}, "sidebar selection in the existing fullscreen parent panel");
 	};
@@ -251,7 +251,7 @@ try {
 		return isRecord(snapshot.focus) && snapshot.focus.pane === parentPane.pane && snapshot.focus.shown == null;
 	}, "return to the parent without closing either child");
 	for (const childAddress of initialAddresses) {
-		const restoredChild = await coreCommand(["get", childAddress, "--json"]);
+		const restoredChild = await runHc(["get", childAddress, "--json"]);
 		assert.ok(isRecord(restoredChild) && restoredChild.state === "live", "closing the child view must not terminate the child");
 	}
 	await parent.reload();
@@ -259,7 +259,7 @@ try {
 	assert.ok(initialAddresses.every((childAddress) => !afterReload.has(childAddress)));
 	assert.ok(initialAddresses.every((childAddress) => afterReload.get(parentAddress)?.children.includes(childAddress)));
 	assert.equal(launches.length, 2, "reload must never start replacement children");
-	await coreCommand(["send", initialAddresses[0], "GUI_FINISH"]);
+	await runHc(["send", initialAddresses[0], "GUI_FINISH"]);
 	await waitFor(() => results().length === 1, "automatic child completion with owned exit evidence");
 	await waitFor(async () => !(await guiTerminals()).get(parentAddress)?.children.includes(initialAddresses[0]), "completed child's tree removal");
 	const resumed = (await request([{ name: "core_subagent_resume", parameters: { name: "gui-resumed", sessionPath: launches[0].sessionFile, message: "GUI_FIXTURE_RESUMED", interactive: true } }]))[0];
@@ -286,7 +286,7 @@ try {
 		return result.details.status;
 	});
 	assert.deepEqual(completedStatuses.sort(), ["cancelled", "cancelled", "completed"]);
-	const finalCoreStatus = await coreCommand(["server", "status", "--json"]);
+	const finalCoreStatus = await runHc(["server", "status", "--json"]);
 	assert.ok(isRecord(finalCoreStatus));
 	assert.equal(finalCoreStatus.pid, originalCoreStatus.pid);
 	writeFileSync(join(evidenceDirectory, "passed.json"), JSON.stringify({ backgroundChildren: 2, nativeAgentsTree: true, realPiStatus: true,
@@ -305,10 +305,10 @@ try {
 	await runtime?.dispose();
 	for (const launch of launches) {
 		try {
-			const terminal = await coreCommand(["get", launch.resourceName!, "--json"]);
+			const terminal = await runHc(["get", launch.resourceName!, "--json"]);
 			assert.ok(isRecord(terminal) && typeof terminal.address === "string" && isRecord(terminal.labels) && terminal.labels.pi_context_meter_owner === launch.id);
-			if (terminal.state === "live") await coreCommand(["kill", terminal.address]);
-			await coreCommand(["rm", terminal.address]);
+			if (terminal.state === "live") await runHc(["kill", terminal.address]);
+			await runHc(["rm", terminal.address]);
 		} catch (error) {
 			const missing = isRecord(error) && typeof error.stderr === "string" && error.stderr.includes('"not_found"');
 			if (!missing) throw error;

@@ -6,8 +6,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
-import { createCoreBootstrap } from "../../../src/agents/backends/herdr/credential-bootstrap.ts";
-import { type CoreLaunch } from "../../../src/agents/backends/herdr/protocol.ts";
+import { createCredentialBootstrap } from "../../../src/agents/backends/herdr/credential-bootstrap.ts";
+import { type HerdrLaunch } from "../../../src/agents/backends/herdr/protocol.ts";
 import { createTestHarness } from "../../support/harness.mts";
 
 async function createFixture(testContext: TestContext) {
@@ -18,14 +18,14 @@ async function createFixture(testContext: TestContext) {
 	const metadataPath = join(directory, "launch.json");
 	const childPath = join(harness.directory, "src", "agents", "backends", "herdr", "child", "main.ts");
 	const literalKey = "!" + randomUUID() + "$literal";
-	const launch: CoreLaunch = {
+	const launch: HerdrLaunch = {
 		version: 1, id: randomUUID(), name: "CLI fixture", cwd: directory,
 		agentDir: directory, cliPath: join(directory, "fixture.mjs"), childExtensionPath: join(directory, "controls.ts"),
 		sessionFile: join(directory, "session.jsonl"), taskFile: join(directory, "task.md"),
 		resultFile: join(directory, "result.json"), activityFile: join(directory, "activity.json"), model: "core-child-fixture/fixture", thinking: "off",
 		tools: ["read", "core_subagent_done", "core_caller_ping"], autoExit: true, projectTrusted: false,
 	};
-	const channel = await createCoreBootstrap(launch.id, { CORE_CALLER_FIXTURE: "caller 中文", PI_SESSION_ID: "must-not-copy" }, { provider: "core-child-fixture", apiKey: literalKey });
+	const channel = await createCredentialBootstrap(launch.id, { CORE_CALLER_FIXTURE: "caller 中文", PI_SESSION_ID: "must-not-copy" }, { provider: "core-child-fixture", apiKey: literalKey });
 	launch.bootstrapSocket = channel.socket;
 	let child: ChildProcess | undefined;
 	testContext.after(async () => {

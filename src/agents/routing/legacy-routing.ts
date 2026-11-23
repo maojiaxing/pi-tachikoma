@@ -1,12 +1,12 @@
 /** Select external backends, or the built-in Windows Core execution host. */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { registerCoreAgents } from "../backends/herdr/legacy-tools.ts";
-import { BACKENDS, backendForSource, type AgentBackend } from "./provenance.ts";
+import { registerLegacyCoreTools } from "../backends/herdr/legacy-tools.ts";
+import { DELEGATION_PACKAGES, delegationPackageForSource, type DelegationPackage } from "./provenance.ts";
 import { AGENT_PROMPT_SECTION, CHILD_LAUNCH_ENV } from "../../shared/legacy-names.ts";
 
 type ToolInfo = ReturnType<ExtensionAPI["getAllTools"]>[number];
 
-function detectBackend(environment: NodeJS.ProcessEnv): AgentBackend {
+function detectBackend(environment: NodeJS.ProcessEnv): DelegationPackage {
 	// HERDR_ENV also controls the footer, but a visible footer is not evidence
 	// that native Core context disappeared. HC_SOCKET is the upstream fallback.
 	const nativeCore = Boolean(environment.HC_TERMINAL_ID && (environment.HC_TERMINAL_SOCKET || environment.HC_SOCKET));
@@ -17,14 +17,14 @@ function detectBackend(environment: NodeJS.ProcessEnv): AgentBackend {
 export function registerAgentRouting(extensionApi: ExtensionAPI): void {
 	let backend = detectBackend(process.env);
 	const coreChild = Boolean(process.env[CHILD_LAUNCH_ENV]);
-	if (backend === "core" && !coreChild) registerCoreAgents(extensionApi);
+	if (backend === "core" && !coreChild) registerLegacyCoreTools(extensionApi);
 	let warnedUnavailable = false;
-	const sourceBackends = new Map<string, AgentBackend | undefined>();
+	const sourceBackends = new Map<string, DelegationPackage | undefined>();
 
-	const toolBackend = (tool: ToolInfo): AgentBackend | undefined => {
+	const toolBackend = (tool: ToolInfo): DelegationPackage | undefined => {
 		const source = tool.sourceInfo;
 		const key = `${source.source}\0${source.baseDir ?? source.path}`;
-		if (!sourceBackends.has(key)) sourceBackends.set(key, backendForSource(source));
+		if (!sourceBackends.has(key)) sourceBackends.set(key, delegationPackageForSource(source));
 		return sourceBackends.get(key);
 	};
 
@@ -45,7 +45,7 @@ export function registerAgentRouting(extensionApi: ExtensionAPI): void {
 	};
 
 	const launchAvailable = (): boolean => extensionApi.getAllTools().some((tool) =>
-		tool.name === BACKENDS[backend].launchTool && tool.exposure !== "hidden" && toolBackend(tool) === backend
+		tool.name === DELEGATION_PACKAGES[backend].launchTool && tool.exposure !== "hidden" && toolBackend(tool) === backend
 		&& (tool.exposure === "deferred" || tool.exposure === "codemode" || extensionApi.getActiveTools().includes(tool.name)),
 	);
 
@@ -53,7 +53,7 @@ export function registerAgentRouting(extensionApi: ExtensionAPI): void {
 		if (warnedUnavailable || (backend === "core" && coreChild) || launchAvailable() || !context.hasUI) return;
 		warnedUnavailable = true;
 		context.ui.notify(
-			`当前代理后端为 ${BACKENDS[backend].label}，但启动工具不可用。请检查 ${BACKENDS[backend].packageName} 的安装、平台支持及工具权限；不会自动切换到另一后端。`,
+			`当前代理后端为 ${DELEGATION_PACKAGES[backend].label}，但启动工具不可用。请检查 ${DELEGATION_PACKAGES[backend].packageName} 的安装、平台支持及工具权限；不会自动切换到另一后端。`,
 			"warning",
 		);
 	};
@@ -69,8 +69,8 @@ export function registerAgentRouting(extensionApi: ExtensionAPI): void {
 
 	extensionApi.on("before_agent_start", (event, context) => {
 		event.systemPromptOptions.selectedTools = selectTools(event.systemPromptOptions.selectedTools);
-		const selected = BACKENDS[backend];
-		const alternatives = Object.entries(BACKENDS).filter(([name]) => name !== backend).map(([, definition]) => `${definition.label} (${definition.packageName})`);
+		const selected = DELEGATION_PACKAGES[backend];
+		const alternatives = Object.entries(DELEGATION_PACKAGES).filter(([name]) => name !== backend).map(([, definition]) => `${definition.label} (${definition.packageName})`);
 		event.systemPromptOptions.sections[AGENT_PROMPT_SECTION] = [
 			`The selected agent backend is ${selected.label} (${selected.packageName}).`,
 			backend === "core"
@@ -101,14 +101,14 @@ export function registerAgentRouting(extensionApi: ExtensionAPI): void {
 		// emits tool_call for nested calls, so this gate prevents their effects.
 		return {
 			block: true,
-			reason: `Agent backend is ${BACKENDS[backend].label}; ${event.toolName} belongs to ${BACKENDS[owner].label}. Use ${BACKENDS[backend].launchTool} and its native controls instead. No backend fallback was performed.`,
+			reason: `Agent backend is ${DELEGATION_PACKAGES[backend].label}; ${event.toolName} belongs to ${DELEGATION_PACKAGES[owner].label}. Use ${DELEGATION_PACKAGES[backend].launchTool} and its native controls instead. No backend fallback was performed.`,
 		};
 	});
 
 	extensionApi.registerCommand("agent-backend", {
 		description: "查看按当前环境选择的代理后端",
 		handler: async (_arguments, context) => {
-			const selected = BACKENDS[backend];
+			const selected = DELEGATION_PACKAGES[backend];
 			const available = launchAvailable();
 			context.ui.notify(
 				`当前代理后端：${selected.label}（${selected.packageName}）；启动工具${available ? "已加载" : "不可用"}。`,

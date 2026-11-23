@@ -1,13 +1,13 @@
 /** Polls an owned child until Core confirms its exit, then publishes one outcome and cleans up. */
 import { rmSync } from "node:fs";
 import { truncateHead } from "@earendil-works/pi-coding-agent";
-import { coreCommand, missingTerminal } from "./hc-cli.ts";
+import { runHc, missingTerminal } from "./hc-cli.ts";
 import { isRecord, readJson, readOutcome, redactDiagnostic, writeArtifact } from "./protocol.ts";
-import { runtimes, type CoreRun, type CoreRuntime, type CoreTerminal } from "./run-state.ts";
+import { runtimes, type HerdrRun, type HerdrRuntime, type HerdrTerminal } from "./run-state.ts";
 import { ownedTerminal } from "./terminal-ownership.ts";
 import { CORE_RESULT_MESSAGE_TYPE } from "../../../shared/legacy-names.ts";
 
-export function startMonitor(runtime: CoreRuntime, run: CoreRun): void {
+export function startMonitor(runtime: HerdrRuntime, run: HerdrRun): void {
 	if (run.timer) clearTimeout(run.timer);
 	const generation = (run.monitorGeneration ?? 0) + 1;
 	run.monitorGeneration = generation;
@@ -15,7 +15,7 @@ export function startMonitor(runtime: CoreRuntime, run: CoreRun): void {
 		if (run.monitorGeneration !== generation || runtime.runs.get(run.launch.id) !== run) return;
 		run.timer = undefined;
 		try {
-			let terminal: CoreTerminal | undefined;
+			let terminal: HerdrTerminal | undefined;
 			if (!run.outcome) {
 				try { terminal = await ownedTerminal(runtime, run); }
 				catch (error) {
@@ -29,13 +29,13 @@ export function startMonitor(runtime: CoreRuntime, run: CoreRun): void {
 					run.outcome = readOutcome(run.launch.resultFile, run.launch.id);
 					if (run.outcome && (run.outcome.status === "completed" || run.outcome.status === "ping") && terminal.exitCode !== 0) {
 						let diagnostic = "";
-						try { diagnostic = redactDiagnostic(await coreCommand(runtime, ["read", terminal.address, "--lines", "12"])); } catch { /* Exit evidence remains authoritative. */ }
+						try { diagnostic = redactDiagnostic(await runHc(runtime, ["read", terminal.address, "--lines", "12"])); } catch { /* Exit evidence remains authoritative. */ }
 						run.outcome = { ...run.outcome, status: "failed", summary: `Child exit code ${terminal.exitCode ?? "unknown"} did not confirm a clean completion.\n\n${run.outcome.summary}\n${diagnostic}` };
 					}
 					if (!run.outcome && run.cancelled) run.outcome = { version: 1, id: run.launch.id, status: "cancelled", summary: "The owned Core child was cancelled." };
 					if (!run.outcome && Date.now() - run.finishedAt >= 5000) {
 						let diagnostic = "No completion artifact was published.";
-						try { diagnostic += `\n${await coreCommand(runtime, ["read", terminal.address, "--lines", "12"])}`; } catch { /* Preserve the exit fact. */ }
+						try { diagnostic += `\n${await runHc(runtime, ["read", terminal.address, "--lines", "12"])}`; } catch { /* Preserve the exit fact. */ }
 						run.outcome = { version: 1, id: run.launch.id, status: "failed",
 							summary: redactDiagnostic(`Child exited with code ${terminal.exitCode ?? "unknown"}. ${diagnostic}`) };
 					}
@@ -45,7 +45,7 @@ export function startMonitor(runtime: CoreRuntime, run: CoreRun): void {
 						run.status = "cancelling";
 						if (!run.cancellationDispatched) {
 							run.cancellationDispatched = true;
-							await coreCommand(runtime, ["kill", terminal.address]);
+							await runHc(runtime, ["kill", terminal.address]);
 						}
 					} else {
 					try {
@@ -68,7 +68,7 @@ export function startMonitor(runtime: CoreRuntime, run: CoreRun): void {
 						try {
 							const current = await ownedTerminal(runtime, run);
 							if (current.state !== "finished") throw new Error("Owned Core child is still live");
-							await coreCommand(runtime, ["rm", current.address]);
+							await runHc(runtime, ["rm", current.address]);
 						} catch (error) {
 							if (!missingTerminal(error)) run.cleanupWarning = `\nTerminal cleanup was not confirmed: ${redactDiagnostic(error instanceof Error ? error.message : String(error))}`;
 						}

@@ -1,13 +1,13 @@
 /** Completion is a settled Pi run plus a nonce-bound artifact, never terminal status alone. */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { isRecord, readLaunch, readOutcome, redactDiagnostic, writeArtifact, type CoreOutcome, type CorePhase } from "../protocol.ts";
+import { isRecord, readLaunch, readOutcome, redactDiagnostic, writeArtifact, type HerdrOutcome, type HerdrChildPhase } from "../protocol.ts";
 import { CHILD_HEADERS_GLOBAL_KEY, CHILD_LAUNCH_ENV, CHILD_RUNTIME_AUTH_ENV } from "../../../../shared/legacy-names.ts";
 
-interface CoreChildHeaders { id: string; headers?: Record<string, string | null>; }
-const globalState = globalThis as typeof globalThis & { [CHILD_HEADERS_GLOBAL_KEY]?: CoreChildHeaders };
+interface ChildHeaders { id: string; headers?: Record<string, string | null>; }
+const globalState = globalThis as typeof globalThis & { [CHILD_HEADERS_GLOBAL_KEY]?: ChildHeaders };
 
-export default async function coreChildExtension(extensionApi: ExtensionAPI): Promise<void> {
+export default async function herdrChildExtension(extensionApi: ExtensionAPI): Promise<void> {
 	const metadataPath = process.env[CHILD_LAUNCH_ENV];
 	if (!metadataPath) throw new Error("Core child controls require an owned launch artifact");
 	const launch = readLaunch(metadataPath);
@@ -28,11 +28,11 @@ export default async function coreChildExtension(extensionApi: ExtensionAPI): Pr
 	});
 	extensionApi.on("session_shutdown", (event) => { if (event.reason !== "reload") delete globalState[CHILD_HEADERS_GLOBAL_KEY]; });
 	let published = Boolean(readOutcome(launch.resultFile, launch.id));
-	let pendingOutcome: CoreOutcome | undefined;
-	const activity = (phase: CorePhase): void => {
+	let pendingOutcome: HerdrOutcome | undefined;
+	const activity = (phase: HerdrChildPhase): void => {
 		writeArtifact(launch.activityFile, { version: 1, id: launch.id, phase, updatedAt: Date.now() });
 	};
-	const publish = (status: CoreOutcome["status"], summary: string, context: ExtensionContext): void => {
+	const publish = (status: HerdrOutcome["status"], summary: string, context: ExtensionContext): void => {
 		if (published) return;
 		writeArtifact(launch.resultFile, { version: 1, id: launch.id, status, summary });
 		published = true;

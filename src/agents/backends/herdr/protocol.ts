@@ -3,10 +3,10 @@ import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 
-export type CoreThinking = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
-export const CORE_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
-export type CorePhase = "starting" | "active" | "waiting" | "interrupted" | "finalizing";
-export interface CoreLaunch {
+export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+export type HerdrChildPhase = "starting" | "active" | "waiting" | "interrupted" | "finalizing";
+export interface HerdrLaunch {
 	version: 1;
 	id: string;
 	name: string;
@@ -23,13 +23,13 @@ export interface CoreLaunch {
 	resultFile: string;
 	activityFile: string;
 	model: string;
-	thinking: CoreThinking;
+	thinking: ThinkingLevel;
 	tools: string[];
 	autoExit: boolean;
 	projectTrusted: boolean;
 	systemPromptFile?: string;
 }
-export interface CoreOutcome {
+export interface HerdrOutcome {
 	version: 1;
 	id: string;
 	status: "completed" | "failed" | "ping" | "cancelled";
@@ -38,10 +38,10 @@ export interface CoreOutcome {
 	exitConfirmed?: boolean;
 	exitCode?: number;
 }
-export interface CoreActivity {
+export interface HerdrActivity {
 	version: 1;
 	id: string;
-	phase: CorePhase;
+	phase: HerdrChildPhase;
 	updatedAt: number;
 }
 
@@ -53,12 +53,12 @@ export function readJson(path: string): unknown {
 	return JSON.parse(readFileSync(path, "utf8"));
 }
 
-export function readLaunch(path: string): CoreLaunch {
+export function readLaunch(path: string): HerdrLaunch {
 	const value = readJson(path);
 	if (!isRecord(value) || value.version !== 1 || typeof value.id !== "string" || !/^[a-f0-9-]{36}$/.test(value.id)
 		|| typeof value.name !== "string" || !value.name.trim()
 		|| typeof value.model !== "string" || !value.model.includes("/")
-		|| !CORE_THINKING_LEVELS.some((level) => level === value.thinking)
+		|| !THINKING_LEVELS.some((level) => level === value.thinking)
 		|| !Array.isArray(value.tools) || !value.tools.every((tool) => typeof tool === "string")
 		|| typeof value.autoExit !== "boolean" || typeof value.projectTrusted !== "boolean"
 		|| !["cwd", "agentDir", "cliPath", "childExtensionPath", "sessionFile", "taskFile", "resultFile", "activityFile"].every((key) =>
@@ -68,10 +68,10 @@ export function readLaunch(path: string): CoreLaunch {
 		|| (value.systemPromptFile !== undefined && (typeof value.systemPromptFile !== "string" || !isAbsolute(value.systemPromptFile)))) {
 		throw new Error("Invalid pi-cockpit Core launch artifact");
 	}
-	return value as unknown as CoreLaunch;
+	return value as unknown as HerdrLaunch;
 }
 
-export function readOutcome(path: string, id: string): CoreOutcome | undefined {
+export function readOutcome(path: string, id: string): HerdrOutcome | undefined {
 	try {
 		const value = readJson(path);
 		if (isRecord(value) && value.version === 1 && value.id === id && typeof value.summary === "string"
@@ -84,7 +84,7 @@ export function readOutcome(path: string, id: string): CoreOutcome | undefined {
 	return undefined;
 }
 
-export function writeArtifact(path: string, value: CoreLaunch | CoreOutcome | CoreActivity): void {
+export function writeArtifact(path: string, value: HerdrLaunch | HerdrOutcome | HerdrActivity): void {
 	const temporaryPath = `${path}.${randomUUID()}.tmp`;
 	try {
 		writeFileSync(temporaryPath, JSON.stringify(value), { encoding: "utf8", mode: 0o600 });

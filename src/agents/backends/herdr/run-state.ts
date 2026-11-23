@@ -1,17 +1,17 @@
 /** Tracked Core children of one Pi parent; the table survives /reload on globalThis. */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import type { CoreLaunch, CoreOutcome } from "./protocol.ts";
+import type { HerdrLaunch, HerdrOutcome } from "./protocol.ts";
 import { RUNTIMES_GLOBAL_KEY } from "../../../shared/legacy-names.ts";
 
-export interface CoreTerminal { address: string; state: "live" | "finished"; exitCode?: number; }
-export interface CoreRun {
-	launch: CoreLaunch;
+export interface HerdrTerminal { address: string; state: "live" | "finished"; exitCode?: number; }
+export interface HerdrRun {
+	launch: HerdrLaunch;
 	resourceName: string;
 	terminal?: string;
 	status: string;
 	cancelled: boolean;
 	cancellationDispatched?: boolean;
-	outcome?: CoreOutcome;
+	outcome?: HerdrOutcome;
 	delivered?: boolean;
 	rmAttempted?: boolean;
 	cleanupWarning?: string;
@@ -22,15 +22,15 @@ export interface CoreRun {
 	timer?: ReturnType<typeof setTimeout>;
 	closeBootstrap?: () => void;
 }
-export interface CoreRuntime {
+export interface HerdrRuntime {
 	id: string;
 	binding: string;
 	environment: NodeJS.ProcessEnv;
 	executable?: string;
 	api?: ExtensionAPI;
 	deliver: boolean;
-	runs: Map<string, CoreRun>;
+	runs: Map<string, HerdrRun>;
 }
 
-const globalState = globalThis as typeof globalThis & { [RUNTIMES_GLOBAL_KEY]?: Map<string, CoreRuntime> };
-export const runtimes = globalState[RUNTIMES_GLOBAL_KEY] ??= new Map<string, CoreRuntime>();
+const globalState = globalThis as typeof globalThis & { [RUNTIMES_GLOBAL_KEY]?: Map<string, HerdrRuntime> };
+export const runtimes = globalState[RUNTIMES_GLOBAL_KEY] ??= new Map<string, HerdrRuntime>();

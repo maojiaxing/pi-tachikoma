@@ -5,13 +5,13 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getAgentDir, getPackageDir, SessionManager,
 	type ExtensionAPI, type ExtensionContext, type ExtensionToolContext } from "@earendil-works/pi-coding-agent";
-import { discoverRoles } from "../../domain/definitions.ts";
-import { backendForSource } from "../../routing/provenance.ts";
-import { createCoreBootstrap, type CoreRuntimeAuth } from "./credential-bootstrap.ts";
-import { coreCommand } from "./hc-cli.ts";
+import { discoverDefinitions } from "../../domain/definitions.ts";
+import { delegationPackageForSource } from "../../routing/provenance.ts";
+import { createCredentialBootstrap, type HerdrRuntimeAuth } from "./credential-bootstrap.ts";
+import { runHc } from "./hc-cli.ts";
 import { startMonitor } from "./monitor.ts";
-import { CORE_THINKING_LEVELS, isRecord, readJson, writeArtifact, type CoreLaunch } from "./protocol.ts";
-import type { CoreRun, CoreRuntime } from "./run-state.ts";
+import { THINKING_LEVELS, isRecord, readJson, writeArtifact, type HerdrLaunch } from "./protocol.ts";
+import type { HerdrRun, HerdrRuntime } from "./run-state.ts";
 import { ownedTerminal } from "./terminal-ownership.ts";
 import { TERMINAL_OWNER_LABEL } from "../../../shared/legacy-names.ts";
 
@@ -24,37 +24,37 @@ export interface LaunchParameters {
 	systemPrompt?: string; interactive?: boolean;
 }
 
-export function createLauncher(extensionApi: ExtensionAPI, runtimeFor: (context: ExtensionContext) => CoreRuntime) {
+export function createLauncher(extensionApi: ExtensionAPI, runtimeFor: (context: ExtensionContext) => HerdrRuntime) {
 	let pendingLaunches = 0;
-	return async (parameters: LaunchParameters, context: ExtensionToolContext, previous?: CoreLaunch) => {
+	return async (parameters: LaunchParameters, context: ExtensionToolContext, previous?: HerdrLaunch) => {
 		const runtime = runtimeFor(context);
 		const pendingCount = [...runtime.runs.values()].filter((run) => !run.outcome).length;
 		if (pendingCount + pendingLaunches >= 8) throw new Error("At most eight Core child launches can be tracked concurrently");
 		pendingLaunches++;
 		let preparing = true;
 		try {
-		const role = parameters.agent ? discoverRoles(context).find((candidate) => candidate.name === parameters.agent) : undefined;
-		if (parameters.agent && !role) throw new Error(`Unknown Core agent: ${parameters.agent}`);
-		if (role?.hidden) throw new Error("This Core agent disables model invocation");
-		const model = previous?.model ?? parameters.model ?? role?.model ?? (context.model ? `${context.model.provider}/${context.model.id}` : "");
+		const definition = parameters.agent ? discoverDefinitions(context).find((candidate) => candidate.name === parameters.agent) : undefined;
+		if (parameters.agent && !definition) throw new Error(`Unknown Core agent: ${parameters.agent}`);
+		if (definition?.hidden) throw new Error("This Core agent disables model invocation");
+		const model = previous?.model ?? parameters.model ?? definition?.model ?? (context.model ? `${context.model.provider}/${context.model.id}` : "");
 		const separator = model.indexOf("/");
 			const selectedModel = context.modelRegistry.getAll().find((candidate) => `${candidate.provider}/${candidate.id}` === model);
 			if (separator < 1 || !selectedModel || !context.modelRegistry.hasConfiguredAuth(selectedModel)) throw new Error("Core children require an exact authenticated provider/model-id");
 			if (context.scopedModels.length && !context.scopedModels.some((entry) => entry.model.provider === selectedModel.provider && entry.model.id === selectedModel.id)) throw new Error("Child model is outside the parent's scoped model policy");
-		let runtimeAuth: CoreRuntimeAuth | undefined;
+		let runtimeAuth: HerdrRuntimeAuth | undefined;
 		if (context.modelRegistry.getProviderAuthStatus(selectedModel.provider).source === "runtime") {
 			const resolvedAuth = await context.modelRegistry.getApiKeyAndHeaders(selectedModel);
 			if (!resolvedAuth.ok || !resolvedAuth.apiKey) throw new Error("Cannot resolve the parent's runtime-only credential for this Core child");
 			runtimeAuth = { provider: selectedModel.provider, apiKey: resolvedAuth.apiKey, headers: resolvedAuth.headers };
 		}
-		const thinking = previous?.thinking ?? parameters.thinking ?? role?.thinking ?? extensionApi.getThinkingLevel();
-		if (!CORE_THINKING_LEVELS.some((level) => level === thinking)) throw new Error(`Invalid thinking level: ${thinking}`);
-		const cwd = previous?.cwd ?? resolve(context.cwd, parameters.cwd ?? role?.cwd ?? ".");
+		const thinking = previous?.thinking ?? parameters.thinking ?? definition?.thinking ?? extensionApi.getThinkingLevel();
+		if (!THINKING_LEVELS.some((level) => level === thinking)) throw new Error(`Invalid thinking level: ${thinking}`);
+		const cwd = previous?.cwd ?? resolve(context.cwd, parameters.cwd ?? definition?.cwd ?? ".");
 		if (!existsSync(cwd) || !statSync(cwd).isDirectory()) throw new Error(`Child working directory does not exist: ${cwd}`);
-		const toolOwners = new Map(extensionApi.getAllTools().map((tool) => [tool.name, backendForSource(tool.sourceInfo)]));
+		const toolOwners = new Map(extensionApi.getAllTools().map((tool) => [tool.name, delegationPackageForSource(tool.sourceInfo)]));
 		const activeTools = extensionApi.getActiveTools().filter((name) => toolOwners.get(name) === undefined);
 		const requestedTools = previous?.tools.filter((name) => !CONTROL_TOOLS.includes(name))
-			?? (parameters.tools ?? role?.tools)?.split(",").map((name) => name.trim()).filter(Boolean) ?? activeTools;
+			?? (parameters.tools ?? definition?.tools)?.split(",").map((name) => name.trim()).filter(Boolean) ?? activeTools;
 		if (requestedTools.some((name) => !activeTools.includes(name))) throw new Error("Child tools cannot widen the parent's active tool policy");
 		const packageDirectory = getPackageDir();
 		const manifest = readJson(join(packageDirectory, "package.json"));
@@ -64,27 +64,27 @@ export function createLauncher(extensionApi: ExtensionAPI, runtimeFor: (context:
 		if (!existsSync(cliPath)) throw new Error("The installed Pi CLI entry does not exist");
 		// Check the live caller before creating task artifacts. Children keep a parent
 		// for the native Agents tree, but no GUI labels: opening a panel is a user action.
-		await coreCommand(runtime, ["ls", "--json"]);
+		await runHc(runtime, ["ls", "--json"]);
 		const parentAddress = runtime.environment.HC_TERMINAL_ID;
 		if (!parentAddress || !/^t[0-9a-z]+$/.test(parentAddress)) throw new Error("Core children require a local parent terminal identity");
-		const parent: unknown = JSON.parse(await coreCommand(runtime, ["get", parentAddress, "--json"]));
+		const parent: unknown = JSON.parse(await runHc(runtime, ["get", parentAddress, "--json"]));
 		if (!isRecord(parent) || parent.address !== parentAddress || parent.state !== "live") throw new Error("The bound Core parent terminal is not live");
 		const id = randomUUID();
 		const directory = join(context.sessionManager.getSessionDir(), "artifacts", context.sessionManager.getSessionId(), "core-agents", id);
 		mkdirSync(directory, { recursive: true });
-		const systemPrompt = previous?.systemPromptFile ? readFileSync(previous.systemPromptFile, "utf8") : parameters.systemPrompt ?? role?.body;
+		const systemPrompt = previous?.systemPromptFile ? readFileSync(previous.systemPromptFile, "utf8") : parameters.systemPrompt ?? definition?.body;
 		const systemPromptFile = systemPrompt ? join(directory, "role.md") : undefined;
 		if (systemPrompt && systemPromptFile) writeFileSync(systemPromptFile, systemPrompt, { encoding: "utf8", mode: 0o600 });
 		const childSession = previous?.sessionFile ?? SessionManager.create(cwd, directory).getSessionFile();
 		if (!childSession) throw new Error("Core children require a persistent session path");
 		const taskName = parameters.name.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 9);
 		const resourceName = `picm-${taskName ? `${taskName}-` : ""}${id.slice(0, 8)}-${id.slice(-8)}`;
-		const child: CoreLaunch = {
+		const child: HerdrLaunch = {
 			version: 1, id, name: parameters.name, cwd, agentDir: getAgentDir(), cliPath,
 			ownerSessionId: runtime.id, binding: runtime.binding, resourceName,
 			childExtensionPath: fileURLToPath(new URL("./child/extension.ts", import.meta.url)),
 			sessionFile: childSession, taskFile: join(directory, "task.md"), resultFile: join(directory, "result.json"), activityFile: join(directory, "activity.json"),
-			model, thinking: thinking as CoreLaunch["thinking"], tools: [...new Set([...requestedTools, ...CONTROL_TOOLS])],
+			model, thinking: thinking as HerdrLaunch["thinking"], tools: [...new Set([...requestedTools, ...CONTROL_TOOLS])],
 			autoExit: parameters.interactive !== true, projectTrusted: (!previous || previous.projectTrusted) && context.isProjectTrusted() && realpathSync(context.cwd) === realpathSync(cwd), systemPromptFile,
 		};
 		writeFileSync(child.taskFile, `${parameters.task}\n\nDo not start other agents. Summarize your result in the final assistant response.`, { encoding: "utf8", mode: 0o600 });
@@ -94,19 +94,19 @@ export function createLauncher(extensionApi: ExtensionAPI, runtimeFor: (context:
 		try { writeFileSync(reservation, JSON.stringify({ version: 1, id })); }
 		catch (error) { rmSync(reservationFile, { force: true }); throw error; }
 		finally { closeSync(reservation); }
-		const bootstrap = await createCoreBootstrap(id, process.env, runtimeAuth).catch((error) => { rmSync(reservationFile, { force: true }); throw error; });
+		const bootstrap = await createCredentialBootstrap(id, process.env, runtimeAuth).catch((error) => { rmSync(reservationFile, { force: true }); throw error; });
 		child.bootstrapSocket = bootstrap.socket;
 		try {
 			writeArtifact(metadataPath, child);
 			writeArtifact(`${child.sessionFile}.core.json`, child);
 		} catch (error) { bootstrap.close(); rmSync(reservationFile, { force: true }); throw error; }
-		const run: CoreRun = { launch: child, resourceName, status: "starting", cancelled: false, reservationFile, closeBootstrap: bootstrap.close };
+		const run: HerdrRun = { launch: child, resourceName, status: "starting", cancelled: false, reservationFile, closeBootstrap: bootstrap.close };
 		runtime.runs.set(id, run);
 		preparing = false;
 		pendingLaunches--;
 		let status: "started" | "uncertain" = "started";
 		try {
-			const response: unknown = JSON.parse(await coreCommand(runtime, [
+			const response: unknown = JSON.parse(await runHc(runtime, [
 				"run", "--json", "--bg", "--no-notify", "--parent", parentAddress, "--outlive-parent", "--cwd", cwd,
 				"--name", run.resourceName, "--label", `${TERMINAL_OWNER_LABEL}=${id}`, "--",
 				// Node 24 on Windows races V8 background task teardown after fetch (#61999).
