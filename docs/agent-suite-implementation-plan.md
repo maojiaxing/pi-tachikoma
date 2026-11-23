@@ -359,6 +359,8 @@ R4 到 R7 每一步是一个或几个纯搬移、纯改名的提交。合回线�
 
 依赖：重构期完成。
 
+状态：**1.1 到 1.14 已实现，在开关后面**；1.15 的切换和 1.16 尚未做。详见 5.1。
+
 | 步 | 内容 | 产出 |
 | --- | --- | --- |
 | 1.1 | 定义两个抽象、`SuiteActions`、视图类型、`AgentSpec`/`AgentRecord`/`AgentOutcome`/`AgentEvent`。确定设置存放位置（先验证 `pi.getSettings()` 是否保留未知键） | `contracts.ts`、`settings.ts` |
@@ -385,6 +387,48 @@ R4 到 R7 每一步是一个或几个纯搬移、纯改名的提交。合回线�
 - 两个执行器通过同一套合约测试。
 - `-p` 模式下前台子 agent 能返回结果。
 - 模型看到的工具只有 `Agent`、`SendMessage`、`TaskStop`、`ListAgents`，没有 `core_*`。
+
+### 5.1 期 1 的进度
+
+分支 `feature/unified-subagents`，已合回线上目录。不设 `PI_COCKPIT_AGENT_SUITE=1` 时行为与之前完全相同。
+
+已实现并有测试：
+
+- 两个抽象和核心层：`contracts.ts`、`settings.ts`、`domain/` 下的定义、策略、登记表、结果送达、邮箱、视图模型。
+- 进程内后端：执行器、会话工厂、面板、转录查看器、`/tasks` 列表。
+- Herdr 后端：在原有 Core 宿主之上实现 `AgentExecutor`；子进程收件文件；展示器通过侧栏模块的 `panel:<终端>` 命令打开终端。
+- 四个工具和四个命令，以及对其他委派包工具的拦截。
+- `npm test` 148 个用例通过，其中 33 个是新增的；`npm run typecheck` 通过。
+
+验证方式和没有验证的部分：
+
+| 内容 | 状态 |
+| --- | --- |
+| 工具经真实 Pi SDK 端到端：前台、后台唤醒、转向、恢复、停止、并发上限 | 已测，进程内后端，本地确定性模型 |
+| Herdr 执行器：启动、结果、失败、收件文件、恢复、未读消息续跑、停止 | 已测，`hc` 用现有的假传输替代 |
+| 面板、转录、`/tasks` 的渲染 | 已测，纯函数对固定快照 |
+| 面板按键、转录查看器、`/tasks` 在真实终端里的交互 | **未验证**，需要在 Pi 里手动试 |
+| 真实 Core 上的统一工具 | **未验证**。`check-core-lifecycle` 仍然驱动 `core_*` 工具，改造它是 1.15 的一部分 |
+| 真实 Pi CLI（非 SDK）加载统一工具 | **未验证** |
+| RPC 模式的降级 | **未验证** |
+
+与计划的出入：
+
+- 开关只读环境变量。Pi 不允许在扩展加载期间读设置，而工具必须在加载时注册。其余设置在会话开始后读取。
+- 启动文件没有升到版本 2，而是在版本 1 上加了可选的 `inboxFile` 字段，新旧两边都能读。
+- 父会话的模型运行时没有公开取法，按 tintinweb 的做法读 `ModelRegistry` 的非公开字段；取不到时子会话自建运行时。
+- `AgentOutcome` 多了 `unreadMessages`：Herdr 子进程退出时还没读的消息会触发一次续跑，而不是丢掉。
+- 命令放在一个文件 `commands/agent-commands.ts` 里，四个命令都只有几行。
+- 1.2 里 `maxTurns` 目前只在进程内后端生效；Herdr 子进程还没有接。
+
+试用方法：在启动 Pi 之前设置环境变量 `PI_COCKPIT_AGENT_SUITE=1`。此时如果 `@tintinweb/pi-subagents` 还装着，它的 `Agent` 工具会和本包同名，启动后会看到一条提示。
+
+下一步（1.15）：
+
+1. 在真实终端里试面板、查看器和 `/tasks` 的按键。
+2. 把 `check-core-lifecycle` 改为驱动统一工具，在隔离的 Core 上跑通。
+3. 把开关改为默认开并删除；删除 `legacy-tools.ts`、`legacy-routing.ts` 和 `core_caller_ping`；按 6.3 迁移测试。
+4. 1.16：备份后从 `settings.json` 移除 tintinweb；重写 `agent-backends.md`。
 
 ### 期 2：fork、嵌套、worktree
 
