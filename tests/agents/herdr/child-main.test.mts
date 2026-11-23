@@ -16,7 +16,7 @@ async function createFixture(testContext: TestContext) {
 	mkdirSync(directory);
 	harness.copyExtension("agents.ts", "agents.ts");
 	const metadataPath = join(directory, "launch.json");
-	const childPath = join(harness.directory, "agents", "core-child.ts");
+	const childPath = join(harness.directory, "extensions", "agents", "core-child.ts");
 	const literalKey = "!" + randomUUID() + "$literal";
 	const launch: CoreLaunch = {
 		version: 1, id: randomUUID(), name: "CLI fixture", cwd: directory,
@@ -94,7 +94,7 @@ test("Core runtime authentication overrides a stored credential without persisti
 	const sdk: typeof import("@earendil-works/pi-coding-agent") = await import(fixture.harness.moduleUrl("@earendil-works/pi-coding-agent"));
 	const manifest: { bin: { pi: string } } = JSON.parse(readFileSync(join(sdk.getPackageDir(), "package.json"), "utf8"));
 	fixture.launch.cliPath = resolve(sdk.getPackageDir(), manifest.bin.pi);
-	fixture.launch.childExtensionPath = join(fixture.harness.directory, "agents", "core-child-extension.ts");
+	fixture.launch.childExtensionPath = join(fixture.harness.directory, "extensions", "agents", "core-child-extension.ts");
 	const authFile = join(fixture.launch.agentDir, "auth.json");
 	const storedAuth = JSON.stringify({ "core-child-fixture": { type: "api_key", key: "unrelated-stored-fixture" } });
 	writeFileSync(authFile, storedAuth);

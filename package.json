@@ -5,13 +5,13 @@
   "description": "Context HUD, minimal footer, agent delegation and command aliases for Pi",
   "keywords": ["pi-package", "pi-extension", "context", "tui", "agents", "herdr"],
   "license": "MIT",
-  "files": ["extensions/index.ts", "extensions/footer.ts", "extensions/agents.ts", "extensions/command-aliases.ts", "extensions/agents", "compat", "herdr", "README.md", "docs", "scripts", "tests", "tsconfig.json"],
+  "files": ["extensions", "src", "compat", "herdr", "README.md", "docs", "scripts", "tests", "tsconfig.json"],
   "scripts": {
     "test": "node --experimental-strip-types tests/hud/stale-timer.standalone.mts && node --experimental-strip-types tests/hud/top-border.standalone.mts && node --experimental-strip-types --test --test-reporter=tap \"tests/**/*.test.mts\"",
     "typecheck": "node --experimental-strip-types scripts/typecheck.mts"
   },
   "pi": {
-    "extensions": ["./extensions/index.ts", "./extensions/footer.ts", "./extensions/agents.ts", "./extensions/command-aliases.ts"]
+    "extensions": ["./extensions/context-meter.ts", "./extensions/footer.ts", "./extensions/agents.ts", "./extensions/command-aliases.ts"]
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",

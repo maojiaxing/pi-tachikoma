@@ -141,7 +141,7 @@ function diagnosticMessage(error: unknown): string {
 		.slice(0, 500);
 }
 
-export default function contextMeterExtension(pi: ExtensionAPI): void {
+export function registerContextMeter(pi: ExtensionAPI): void {
 	const reportedErrors = new Map<"usage" | "render", string>();
 
 	const stopPolling = (): void => {

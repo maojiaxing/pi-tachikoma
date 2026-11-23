@@ -11,7 +11,7 @@ async function packageCommands(testContext: TestContext) {
 	const harness = createTestHarness();
 	testContext.after(() => harness.dispose());
 	const bundle = join(harness.directory, "pi-cockpit");
-	cpSync(new URL("../../extensions/", import.meta.url), join(bundle, "extensions"), { recursive: true });
+	for (const part of ["extensions", "src"]) cpSync(new URL(`../../${part}/`, import.meta.url), join(bundle, part), { recursive: true });
 	const manifest = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
 	writeFileSync(join(bundle, "package.json"), JSON.stringify(manifest));
 	const sdk: typeof import("@earendil-works/pi-coding-agent") = await import(harness.moduleUrl("@earendil-works/pi-coding-agent"));
@@ -28,7 +28,7 @@ async function packageCommands(testContext: TestContext) {
 
 test("package discovery registers /clear and /exit once from the shipped aliases entry, including reload", async (testContext) => {
 	const fixture = await packageCommands(testContext);
-	assert.ok(fixture.manifest.files.includes("extensions/command-aliases.ts"), "npm package must ship the aliases module");
+	for (const part of ["extensions", "src"]) assert.ok(fixture.manifest.files.includes(part), "npm package must ship the aliases entry and its module");
 	assert.ok(fixture.manifest.pi.extensions.includes("./extensions/command-aliases.ts"));
 	for (const name of ["clear", "exit"]) {
 		assert.equal(fixture.commands.filter((command) => command.name === name).length, 1);
@@ -73,6 +73,6 @@ test("/exit uses the graceful shutdown action, not process termination", async (
 	let shutdowns = 0;
 	await exit.handler("", { shutdown() { shutdowns++; } } as ExtensionCommandContext);
 	assert.equal(shutdowns, 1);
-	const entry = readFileSync(fileURLToPath(new URL("../../extensions/command-aliases.ts", import.meta.url)), "utf8");
+	const entry = readFileSync(fileURLToPath(new URL("../../src/commands/aliases.ts", import.meta.url)), "utf8");
 	assert.doesNotMatch(entry, /process\.exit|sendUserMessage/);
 });

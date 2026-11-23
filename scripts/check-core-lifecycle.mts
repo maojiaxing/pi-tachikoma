@@ -181,7 +181,7 @@ const port = httpServer.address();
 assert.ok(port && typeof port === "object");
 const provider = { api: "openai-completions", apiKey: "$" + keyVariable, baseUrl: `http://127.0.0.1:${port.port}/v1`, models: [{ id: "fixture", name: "Fixture", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 65536, maxTokens: 512 }] };
 const pluginPath = join(directory, "pi-cockpit");
-cpSync(fileURLToPath(new URL("../extensions", import.meta.url)), join(pluginPath, "extensions"), { recursive: true });
+for (const part of ["extensions", "src"]) cpSync(fileURLToPath(new URL(`../${part}`, import.meta.url)), join(pluginPath, part), { recursive: true });
 cpSync(fileURLToPath(new URL("../package.json", import.meta.url)), join(pluginPath, "package.json"));
 cpSync(fileURLToPath(new URL("../compat", import.meta.url)), join(pluginPath, "compat"), { recursive: true });
 const installedPackages = join(homedir(), ".pi", "agent", "npm", "node_modules");

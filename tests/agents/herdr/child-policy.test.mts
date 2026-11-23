@@ -28,7 +28,7 @@ async function createChildFixture(testContext: TestContext, task: "policy" | "do
 	const launch = {
 		version: 1, id: randomUUID(), name: "child policy", cwd: harness.directory,
 		agentDir: join(harness.directory, "agent-dir"), cliPath: process.execPath,
-		childExtensionPath: join(harness.directory, "agents", "core-child-extension.ts"),
+		childExtensionPath: join(harness.directory, "extensions", "agents", "core-child-extension.ts"),
 		sessionFile, taskFile: join(harness.directory, "task.md"), resultFile,
 		activityFile: join(harness.directory, "activity.json"), model: "core-policy/fixture", thinking: "off",
 		tools: ["read", "probe", "continuation_probe", "core_subagent_done", "core_caller_ping"], autoExit: false, projectTrusted: false,

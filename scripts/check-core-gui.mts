@@ -92,7 +92,7 @@ const originallyZoomed = originalPanel.zoomed === true;
 const agentDirectory = join(harness.directory, "agent config 中文");
 const copiedPlugin = join(harness.directory, "pi-cockpit");
 mkdirSync(agentDirectory);
-cpSync(join(pluginRoot, "extensions"), join(copiedPlugin, "extensions"), { recursive: true });
+for (const part of ["extensions", "src"]) cpSync(join(pluginRoot, part), join(copiedPlugin, part), { recursive: true });
 cpSync(join(pluginRoot, "package.json"), join(copiedPlugin, "package.json"));
 const launches: CoreLaunch[] = [];
 let runtime: import("@earendil-works/pi-coding-agent").AgentSessionRuntime | undefined;

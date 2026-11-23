@@ -69,15 +69,16 @@ export function createTestHarness() {
 		symlinkSync(typeboxRoot, join(directory, "node_modules", "typebox"), linkType);
 		writeFileSync(join(directory, "package.json"), JSON.stringify({ type: "module" }));
 		const peerRoots = new Map([[packageName, piRoot], ["@earendil-works/pi-tui", tuiRoot], ["@earendil-works/pi-ai", aiRoot]]);
-		const copyExtension = (name: string, sourceName = "index.ts"): string => {
-			const destination = join(directory, name);
-			cpSync(join(pluginRoot, "extensions", sourceName), destination);
-			if (sourceName === "agents.ts") cpSync(join(pluginRoot, "extensions", "agents"), join(dirname(destination), "agents"), { recursive: true });
-			return pathToFileURL(destination).href;
+		// Each bundle is a full copy of the package code, so its modules keep their own state.
+		const copyExtension = (name: string, sourceName = "context-meter.ts"): string => {
+			// A name other than the entry's own asks for a second, independent instance of it.
+			const bundle = name === sourceName ? directory : join(directory, name.replace(/\.ts$/, ""));
+			for (const part of ["extensions", "src"]) cpSync(join(pluginRoot, part), join(bundle, part), { recursive: true });
+			return pathToFileURL(join(bundle, "extensions", sourceName)).href;
 		};
 		return {
 			directory,
-			extensionUrl: copyExtension("index.ts"),
+			extensionUrl: copyExtension("context-meter.ts"),
 			copyExtension,
 			moduleUrl(name: string): string {
 				// Pi's package exposes an import-only entry, so require.resolve is insufficient.
