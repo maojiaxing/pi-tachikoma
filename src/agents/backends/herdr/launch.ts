@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { getAgentDir, getPackageDir, SessionManager,
 	type ExtensionAPI, type ExtensionContext, type ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { discoverDefinitions } from "../../domain/definitions.ts";
-import { delegationPackageForSource } from "../../routing/provenance.ts";
+import { delegationPackageForSource } from "../../domain/tool-provenance.ts";
 import { createCredentialBootstrap, type HerdrRuntimeAuth } from "./credential-bootstrap.ts";
 import { runHc } from "./hc-cli.ts";
 import { startMonitor } from "./monitor.ts";

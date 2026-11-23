@@ -1,7 +1,7 @@
 /** Select external backends, or the built-in Windows Core execution host. */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { registerLegacyCoreTools } from "../backends/herdr/legacy-tools.ts";
-import { DELEGATION_PACKAGES, delegationPackageForSource, type DelegationPackage } from "./provenance.ts";
+import { DELEGATION_PACKAGES, delegationPackageForSource, type DelegationPackage } from "../domain/tool-provenance.ts";
 import { AGENT_PROMPT_SECTION, CHILD_LAUNCH_ENV } from "../../shared/legacy-names.ts";
 
 type ToolInfo = ReturnType<ExtensionAPI["getAllTools"]>[number];
