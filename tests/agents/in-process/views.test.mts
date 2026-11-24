@@ -44,7 +44,7 @@ test("the panel shows in-process agents as a tree, with activity, counts and ela
 		"  ● main",
 		"  ⠋ reviewer       code-reviewer · read src/auth/token.ts · 12 tool uses · 18.4k tokens · 42s",
 		"  ⠋ └ verify-1     Explore · grep verify · 3 tool uses · 9s",
-		"  ↓ 选择",
+		"  ↓ select",
 	]);
 });
 
@@ -59,7 +59,7 @@ test("the panel is empty without in-process agents, drops completed ones at once
 	assert.deepEqual(panel.panelRows(finished, NOW).map((row) => row.name), ["broken"]);
 	const lines = panel.renderAgentPanel({ snapshot: finished, now: NOW, frame: 0, focused: true, selectedId: "bad" }, plainTheme, 100);
 	assert.equal(lines[1], "❯ ✗ broken         code-reviewer · failed: model has no credentials · 41s");
-	assert.equal(lines.at(-1), "  ↑↓ 选择 · ⏎ 打开 · x 停止 · esc 返回");
+	assert.equal(lines.at(-1), "  ↑↓ select · ⏎ open · x stop · esc back");
 });
 
 test("the panel cuts long lists and never exceeds the terminal width", async (testContext) => {
@@ -67,7 +67,7 @@ test("the panel cuts long lists and never exceeds the terminal width", async (te
 	const many: SuiteSnapshot = { agents: Array.from({ length: 11 }, (_unused, index) => agent({ id: `a${index}`, name: `agent-${index}`, activity: "一段很长的中文活动描述".repeat(6) })) };
 	const lines = panel.renderAgentPanel({ snapshot: many, now: NOW, frame: 3, focused: false }, plainTheme, 40);
 	assert.equal(lines.length, 1 + panel.PANEL_ROW_LIMIT + 2);
-	assert.equal(lines.at(-2), "  … 还有 3 个，/list-agents 查看全部");
+	assert.equal(lines.at(-2), "  … 3 more · /list-agents shows all");
 	for (const line of lines) assert.ok(visibleWidth(line) <= 40, `line fits 40 columns: ${line}`);
 });
 
@@ -79,14 +79,14 @@ test("the background list groups running and finished entries of both backends",
 		agent({ id: "pane", name: "worker-3", backend: "herdr", definitionName: "general-purpose", startedAt: Date.now() - 5000 }),
 	] };
 	const lines = list.renderBackgroundList(snapshot, "run", 0, plainTheme, 100);
-	assert.equal(lines[0], "后台任务");
-	assert.equal(lines[1], "  运行中");
-	assert.match(lines[2], /^❯ ⠋ reviewer         子 agent · code-reviewer · read a\.ts · \ds$/);
-	assert.match(lines[3], /^  ⠋ worker-3         子 agent · Herdr 终端 · \ds$/);
-	assert.equal(lines[4], "  已结束");
-	assert.match(lines[5], /^  ✔ explore-1        子 agent · Explore · completed · 9\.0k tokens · 1\ds$/);
-	assert.equal(lines.at(-1), "↑↓ 选择 · ⏎ 打开 · x 停止或移除 · esc 关闭");
-	assert.deepEqual(list.renderBackgroundList({ agents: [] }, undefined, 0, plainTheme, 60).slice(0, 2), ["后台任务", "  本会话没有后台任务"]);
+	assert.equal(lines[0], "Background tasks");
+	assert.equal(lines[1], "  Running");
+	assert.match(lines[2], /^❯ ⠋ reviewer         subagent · code-reviewer · read a\.ts · \ds$/);
+	assert.match(lines[3], /^  ⠋ worker-3         subagent · Herdr terminal · \ds$/);
+	assert.equal(lines[4], "  Finished");
+	assert.match(lines[5], /^  ✔ explore-1        subagent · Explore · completed · 9\.0k tokens · 1\ds$/);
+	assert.equal(lines.at(-1), "↑↓ select · ⏎ open · x stop or dismiss · esc close");
+	assert.deepEqual(list.renderBackgroundList({ agents: [] }, undefined, 0, plainTheme, 60).slice(0, 2), ["Background tasks", "  No background tasks in this session"]);
 });
 
 test("the transcript shows the task, the agent's text, its tool calls and failures", async (testContext) => {
@@ -97,7 +97,7 @@ test("the transcript shows the task, the agent's text, its tool calls and failur
 		{ role: "toolResult", toolName: "read", isError: true, content: [{ type: "text", text: "ENOENT" }] },
 		{ role: "assistant", content: [], stopReason: "error", errorMessage: "provider unavailable" },
 	], plainTheme, 60);
-	assert.deepEqual(lines, ["▸ 审查 src/auth 下的鉴权逻辑", "● 先看 token 的校验入口。", "  ⎿ read src/auth/token.ts", "  ✗ read 失败", "✗ provider unavailable"]);
+	assert.deepEqual(lines, ["▸ 审查 src/auth 下的鉴权逻辑", "● 先看 token 的校验入口。", "  ⎿ read src/auth/token.ts", "  ✗ read failed", "✗ provider unavailable"]);
 	const wrapped = viewer.transcriptLines([{ role: "assistant", content: [{ type: "text", text: "一二三四五六七八九十" }] }], plainTheme, 12);
 	assert.deepEqual(wrapped, ["● 一二三四五", "  六七八九十"]);
 });
@@ -105,7 +105,7 @@ test("the transcript shows the task, the agent's text, its tool calls and failur
 test("three idle teammates fold together and disappear after thirty idle seconds", async (t) => {
 	const { panel } = await loadViews(t);
 	const snapshot = { agents: [1, 2, 3].map((index) => agent({ id: String(index), name: 'peer-' + index, kind: 'teammate', state: 'idle', idleSince: NOW })) };
-	assert.ok(panel.renderAgentPanel({ snapshot, now: NOW, frame: 0, focused: false }, plainTheme, 80).some((line) => line.includes('3 个成员空闲')));
+	assert.ok(panel.renderAgentPanel({ snapshot, now: NOW, frame: 0, focused: false }, plainTheme, 80).some((line) => line.includes('3 idle teammates')));
 	assert.equal(panel.renderAgentPanel({ snapshot, now: NOW + 30000, frame: 0, focused: false }, plainTheme, 80).length, 0);
 	assert.equal(panel.panelRows(snapshot, NOW + 30000, true).length, 3);
 });
@@ -113,7 +113,7 @@ test("three idle teammates fold together and disappear after thirty idle seconds
 test("the task viewer shows owners, dependencies and details at narrow widths", async (t) => {
 	const { tasks, visibleWidth } = await loadViews(t);
 	const snapshot = { agents: [], tasks: [{ id: '1', subject: '验证依赖', description: 'First line\nSecond line', status: 'pending' as const, owner: 'reviewer', blockedBy: ['2'] }] };
-	assert.match(tasks.taskLines(snapshot, 100, '1')[0], /reviewer.*等待 #2/);
+	assert.match(tasks.taskLines(snapshot, 100, '1')[0], /reviewer.*blocked by #2/);
 	let closed = false;
 	const view = new tasks.TaskList({ theme: plainTheme, snapshot: () => snapshot, onClose: () => { closed = true; } });
 	view.handleInput('\r');

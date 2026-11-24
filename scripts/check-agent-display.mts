@@ -195,7 +195,7 @@ try {
 		await terminal.keys(NAME, "esc");
 		await terminal.keys(NAME, "esc");
 		await terminal.keys(NAME, "esc");
-		await waitUntil(async () => !/esc 关闭/.test(await screen()), "the workflow view to close", 10_000, () => terminal.screen(NAME));
+		await waitUntil(async () => !/esc close/.test(await screen()), "the workflow view to close", 10_000, () => terminal.screen(NAME));
 		passed.push("a Workflow call is one card, /workflows shows run, phase and agent levels, and the result arrives as a one-line notice");
 		assert.deepEqual(requestErrors, []);
 	}

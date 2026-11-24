@@ -53,7 +53,7 @@ pi-cockpit 自带 agent 运行时。所有环境使用 `Agent`、`SendMessage`�
 | 其他 agent 的消息 | 暗色一行 `› From @researcher: 摘要或首行`，不含写给模型的包装语 | 加上全文 |
 | teammate 空闲 | `◌ researcher is idle.` | 加上它的最后回答 |
 
-状态一律用状态值本身的英文（`running`、`completed`、`failed`、`stopped`、`queued` 等），用量统一写作 `N tool uses · X tokens · 时长`。按键提示仍是中文。
+状态一律用状态值本身的英文（`running`、`completed`、`failed`、`stopped`、`queued` 等），用量统一写作 `N tool uses · X tokens · 时长`。交互视图（编辑器下方的 agent 列表、`/tasks`、转录查看器、`/workflows`）里的标题、分组、空状态和按键提示也都是英文，按键提示写作 `↑↓ select · ⏎ open · x stop · esc back` 这种“键 + 动词”的紧凑形式，80 列内不被截断。斜杠命令的说明、命令的文本输出、通知和对话框仍是中文。
 
 `Agent`、`SendMessage`、`TaskStop`、`Workflow` 注册为 `exposure: "model-only"`：只能由模型直接调用，其他工具（例如 codemode 脚本里的 `tools.Agent()`）调用不到。否则启动会藏在脚本那一行里，没有自己的卡片，结果也不按上表展示。`ListAgents`、任务板和 worktree 工具不受影响。
 

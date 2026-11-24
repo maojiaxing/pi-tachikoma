@@ -61,13 +61,6 @@ export function createHerdrHost(extensionApi: ExtensionAPI) {
 }
 
 const STATE_POLL_INTERVAL_MS = 1000;
-/** Monitor statuses that are not agent states, worded for the task list. */
-const STATUS_ACTIVITIES: Record<string, string> = {
-	"launch unconfirmed": "启动未确认",
-	"inspection unavailable": "暂时无法查询状态",
-	cancelling: "正在停止",
-	finalizing: "正在收尾",
-};
 
 /** What the monitor's status text means for the suite. Transitional texts keep the previous state. */
 function stateOf(status: string): AgentState | undefined {
@@ -127,7 +120,7 @@ export class HerdrHandle implements AgentHandle {
 			if (!state) {
 				// A status without a state of its own, such as an unconfirmed launch, is shown as what the agent is doing.
 				statusShown = true;
-				this.emit({ type: "activity", activity: STATUS_ACTIVITIES[run.status] ?? run.status });
+				this.emit({ type: "activity", activity: run.status });
 				return;
 			}
 			if (state !== this.lastState) this.emit({ type: "state", state: this.lastState = state });

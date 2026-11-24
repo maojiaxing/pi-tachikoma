@@ -67,8 +67,8 @@ export function renderAgentPanel(view: PanelView, theme: Theme, width: number): 
 		const name = padToWidth(`${indent}${agent.name}`, NAME_COLUMN_WIDTH);
 		lines.push(`${cursor}${stateGlyph(agent.state, view.frame, theme)} ${name} ${theme.fg("dim", describe(agent, view.now))}${hidden}`);
 	}
-	if (folded) lines.push(theme.fg("muted", `  ◌ ${idle.length} 个成员空闲 · ↓ 展开`));
-	if (shown.length > visible.length) lines.push(theme.fg("dim", `  … 还有 ${shown.length - visible.length} 个，/list-agents 查看全部`));
-	lines.push(theme.fg("dim", view.focused ? "  ↑↓ 选择 · ⏎ 打开 · x 停止 · esc 返回" : "  ↓ 选择"));
+	if (folded) lines.push(theme.fg("muted", `  ◌ ${idle.length} idle teammates · ↓ expand`));
+	if (shown.length > visible.length) lines.push(theme.fg("dim", `  … ${shown.length - visible.length} more · /list-agents shows all`));
+	lines.push(theme.fg("dim", view.focused ? "  ↑↓ select · ⏎ open · x stop · esc back" : "  ↓ select"));
 	return lines.map((line) => truncateToWidth(line, width));
 }

@@ -54,7 +54,7 @@ export function transcriptLines(messages: readonly unknown[], theme: Theme, widt
 			}
 			if (message.stopReason === "error" && typeof message.errorMessage === "string") block(theme.fg("error", "✗ "), message.errorMessage);
 		} else if (message.role === "toolResult" && message.isError === true && typeof message.toolName === "string") {
-			lines.push(theme.fg("error", `  ✗ ${message.toolName} 失败`));
+			lines.push(theme.fg("error", `  ✗ ${message.toolName} failed`));
 		}
 	}
 	return lines.map((line) => truncateToWidth(line, width));
@@ -86,17 +86,17 @@ export class TranscriptViewer implements Component {
 		const rule = theme.fg("borderMuted", "─".repeat(width));
 		const title = agent
 			? [agent.name, agent.definitionName === agent.name ? "" : agent.definitionName, agent.model, agent.state, ...agentMetrics(agent, Date.now())].filter(Boolean).join(" · ")
-			: "该 agent 已不在列表中";
+			: "This agent is no longer listed";
 		const bodyRows = Math.max(MINIMUM_BODY_ROWS, this.options.terminalRows() - CHROME_ROWS);
 		const all = transcriptLines(this.options.messages(), theme, width);
 		this.scrollOffset = Math.min(this.scrollOffset, Math.max(0, all.length - bodyRows));
 		const end = all.length - this.scrollOffset;
 		const body = all.slice(Math.max(0, end - bodyRows), end);
 		while (body.length < bodyRows) body.push("");
-		const scrolled = this.scrollOffset ? ` · 已上翻 ${this.scrollOffset} 行` : "";
+		const scrolled = this.scrollOffset ? ` · scrolled up ${this.scrollOffset} lines` : "";
 		return [
 			truncateToWidth(theme.fg("accent", title), width), rule, ...body, rule, ...this.input.render(width),
-			truncateToWidth(theme.fg("dim", `⏎ 发送 · ctrl+c 中断当前轮 · pgup/pgdn 滚动 · esc 返回${scrolled}`), width),
+			truncateToWidth(theme.fg("dim", `⏎ send · ctrl+c interrupt · pgup/pgdn scroll · esc back${scrolled}`), width),
 		];
 	}
 

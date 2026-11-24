@@ -98,11 +98,11 @@ try {
 		await shows(/fixture/, "the started session");
 		await terminal.send(NAME, "START");
 		const first = await agentRequest(1);
-		await shows(/● main[\s\S]*watcher[\s\S]*↓ 选择/, "the agent's row below the editor");
+		await shows(/● main[\s\S]*watcher[\s\S]*↓ select/, "the agent's row below the editor");
 		await screen("the list under the editor");
 
 		await terminal.keys(NAME, "down");
-		await shows(/❯ . watcher[\s\S]*↑↓ 选择 · ⏎ 打开 · x 停止 · esc 返回/, "the selected row");
+		await shows(/❯ . watcher[\s\S]*↑↓ select · ⏎ open · x stop · esc back/, "the selected row");
 		await screen("Down from the empty prompt selects the row");
 		passed.push("Down from the empty prompt moves into the list and shows its keys");
 

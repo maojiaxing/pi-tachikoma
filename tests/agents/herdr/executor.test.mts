@@ -385,7 +385,7 @@ test("uncertain dispatch is retained and never launches a replacement automatica
 	const result = await host.launch("uncertain");
 	assert.equal(result.isError, false);
 	assert.match(JSON.stringify(result.content), /do not launch a replacement for it/);
-	assert.equal(host.agent("uncertain").activity, "启动未确认", "the unconfirmed acquisition is visible on the agent");
+	assert.equal(host.agent("uncertain").activity, "launch unconfirmed", "the unconfirmed acquisition is visible on the agent");
 	const initialInspections = host.inspectionCount;
 	await waitFor(() => host.inspectionCount > initialInspections, "uncertain ownership acquisition");
 	assert.equal(host.launches.length, 1);

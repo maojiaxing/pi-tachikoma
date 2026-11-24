@@ -66,7 +66,7 @@ test("a single run opens on its phase table, with its progress line and latest l
 		"  ⠋ Audit         1/4        1       1",
 		"  ◌ Verify        0/1                 ",
 		"",
-		"↑↓ 选择 · ⏎/→ 进入 · p 暂停 · x 停止运行 · s 保存为命令 · esc 关闭",
+		"↑↓ select · ⏎/→ open · p pause · x stop run · s save as command · esc close",
 	]);
 });
 
@@ -80,7 +80,7 @@ test("a phase lists its agents with retries, types, counts and failures, and f c
 		"  ✗ src/routes/pay.ts (retry 5)    failed: 6 attempts stalled · 40s",
 		"  ◌ src/routes/report.ts           queued",
 		"",
-		"↑↓ 选择 · ⏎/→ 详情 · f 过滤 · x 停止该 agent · r 重启 · esc/← 返回",
+		"↑↓ select · ⏎/→ details · f filter · x stop agent · r restart · esc/← back",
 	]);
 	keys("f");
 	assert.deepEqual(view.render(100).slice(0, 3), ["audit-routes › Audit  filter: running · 1/4", "❯ ⠋ src/routes/admin.ts (retry 1)  Explore · 4 tool uses · 12s", "  ◌ src/routes/report.ts           queued"]);
@@ -106,12 +106,12 @@ test("an agent's detail shows its prompt, its latest tool calls and its result, 
 		"Tool calls (last 5 of 6)", "  ⎿ read src/file-2.ts", "  ⎿ read src/file-3.ts", "  ⎿ read src/file-4.ts", "  ⎿ read src/file-5.ts", "  ⎿ read src/file-6.ts",
 		"Result", "  (not returned yet)",
 		"",
-		"⏎ 展开 · j/k 滚动 · x 停止 · r 重启 · esc/← 返回",
+		"⏎ expand · j/k scroll · x stop · r restart · esc/← back",
 	]);
 	keys(ENTER);
 	const expanded = view.render(100);
 	assert.ok(expanded.includes("  line 4") && expanded.includes("  ⎿ read src/file-1.ts") && expanded.includes("Tool calls"));
-	assert.equal(expanded.at(-1), "⏎ 收起 · j/k 滚动 · x 停止 · r 重启 · esc/← 返回");
+	assert.equal(expanded.at(-1), "⏎ collapse · j/k scroll · x stop · r restart · esc/← back");
 	keys("j");
 	assert.equal(view.render(100)[1], "Prompt", "a detail that fits does not scroll");
 	run.agents[2].prompt = Array.from({ length: 50 }, (_unused, index) => `line ${index + 1}`).join("\n");
@@ -144,13 +144,13 @@ test("a finished run offers and takes no pause, stop or restart", async (testCon
 	for (const agent of run.agents) Object.assign(agent, { state: "completed", endedAt: START + 50_000 });
 	const { view, events, keys } = await createView(testContext, [run]);
 	assert.equal(view.render(100)[1], "✔ completed · 6/6 agents · 17.0k tokens · 1m00s");
-	assert.equal(view.render(100).at(-1), "↑↓ 选择 · ⏎/→ 进入 · s 保存为命令 · esc 关闭");
+	assert.equal(view.render(100).at(-1), "↑↓ select · ⏎/→ open · s save as command · esc close");
 	keys("p", "x", ENTER, "x", "r");
-	assert.equal(view.render(100).at(-1), "↑↓ 选择 · ⏎/→ 详情 · f 过滤 · esc/← 返回");
+	assert.equal(view.render(100).at(-1), "↑↓ select · ⏎/→ details · f filter · esc/← back");
 	keys(ENTER, "x", "r");
 	const detail = view.render(100);
 	assert.ok(detail.includes("  (none)"), "a finished agent without tool calls is not still awaited");
-	assert.equal(detail.at(-1), "⏎ 展开 · j/k 滚动 · esc/← 返回");
+	assert.equal(detail.at(-1), "⏎ expand · j/k scroll · esc/← back");
 	assert.deepEqual(events, []);
 });
 
@@ -162,12 +162,12 @@ test("several runs start on a list, a paused run offers to continue, and a large
 		"❯ ⠋ audit-routes  running · 2/6 agents · 17.0k tokens · 1m12s",
 		"  ⏸ migrate       paused · 0/26 agents · 1m12s · ⚠ Large workflow",
 		"",
-		"↑↓ 选择 · ⏎/→ 进入 · p 暂停/继续 · x 停止 · s 保存为命令 · esc 关闭",
+		"↑↓ select · ⏎/→ open · p pause/resume · x stop · s save as command · esc close",
 	]);
 	assert.equal(workflowSummary(large, 100, NOW), "migrate · paused · 0/26 agents · 1m12s · ⚠ Large workflow");
 	assert.equal(workflowSummary(large, 100), "migrate · paused · 0/26 agents · ⚠ Large workflow", "a line that is not redrawn on a clock leaves the elapsed time out");
 	keys("\u001b[B", ENTER, "p");
-	assert.equal(view.render(100).at(-1), "↑↓ 选择 · ⏎/→ 进入 · p 继续 · x 停止运行 · s 保存为命令 · esc/← 返回");
+	assert.equal(view.render(100).at(-1), "↑↓ select · ⏎/→ open · p resume · x stop run · s save as command · esc/← back");
 	keys(ESCAPE);
 	assert.equal(view.render(100)[0], "Workflows");
 	keys(ESCAPE);
@@ -183,7 +183,7 @@ test("every level fits any width, and no run is an empty list rather than an err
 	keys(ENTER);
 	fits();
 	const empty = await createView(testContext, []);
-	assert.deepEqual(empty.view.render(60), ["Workflows", "  暂无 workflow 运行。", "", "esc 关闭"]);
+	assert.deepEqual(empty.view.render(60), ["Workflows", "  No workflow runs.", "", "esc close"]);
 	empty.keys(ENTER, "x", "p", ESCAPE);
 	assert.deepEqual(empty.events, ["close"]);
 });

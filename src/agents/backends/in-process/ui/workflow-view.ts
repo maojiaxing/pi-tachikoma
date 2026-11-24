@@ -207,14 +207,14 @@ export class WorkflowView {
 	private renderRuns(now: number, frame: number): string[] {
 		const { theme, actions } = this.options;
 		const runs = actions.list();
-		if (!runs.length) return [theme.fg("accent", "Workflows"), "  暂无 workflow 运行。", "", theme.fg("dim", "esc 关闭")];
+		if (!runs.length) return [theme.fg("accent", "Workflows"), "  No workflow runs.", "", theme.fg("dim", "esc close")];
 		this.selected = Math.min(this.selected, runs.length - 1);
 		const nameWidth = Math.max(...runs.map((run) => visibleWidth(run.meta.name)));
 		return [
 			theme.fg("accent", "Workflows"),
 			...runs.map((run, index) => `${this.cursor(index)}${runGlyph(run.state, frame, theme)} ${padToWidth(run.meta.name, nameWidth)}  ${theme.fg("dim", progress(run, now))}`),
 			"",
-			theme.fg("dim", "↑↓ 选择 · ⏎/→ 进入 · p 暂停/继续 · x 停止 · s 保存为命令 · esc 关闭"),
+			theme.fg("dim", "↑↓ select · ⏎/→ open · p pause/resume · x stop · s save as command · esc close"),
 		];
 	}
 
@@ -236,9 +236,9 @@ export class WorkflowView {
 			const count = (states: string[]): string => String(calls.filter((call) => states.includes(call.state)).length || "");
 			lines.push(`${this.cursor(index)}${phaseGlyph(calls, frame, theme)} ${padToWidth(phase, nameWidth)}  ${`${calls.filter(isDone).length}/${calls.length}`.padStart(7)}  ${count(["running"]).padStart(7)}  ${count(["failed"]).padStart(6)}`);
 		});
-		const close = this.options.actions.list().length > 1 ? "esc/← 返回" : "esc 关闭";
-		const control = isWorkflowFinished(run.state) ? "" : `p ${run.state === "paused" ? "继续" : "暂停"} · x 停止运行 · `;
-		lines.push("", theme.fg("dim", `↑↓ 选择 · ⏎/→ 进入 · ${control}s 保存为命令 · ${close}`));
+		const close = this.options.actions.list().length > 1 ? "esc/← back" : "esc close";
+		const control = isWorkflowFinished(run.state) ? "" : `p ${run.state === "paused" ? "resume" : "pause"} · x stop run · `;
+		lines.push("", theme.fg("dim", `↑↓ select · ⏎/→ open · ${control}s save as command · ${close}`));
 		return lines;
 	}
 
@@ -259,14 +259,14 @@ export class WorkflowView {
 			...(calls.length ? calls.map((call, index) => `${this.cursor(index)}${callGlyph(call, frame, theme)} ${padToWidth(truncateToWidth(label(call), labelWidth), labelWidth)}  ${theme.fg("dim", describe(call))}`)
 				: [theme.fg("dim", `  (no ${this.filter === "all" ? "" : `${this.filter} `}agents)`)]),
 			"",
-			theme.fg("dim", `↑↓ 选择 · ⏎/→ 详情 · f 过滤 · ${isWorkflowFinished(run.state) ? "" : "x 停止该 agent · r 重启 · "}esc/← 返回`),
+			theme.fg("dim", `↑↓ select · ⏎/→ details · f filter · ${isWorkflowFinished(run.state) ? "" : "x stop agent · r restart · "}esc/← back`),
 		];
 	}
 
 	private renderAgent(run: WorkflowRecord, width: number): string[] {
 		const { theme } = this.options;
 		const call = run.agents[this.agentIndex ?? -1];
-		if (!call) return [theme.fg("accent", run.meta.name), "  暂无 agent 详情。", "", theme.fg("dim", "esc/← 返回")];
+		if (!call) return [theme.fg("accent", run.meta.name), "  No agent details.", "", theme.fg("dim", "esc/← back")];
 		const textWidth = Math.max(1, width - 2);
 		const section = (title: string, text: string, limit: number): string[] => {
 			const wrapped = wrapText(text.trim() || "(empty)", textWidth);
@@ -289,7 +289,7 @@ export class WorkflowView {
 			`${theme.fg("accent", `${run.meta.name} › ${call.phase} › ${call.label}`)}  ${theme.fg("dim", `${call.state}${attempt}`)}`,
 			...body.slice(this.scroll, this.scroll + rows),
 			"",
-			theme.fg("dim", `⏎ ${this.expanded ? "收起" : "展开"} · j/k 滚动 · ${isWorkflowFinished(run.state) ? "" : "x 停止 · r 重启 · "}esc/← 返回`),
+			theme.fg("dim", `⏎ ${this.expanded ? "collapse" : "expand"} · j/k scroll · ${isWorkflowFinished(run.state) ? "" : "x stop · r restart · "}esc/← back`),
 		];
 	}
 }

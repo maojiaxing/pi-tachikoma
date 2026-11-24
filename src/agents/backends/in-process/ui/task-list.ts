@@ -6,8 +6,8 @@ import { wrapText } from "./glyphs.ts";
 
 export function taskLines(snapshot: SuiteSnapshot, width: number, selectedId?: string): string[] {
 	const tasks = snapshot.tasks ?? [];
-	if (!tasks.length) return ["暂无共享任务。"];
-	return tasks.map((task) => truncateToWidth(`${task.id === selectedId ? "❯" : " "} #${task.id} ${task.status} · ${task.subject}${task.owner ? ` · ${task.owner}` : ""}${task.blockedBy.length ? ` · 等待 #${task.blockedBy.join(", #")}` : ""}`, width));
+	if (!tasks.length) return ["No shared tasks."];
+	return tasks.map((task) => truncateToWidth(`${task.id === selectedId ? "❯" : " "} #${task.id} ${task.status} · ${task.subject}${task.owner ? ` · ${task.owner}` : ""}${task.blockedBy.length ? ` · blocked by #${task.blockedBy.join(", #")}` : ""}`, width));
 }
 
 export class TaskList {
@@ -27,6 +27,6 @@ export class TaskList {
 		const snapshot = this.options.snapshot();
 		const task = snapshot.tasks?.[this.selected];
 		const body = this.expanded && task ? [`#${task.id} ${task.subject}`, ...wrapText(task.description, Math.max(1, width - 2))] : taskLines(snapshot, Math.max(1, width - 2), task?.id);
-		return [this.options.theme.fg("accent", "共享任务"), ...body, this.options.theme.fg("dim", "↑↓ 选择 · ⏎ 详情 · esc 返回")].map((line) => truncateToWidth(line, width));
+		return [this.options.theme.fg("accent", "Shared tasks"), ...body, this.options.theme.fg("dim", "↑↓ select · ⏎ details · esc back")].map((line) => truncateToWidth(line, width));
 	}
 }

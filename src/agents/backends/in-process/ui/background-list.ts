@@ -27,25 +27,25 @@ export function backgroundEntries(snapshot: SuiteSnapshot): AgentView[] {
 }
 
 function describe(agent: AgentView): string {
-	const kind = { subagent: "子 agent", fork: "fork", teammate: "teammate", "workflow-agent": "workflow agent" }[agent.kind];
-	const where = agent.backend === "herdr" ? "Herdr 终端" : agent.definitionName;
+	const kind = agent.kind === "workflow-agent" ? "workflow agent" : agent.kind;
+	const where = agent.backend === "herdr" ? "Herdr terminal" : agent.definitionName;
 	const state = agent.state === "running" || agent.state === "starting" ? agent.activity : agent.state;
 	return [kind, where, state].filter(Boolean).join(" · ");
 }
 
 export function renderBackgroundList(snapshot: SuiteSnapshot, selectedId: string | undefined, frame: number, theme: Theme, width: number): string[] {
 	const entries = backgroundEntries(snapshot);
-	const lines = [theme.fg("accent", "后台任务")];
-	if (!entries.length) lines.push(theme.fg("dim", "  本会话没有后台任务"));
+	const lines = [theme.fg("accent", "Background tasks")];
+	if (!entries.length) lines.push(theme.fg("dim", "  No background tasks in this session"));
 	let section: string | undefined;
 	for (const agent of entries) {
-		const heading = isFinished(agent) ? "已结束" : "运行中";
+		const heading = isFinished(agent) ? "Finished" : "Running";
 		if (heading !== section) lines.push(theme.fg("muted", `  ${section = heading}`));
 		const cursor = agent.id === selectedId ? theme.fg("accent", "❯ ") : "  ";
 		const metrics = agentMetrics(agent, Date.now()).join(" · ");
 		lines.push(`${cursor}${stateGlyph(agent.state, frame, theme)} ${padToWidth(agent.name, NAME_COLUMN_WIDTH)} ${theme.fg("dim", `${describe(agent)} · ${metrics}`)}`);
 	}
-	lines.push(theme.fg("dim", "↑↓ 选择 · ⏎ 打开 · x 停止或移除 · esc 关闭"));
+	lines.push(theme.fg("dim", "↑↓ select · ⏎ open · x stop or dismiss · esc close"));
 	return lines.map((line) => truncateToWidth(line, width));
 }
 
