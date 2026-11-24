@@ -2,6 +2,7 @@
 import { readFileSync } from "node:fs";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { WorkflowView, workflowSummary } from "../backends/in-process/ui/workflow-view.ts";
+import { isWorkflowFinished } from "../domain/workflow/run-record.ts";
 import { readWorkflowSettings } from "../domain/workflow/settings.ts";
 import type { WorkflowSuite } from "../workflow-suite.ts";
 
@@ -57,7 +58,7 @@ export function registerWorkflowCommands(api: ExtensionAPI, suite: WorkflowSuite
 	const update = (context: ExtensionContext): void => {
 		if (!context.hasUI || context.mode !== "tui") return;
 		const active = suite.list().filter((run) => ["running", "paused", "stopping"].includes(run.state));
-		context.ui.setWidget("pi-cockpit:workflows", active.length ? active.map((run) => workflowSummary(run, 100)) : undefined);
+		context.ui.setWidget("pi-cockpit:workflows", active.length ? active.map((run) => `${workflowSummary(run, 80)} · /workflows`) : undefined);
 	};
 	api.on("session_start", (_event, context) => { registerSaved(context); suite.onChange(() => update(context)); update(context); });
 	api.on("session_shutdown", (_event, context) => { if (context.hasUI && context.mode === "tui") context.ui.setWidget("pi-cockpit:workflows", undefined); });
@@ -71,8 +72,9 @@ export function registerWorkflowCommands(api: ExtensionAPI, suite: WorkflowSuite
 			}
 			if (!context.hasUI || context.mode !== "tui") { context.ui.notify(suite.summary(), "info"); return; }
 			await context.ui.custom((tui, theme, _keys, done) => {
-				const timer = setInterval(() => tui.requestRender(), 200);
-				const view = new WorkflowView({ theme, onClose: () => { clearInterval(timer); done(undefined); }, actions: {
+				// Spinners and elapsed times move only while a run is unfinished; a view of finished runs is not redrawn on a clock.
+				const timer = setInterval(() => { if (suite.list().some((run) => !isWorkflowFinished(run.state))) tui.requestRender(); }, 200);
+				const view = new WorkflowView({ theme, terminalRows: () => tui.terminal.rows, onClose: () => { clearInterval(timer); done(undefined); }, actions: {
 					list: () => suite.list(), pause: (id) => suite.find(id)?.pause(), resume: (id) => suite.find(id)?.resume(), stop: (id) => suite.stop(id),
 					stopAgent: (id, index) => suite.find(id)?.stopAgent(index), restartAgent: (id, index) => { try { suite.find(id)?.restartAgent(index); } catch (error) { context.ui.notify(String(error), "error"); } },
 					async save(id) {

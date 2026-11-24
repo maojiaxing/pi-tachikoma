@@ -98,3 +98,36 @@ test("unknown agent types and a full concurrency limit are refused with usable e
 	assert.equal(refused.isError, true);
 	assert.match(textOf(refused.content), /Concurrent subagent limit reached \(1\)\. Do not retry now/);
 });
+
+test("the delegation tools are called by the model itself, never from another tool such as a codemode script", async (testContext) => {
+	let exposures: Record<string, string | undefined> = {};
+	const fixture = await createSuiteFixture(testContext, {
+		otherExtension(extensionApi) {
+			extensionApi.on("session_start", () => { exposures = Object.fromEntries(extensionApi.getAllTools().map((tool) => [tool.name, tool.exposure])); });
+			extensionApi.registerTool({
+				name: "script_probe", label: "Script probe", description: "Calls Agent the way a script would", parameters: { type: "object", properties: {} },
+				async execute(_toolCallId, _parameters, _signal, _onUpdate, context) {
+					const outcome = await context.executeTool("Agent", { description: "from a script", prompt: "do it", run_in_background: false });
+					return { ...outcome.result, isError: outcome.isError };
+				},
+			});
+		},
+	});
+	for (const name of ["Agent", "SendMessage", "TaskStop", "Workflow"]) assert.equal(exposures[name], "model-only", name);
+	await fixture.call({ name: "script_probe", parameters: {} });
+	assert.equal(fixture.toolResults("script_probe")[0].isError, true, textOf(fixture.toolResults("script_probe")[0].content));
+	assert.equal(fixture.agentRequests.length, 0, "no agent was started from inside another tool");
+});
+
+test("a waited-for Agent call reports the agent's activity and counts while it runs", async (testContext) => {
+	const fixture = await createSuiteFixture(testContext);
+	const updates: Array<{ status?: string; activity?: string; totalToolUseCount?: number; name?: string }> = [];
+	fixture.session.subscribe((event) => { if (event.type === "tool_execution_update" && event.toolName === "Agent") updates.push(event.partialResult.details); });
+	fixture.setAgentResponder((request) => request.toolResultTexts.length ? "READ_DONE" : [{ name: "read", parameters: { path: "missing.txt" } }]);
+	await fixture.call({ name: "Agent", parameters: { description: "inspect", prompt: "inspect the file", name: "inspector", run_in_background: false } });
+	assert.deepEqual(fixture.extensionErrors, []);
+	assert.match(textOf(fixture.toolResults("Agent")[0].content), /READ_DONE/);
+	assert.ok(updates.length > 0, "the call sent no update");
+	assert.ok(updates.every((update) => update.status === "running" && update.name === "inspector"));
+	assert.ok(updates.some((update) => update.totalToolUseCount === 1 && /read/.test(update.activity ?? "")), JSON.stringify(updates));
+});

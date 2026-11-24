@@ -42,8 +42,8 @@ test("the panel shows in-process agents as a tree, with activity, counts and ela
 	const lines = panel.renderAgentPanel({ snapshot, now: NOW, frame: 0, focused: false }, plainTheme, 100);
 	assert.deepEqual(lines, [
 		"  ● main",
-		"  ⠋ reviewer       code-reviewer · read src/auth/token.ts · 12 工具 · 18.4k · 42s",
-		"  ⠋ └ verify-1     Explore · grep verify · 3 工具 · 9s",
+		"  ⠋ reviewer       code-reviewer · read src/auth/token.ts · 12 tool uses · 18.4k tokens · 42s",
+		"  ⠋ └ verify-1     Explore · grep verify · 3 tool uses · 9s",
 		"  ↓ 选择",
 	]);
 });
@@ -84,7 +84,7 @@ test("the background list groups running and finished entries of both backends",
 	assert.match(lines[2], /^❯ ⠋ reviewer         子 agent · code-reviewer · read a\.ts · \ds$/);
 	assert.match(lines[3], /^  ⠋ worker-3         子 agent · Herdr 终端 · \ds$/);
 	assert.equal(lines[4], "  已结束");
-	assert.match(lines[5], /^  ✔ explore-1        子 agent · Explore · completed · 9\.0k · 1\ds$/);
+	assert.match(lines[5], /^  ✔ explore-1        子 agent · Explore · completed · 9\.0k tokens · 1\ds$/);
 	assert.equal(lines.at(-1), "↑↓ 选择 · ⏎ 打开 · x 停止或移除 · esc 关闭");
 	assert.deepEqual(list.renderBackgroundList({ agents: [] }, undefined, 0, plainTheme, 60).slice(0, 2), ["后台任务", "  本会话没有后台任务"]);
 });

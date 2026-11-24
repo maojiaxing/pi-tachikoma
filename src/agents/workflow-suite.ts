@@ -113,7 +113,7 @@ export class WorkflowSuite {
 		const send = (): void => {
 			try { state.api?.sendMessage({ customType: "pi-cockpit:workflow-result", display: true,
 				content: record.meta.name + " " + record.state + ".\n\n" + (record.error ?? (typeof record.result === "string" ? record.result : JSON.stringify(record.result ?? null))),
-				details: { runId: record.id, taskId: record.taskId, transcriptDir: record.directory, state: record.state } }, { triggerTurn: true, deliverAs: "followUp" }); }
+				details: { runId: record.id, taskId: record.taskId, transcriptDir: record.directory, state: record.state, workflowName: record.meta.name, agentCount: record.agents.length, durationMs: (record.endedAt ?? Date.now()) - record.startedAt } }, { triggerTurn: true, deliverAs: "followUp" }); }
 			catch { /* Durable results remain available if Pi invalidated the initiating conversation. */ }
 		};
 		// The suite bound to this conversation knows whether its run is ending; a workflow that outlived a reload sees the new suite.

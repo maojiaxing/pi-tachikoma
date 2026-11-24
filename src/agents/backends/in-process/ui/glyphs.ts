@@ -27,13 +27,22 @@ export function formatTokens(tokenCount: number): string {
 	return `${(tokenCount / 1000).toFixed(tokenCount < 100_000 ? 1 : 0)}k`;
 }
 
-/** Counts and elapsed time of an agent, leaving out what is still zero. */
+/** Counts in Claude Code's wording, leaving out what is zero or unknown: `12 tool uses`, `18.4k tokens`, `42s`. */
+export function usageParts(usage: { toolCount?: number; tokenCount?: number; durationMs?: number }): string[] {
+	const parts: string[] = [];
+	if (usage.toolCount) parts.push(`${usage.toolCount} tool use${usage.toolCount === 1 ? "" : "s"}`);
+	if (usage.tokenCount) parts.push(`${formatTokens(usage.tokenCount)} tokens`);
+	if (usage.durationMs !== undefined) parts.push(formatDuration(usage.durationMs));
+	return parts;
+}
+
+export function usageSummary(usage: { toolCount?: number; tokenCount?: number; durationMs?: number }): string {
+	return usageParts(usage).join(" · ");
+}
+
+/** Counts and elapsed time of an agent. */
 export function agentMetrics(agent: AgentView, now: number): string[] {
-	const metrics: string[] = [];
-	if (agent.toolCount) metrics.push(`${agent.toolCount} 工具`);
-	if (agent.tokenCount) metrics.push(formatTokens(agent.tokenCount));
-	metrics.push(formatDuration((agent.endedAt ?? now) - agent.startedAt));
-	return metrics;
+	return usageParts({ toolCount: agent.toolCount, tokenCount: agent.tokenCount, durationMs: (agent.endedAt ?? now) - agent.startedAt });
 }
 
 export function padToWidth(text: string, width: number): string {

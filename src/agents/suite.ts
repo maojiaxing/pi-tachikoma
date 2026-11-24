@@ -6,7 +6,7 @@ import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil
 import { createHerdrExecutor, createHerdrHost } from "./backends/herdr/executor.ts";
 import { createHerdrPresenter } from "./backends/herdr/presenter.ts";
 import { createInProcessExecutor } from "./backends/in-process/executor.ts";
-import { registerAgentResultRenderer } from "./backends/in-process/result-renderer.ts";
+import { registerConversationCards } from "./backends/in-process/conversation-cards.ts";
 import { createInProcessPresenter } from "./backends/in-process/presenter.ts";
 import { isHerdrAvailable, selectBackend } from "./backends/select-backend.ts";
 import { registerAgentCommands } from "./commands/agent-commands.ts";
@@ -227,6 +227,10 @@ export class AgentSuite implements SuiteActions {
 				else if (event.type === "usage") request.workflow!.onProgress({ tokenCount: event.tokenCount, activity: true });
 				else if (event.type === "session") request.workflow!.onProgress({ transcriptFile: event.sessionFile });
 			}) : undefined;
+			// The registry's own listener, attached above, has updated the record by the time this one runs.
+			const detachCallerProgress = foreground && request.onProgress ? handle.onEvent((event) => {
+				if (event.type === "tool" || event.type === "activity" || event.type === "usage") request.onProgress!(record);
+			}) : undefined;
 			this.extensionApi.events.emit("cockpit:subagent-start", { id: record.id, name: record.name, kind, parentId: record.parentId });
 			if (!foreground) return { launched: true, record };
 			const stopOnAbort = (): void => { void handle.stop(); };
@@ -237,7 +241,7 @@ export class AgentSuite implements SuiteActions {
 				await this.finishWorkspace(record);
 				return { launched: false, record, outcome };
 			}
-			finally { signal?.removeEventListener("abort", stopOnAbort); detachProgress?.(); }
+			finally { signal?.removeEventListener("abort", stopOnAbort); detachProgress?.(); detachCallerProgress?.(); }
 		} finally { if (preparing) this.pendingLaunches--; }
 	}
 
@@ -363,7 +367,7 @@ export class AgentSuite implements SuiteActions {
 				if (message.shutdownResponse?.approved && approvedShutdown(team, message.from, message.shutdownResponse.id)) {
 					await this.stopAgent(message.from, false);
 				}
-				this.wake.send(() => this.extensionApi.sendMessage({ customType: AGENT_MESSAGE_TYPE, content: formatAgentMessage(message), display: true }, { triggerTurn: true, deliverAs: "followUp" }));
+				this.wake.send(() => this.extensionApi.sendMessage({ customType: AGENT_MESSAGE_TYPE, content: formatAgentMessage(message), display: true, details: { from: message.from, summary: message.summary } }, { triggerTurn: true, deliverAs: "followUp" }));
 			}
 			for (const record of this.registry.list().filter((record) => record.team && record.backend === "in-process" && !isTerminal(record.state))) {
 				const handle = this.registry.handle(record.id);
@@ -492,7 +496,7 @@ export function registerAgentSuite(extensionApi: ExtensionAPI, settings: AgentSe
 	extensionApi.on("before_agent_start", (event, context) => {
 		event.systemPromptOptions.sections[AGENT_PROMPT_SECTION] = suite.promptSection(context);
 	});
-	registerAgentResultRenderer(extensionApi);
+	registerConversationCards(extensionApi);
 	registerAgentTool(extensionApi, suite);
 	registerSendMessageTool(extensionApi, suite);
 	// Even when new workflows are disabled, reload must rebind existing runs so they can finish or stop.

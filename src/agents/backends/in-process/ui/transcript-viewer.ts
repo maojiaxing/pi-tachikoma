@@ -30,7 +30,7 @@ function textOf(content: unknown): string {
 	return content.filter(isRecord).filter((block) => block.type === "text" && typeof block.text === "string").map((block) => block.text as string).join("\n");
 }
 
-function toolSubject(toolArguments: unknown): string {
+export function toolSubject(toolArguments: unknown): string {
 	if (!isRecord(toolArguments)) return "";
 	const subject = SUBJECT_ARGUMENTS.map((name) => toolArguments[name]).find((value): value is string => typeof value === "string" && value.length > 0);
 	return subject ? ` ${subject.replace(/\s+/g, " ")}` : "";

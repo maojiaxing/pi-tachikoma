@@ -10,6 +10,8 @@ export type DefinitionSource = "builtin" | "user" | "project" | "cli";
 export interface SpawnRequest {
 	description: string; prompt: string; definitionName?: string; model?: string; effort?: string; background?: boolean; name?: string;
 	kind?: "subagent" | "fork" | "workflow-agent"; isolation?: "worktree";
+	/** Called while the caller waits for the result, whenever the agent's activity or counts change. */
+	onProgress?(record: AgentRecord): void;
 	workflow?: { directory: string; schema?: Record<string, unknown>; onProgress(progress: AgentProgress): void };
 }
 export type SpawnResult = { launched: true; record: AgentRecord } | { launched: false; record: AgentRecord; outcome: AgentOutcome };

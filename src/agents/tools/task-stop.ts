@@ -10,7 +10,7 @@ const TASK_STOP_INPUT_SCHEMA = Type.Object({
 
 export function registerTaskStopTool(extensionApi: ExtensionAPI, suite: AgentSuite, workflows?: WorkflowSuite): void {
 	extensionApi.registerTool({
-		name: "TaskStop", label: "Stop task", parameters: TASK_STOP_INPUT_SCHEMA, executionMode: "sequential",
+		name: "TaskStop", label: "Stop task", parameters: TASK_STOP_INPUT_SCHEMA, executionMode: "sequential", exposure: "model-only",
 		description: "Stop a running background agent by id or name. Its conversation is kept, so a later SendMessage can continue it.",
 		async execute(_toolCallId, parameters) {
 			if (workflows?.find(parameters.task_id)) {

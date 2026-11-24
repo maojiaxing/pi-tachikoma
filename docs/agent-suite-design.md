@@ -341,7 +341,7 @@ tintinweb 的 `fleet-list.ts` 用同样的三个接口（`setWidget` 的 `belowE
 
 ### 5.5 workflow 视图
 
-三层：运行 → 阶段 → agent，对应上游 `/workflows` 的进度视图 **[CC]**。只有一个运行时 `/workflows` 跳过列表直接打开它 **[CC]**。
+三层：运行 → 阶段 → agent，对应上游 `/workflows` 的进度视图 **[CC]**。已按本节实现；实现里状态和表头用英文状态值（`running`、`done` 等），下面示例中的中文状态仅为设计时的写法。只有一个运行时 `/workflows` 跳过列表直接打开它 **[CC]**。
 
 **汇总行**在 agent 面板里，一个运行一行（见 5.2）。超过 25 个 agent 时行尾加 `⚠ Large workflow` **[CC]**。
 
@@ -410,6 +410,8 @@ audit-routes › Audit › src/routes/admin.ts            运行中 · attempt 2
 **权限适配（用户已确认）**：沿用 Pi 活动工具、项目可信状态及模型范围，不新增 cockpit 审批弹窗、许可缓存或非交互授权设置。Workflow 调用本身接受与其他工具相同的 Pi 策略；查看脚本是可选操作，不是第二套批准流程。
 
 ### 5.6 对话流里的卡片
+
+已实现，文案按 Claude Code 的英文样式，逐项见 [agent-backends.md](agent-backends.md) 的“对话流里的展示”。下表是设计时的草案。
 
 | 位置 | 内容 |
 | --- | --- |

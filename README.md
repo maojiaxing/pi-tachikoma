@@ -82,6 +82,21 @@ Results arrive automatically. Set run_in_background to false to wait for one. Wi
 
 Use /agents to list agent types, /tasks to open the task list, /list-agents or /peers to inspect agents, and /agent-backend to see the selected backend. In-process agents appear below the editor: Down from an empty prompt selects the list, Enter opens a transcript, and x stops or dismisses the selected row. RPC and print modes use text output.
 
+In the transcript, agents and workflows are drawn the way Claude Code draws them: the call on one line, what became of it on a branch line, and the full text only when the row is expanded.
+
+```text
+Explore(Inspect notes)
+  ⎿  Done (1 tool use · 3.0k tokens · 4s) · ctrl+o to expand
+Agent(Survey code) @surveyor
+  ⎿  Running in the background (↓ to manage)
+✔ Agent "surveyor" completed (12 tool uses · 18.4k tokens · 42s) · ctrl+o to expand
+Workflow(audit)
+  ⎿  Running in the background (/workflows to view)
+     Discover → Audit → Verify
+```
+
+An agent the model waits for shows its current activity and counts while it runs. Agent, SendMessage, TaskStop and Workflow are `model-only` tools: the model calls them itself, and a codemode script cannot, so every launch has its own row. States are shown by their own names (`running`, `completed`, `failed`, ...).
+
 Two command-line flags work with agent definitions:
 
 - `--agents '<json>'` adds agent types for this session only. The JSON is an object keyed by agent name; each entry takes the frontmatter fields of a definition file, with the body as `prompt`. A session definition replaces a file definition or built-in type of the same name.
@@ -121,7 +136,7 @@ That removal has already been performed on this machine, with a settings and npm
 
 `Workflow` runs deterministic JavaScript orchestration in a worker and executes its agents in process, including under Herdr. Use `script`, a saved `name`, or `scriptPath` (requires the active `read` tool). The first statement is literal `export const meta = { name, description, phases? }`; runtime globals are `agent`, `parallel`, `pipeline`, `phase`, `log`, and JSON `args`. Imports, filesystem/shell/network access and nondeterministic time/randomness are unavailable. The worker/VM is not a security sandbox; Pi tools, model scope and project trust remain the permission boundary.
 
-- `/workflows`: runs → phases → agents/results; pause, stop, restart and save controls.
+- `/workflows`: the run with its progress line, latest `log()` lines and a phase table (done, running, failed); Enter opens a phase's agents, then one agent's prompt, tool calls and result. `f` cycles the filter, `p` pauses or continues, `x` stops the selected agent or the run, `r` restarts a running agent, `s` saves the script as a command. With a single run the list of runs is skipped.
 - `/workflow-authoring`: load the bundled script reference. Saved scripts live in trusted `.pi/workflows/` or `~/.pi/agent/workflows/` and become `/<name>` commands.
 - `/deep-research <question>`: bundled multi-angle research; requires an active web-search/fetch tool.
 - `ultracode` outside backticks opts a typed user prompt into orchestration; `/effort ultracode on|off` sets the session preference. `/effort <level>` delegates to Pi thinking.
@@ -148,6 +163,8 @@ node --experimental-strip-types scripts/check-core-lifecycle.mts --run
 node --experimental-strip-types scripts/check-core-coexistence.mts --run
 node --experimental-strip-types scripts/check-core-gui.mts --run
 ```
+
+`scripts/check-agent-display.mts --run` draws all of the above in the real terminal UI (a pseudo-terminal of a disposable Core, Windows with `hc`) and checks the screens: the cards for a waited-for and a background agent, the result notices, a refused `tools.Agent()` call from a codemode script, and the three levels of `/workflows`. `--screens` prints them.
 
 `scripts/check-session-agent.mts --run` checks `--agents`, `--agent`, `initialPrompt` and `/batch` with the real Pi CLI against a loopback model, in print and RPC mode on any platform. On Windows with `hc` it also starts a disposable Core for a pseudo-terminal and checks the terminal UI: the automatically submitted initial prompt, a command-line prompt, and a refused `--agent`. `--screens` prints the terminal screens.
 

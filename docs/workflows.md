@@ -20,12 +20,13 @@ Workflow 返回 async_launched 和 runId/taskId。结果自动发回当前会话
 
 ## 控制
 
-- /workflows 打开运行 → 阶段 → agent → 详情；↑↓ 选择、Enter 进入、Esc 返回。
+- /workflows 打开运行列表 → 运行（进度行、最近的 log() 输出、阶段表）→ 阶段里的 agent → agent 详情（提示词、工具调用、结果）；↑↓ 选择、Enter 或 → 进入、Esc 或 ← 返回。只有一个运行时跳过列表。
 - p 暂停或继续；暂停只阻止新 agent 启动，已经运行的继续。
-- x 停止所选 agent；在运行/阶段层停止整个 workflow，等 agent 退出才结束。
+- x 在 agent 行或详情里停止该 agent；焦点在运行上（列表或阶段表）时停止整个 workflow，等 agent 退出才结束。
 - r 重启选中的运行中 agent；自动与手动共用五次重启预算。
 - s 保存脚本为项目级或用户级命令；项目必须经 Pi trust，符号链接路径被拒绝。
-- f 过滤活动/失败 agent；j/k 滚动详情。
+- f 在 all、running、failed、completed 之间循环过滤 agent；详情里 Enter 展开全文，j/k 滚动。
+- 已结束的运行不再提示也不响应 p、x、r。
 - RPC /非交互 hosts 用 /workflows 文本列表以及 /workflows pause|resume|stop <runId>。
 - TaskStop 的 task_id 也接受 workflow taskId。
 

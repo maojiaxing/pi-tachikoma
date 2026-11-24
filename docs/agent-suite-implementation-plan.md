@@ -571,6 +571,19 @@ R4 到 R7 每一步是一个或几个纯搬移、纯改名的提交。合回线�
 | `memory` | 每个定义一个目录加一段系统提示，启动时读入 `MEMORY.md` 的开头 | Claude Code 会为此自动打开读写工具，这同样会超出定义的 `tools`；做的话只能在已有工具内读写。没有使用需求 |
 | `autoCompactWindow` | 子会话扩展在 `turn_end` 按 `ctx.getContextUsage()` 调 `ctx.compact()`，两个后端都能用 | 没有使用需求；Pi 自己的 `compaction.reserveTokens` 已按模型生效 |
 
+### 5.4 展示增量（2026-11-24，用户反馈后）
+
+用户的三点反馈：状态标签直接用英文；workflow 的样式参考 Claude Code；启动子 agent 和子 agent 回传的展示也参考 Claude Code，而当时模型是在 codemode 脚本里调用 `Agent` 的。
+
+- **状态标签。** 各视图里的中文状态对照表删除，直接显示状态值；用量统一为 `N tool uses · X tokens · 时长`。
+- **不再经 codemode 调用。** 原因是 codemode 开启时，Pi 给每个已声明工具的描述加上“可以在脚本里调用”的说明，模型于是把 `Agent` 写进脚本，界面上只剩一行 codemode 调用。四个委派工具改为 `model-only` 后，脚本里 `tools.Agent` 不存在（真实 CLI 中的报错：`tools.Agent does not exist`）。
+- **对话流卡片。** 设计稿 5.6 节原先只实现了后台结果通知。现在 `Agent`、`Workflow` 的调用与结果、两类结果通知、agent 消息和 teammate 空闲都有渲染器；等待中的 `Agent` 通过 `SpawnRequest.onProgress` 把当前活动和计数送到卡片上。
+- **workflow 视图。** 按设计稿 5.5 节重写：进度行、`log()` 输出、阶段表、agent 行（重试次数、类型、用量、失败原因）、详情（提示词、工具调用、结果）、`f` 四档过滤、单个运行时跳过列表、已结束的运行不再提示和响应暂停/停止/重启。详情里的工具调用从 agent 的会话文件解析，原先是把整个文件原样输出。
+
+与设计稿的差别：状态和表头用英文；Claude Code 详情视图里“agent 自己的任务列表”没有做；agent 行不显示当前活动（运行记录里没有这一项）。
+
+验证（证据在 `%TEMP%\pi-cockpit-r0\`）：完整回归 **219/219**、两个 HUD PASS（display-final-full.log）；`scripts/check-agent-display.mts --run` 4 项 PASS（display-final.log）；`check-session-agent.mts --run` 迁到共用的伪终端辅助模块后 8 项 PASS（session-agent-final.log）；TYPECHECK 0 / DIFF 0 / PACK 0，147 files（display-package.log）；原 Core PID 9336 未变。运行中的 `/workflows` 画面是在调试时把刷新间隔临时调到 1.5 秒后读到的（display-running-view.log），正式脚本只核对已结束的运行，因为 `hc read` 在 200 ms 重绘的画面上不返回。
+
 期 4 之后列出的剩余项仍未完成：真实 Herdr 下的 workflow 视图键盘系统检查、两后端各三个 teammate 的完整任务/关闭系统检查、主会话 worktree native switching 全系统验收、单份参数化 executor 合约、父进程重启后的监控恢复。
 
 ## 6. 测试

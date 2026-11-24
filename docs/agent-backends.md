@@ -37,6 +37,28 @@ pi-cockpit 自带 agent 运行时。所有环境使用 `Agent`、`SendMessage`�
 
 工具名匹配大小写不敏感，并接受常见 Claude Code 工具名到 Pi 工具名的对应。模型使用 `inherit`、精确 `provider/model-id` 或 `cockpit.agents.modelAliases`。没有自动换模型或失败重试。
 
+## 对话流里的展示
+
+按 Claude Code 的样式：调用占一行，结果在下一行的 `⎿` 分支上，全文只在展开该行时显示。实现在 `backends/in-process/conversation-cards.ts`，两个后端的结果都由它绘制。
+
+| 位置 | 折叠时 | 展开后 |
+| --- | --- | --- |
+| `Agent` 调用 | `Explore(Inspect notes) @name`：类型（未指定时为 `Agent`）、描述、名字 | 加上提示词 |
+| 等待中的 `Agent` | `⎿  read src/a.ts`，下一行是 `3 tool uses · 4.2k tokens` | 同左 |
+| 等待结束的 `Agent` | `⎿  Done (12 tool uses · 18.4k tokens · 42s)`；失败时再加一行原因 | 加上结果全文 |
+| 后台 `Agent` | `⎿  Running in the background (↓ to manage)`；Herdr 后端是 `Running in a Herdr terminal (/tasks to manage)` | 同左 |
+| 后台结果通知 | `✔ Agent "name" completed (12 tool uses · 18.4k tokens · 42s)` | 加上结果全文和输出文件路径 |
+| `Workflow` 调用 | `Workflow(audit)`，`⎿  Running in the background (/workflows to view)`，再一行阶段列表 | 同左 |
+| workflow 结果通知 | `✔ Workflow "audit" completed (40 agents · 3m12s)` | 加上结果 |
+| 其他 agent 的消息 | 暗色一行 `› From @researcher: 摘要或首行`，不含写给模型的包装语 | 加上全文 |
+| teammate 空闲 | `◌ researcher is idle.` | 加上它的最后回答 |
+
+状态一律用状态值本身的英文（`running`、`completed`、`failed`、`stopped`、`queued` 等），用量统一写作 `N tool uses · X tokens · 时长`。按键提示仍是中文。
+
+`Agent`、`SendMessage`、`TaskStop`、`Workflow` 注册为 `exposure: "model-only"`：只能由模型直接调用，其他工具（例如 codemode 脚本里的 `tools.Agent()`）调用不到。否则启动会藏在脚本那一行里，没有自己的卡片，结果也不按上表展示。`ListAgents`、任务板和 worktree 工具不受影响。
+
+`/workflows` 的布局见 [workflows.md](workflows.md) 与设计稿 5.5 节：运行（进度行、最近 5 条 `log()`、阶段表）→ 阶段（agent 行，`f` 过滤）→ agent 详情（提示词、最近 5 次工具调用、结果，Enter 展开）。视图只在有未结束的运行时按时钟重绘。
+
 ## 主会话以定义运行
 
 `--agents` 的值是以 agent 名为键的 JSON 对象，每一项使用定义文件的 frontmatter 字段，正文写在 `prompt`。它只在本进程有效，`/reload` 后仍在；Herdr 子进程通过启动 artifact 的 `sessionDefinitions` 得到同一份 JSON，嵌套的 `Agent` 调用因此能解析这些类型。子进程不读取父会话的这两个参数。
@@ -124,6 +146,8 @@ node --experimental-strip-types scripts/check-session-agent.mts --run
 默认测试使用真实 Pi SDK、确定性的本地 provider 和替代的 hc 边界，覆盖两个执行器的启动、工具策略、消息、停止、恢复、仅送达一次、退出确认、reload 和 UI 视图。测试不会调用付费模型。
 
 真实生命周期检查创建隔离 Core，使用统一工具和真实 Pi CLI，覆盖并行、唤醒、消息、中断、停止、恢复、错误、凭据和中文路径，最后核对原 Core PID 未变。共存检查验证卸载 tintinweb 后的真实 CLI 启动及 Herdr 兼容配置。GUI 检查使用当前 Herdr App，验证原生 Agents 树、侧栏面板切换、返回、reload、恢复和停止，只清理自己拥有的测试子进程。
+
+`check-agent-display.mts` 在隔离 Core 的伪终端里启动真实的终端界面，用回环模型依次触发等待中的 agent、后台 agent、codemode 脚本里的 `tools.Agent()` 和一个 workflow，核对屏幕上的卡片、结果通知和 `/workflows` 三层视图。`hc read` 要等屏幕静止才返回，所以 `/workflows` 是在运行结束后读取的；运行中的画面见实施计划记录的证据。
 
 `check-session-agent.mts` 用真实 Pi CLI 和回环模型检查 `--agents`、`--agent`、`initialPrompt` 与 `/batch`：print 和 rpc 模式在任何平台运行；在装有 `hc` 的 Windows 上另起一个隔离 Core 提供伪终端，检查终端界面里的自动提交、命令行 prompt 和被拒绝的 `--agent`，结束后核对原 Core PID 未变。
 

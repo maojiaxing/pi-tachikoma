@@ -1,6 +1,6 @@
 /** The Agent tool. Parameter names follow Claude Code; they are converted to this package's naming here and nowhere else. */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { Type } from "typebox";
+import { Type, type Static } from "typebox";
 import type { AgentSuite } from "../suite.ts";
 
 const AGENT_INPUT_SCHEMA = Type.Object({
@@ -14,12 +14,26 @@ const AGENT_INPUT_SCHEMA = Type.Object({
 	name: Type.Optional(Type.String({ minLength: 1, description: "A name to address the agent by in SendMessage and TaskStop." })),
 }, { additionalProperties: false });
 
+/** What a card shows of an Agent call, under this package's own names. */
+export interface AgentCallFields { description?: string; definitionName?: string; name?: string; prompt?: string; }
+
+/** Arguments that are still arriving from the model may lack any field. */
+export function agentCallFields(args: unknown): AgentCallFields {
+	const fields: Partial<Static<typeof AGENT_INPUT_SCHEMA>> = typeof args === "object" && args !== null ? args : {};
+	return { description: fields.description, definitionName: fields.subagent_type, name: fields.name, prompt: fields.prompt };
+}
+
 export function registerAgentTool(extensionApi: ExtensionAPI, suite: Pick<AgentSuite, "spawn">): void {
 	extensionApi.registerTool({
-		name: "Agent", label: "Agent", parameters: AGENT_INPUT_SCHEMA,
+		// Never callable from another tool, such as a codemode script: the launch and its result are shown as this tool's own card.
+		name: "Agent", label: "Agent", parameters: AGENT_INPUT_SCHEMA, exposure: "model-only",
 		description: "Launch an agent to handle a task in its own context. It works autonomously and returns one result; you do not see its intermediate steps. The available agent types are listed in the system prompt. Launch several agents in one response to run them in parallel.",
-		async execute(_toolCallId, parameters, signal, _onUpdate, context) {
+		async execute(_toolCallId, parameters, signal, onUpdate, context) {
 			const result = await suite.spawn({
+				onProgress: (record) => onUpdate?.({
+					content: [{ type: "text", text: record.activity ?? "" }],
+					details: { status: "running", agentId: record.id, name: record.name, agentType: record.definitionName, activity: record.activity, totalToolUseCount: record.toolCount, totalTokens: record.tokenCount, backend: record.backend },
+				}),
 				description: parameters.description, prompt: parameters.prompt, definitionName: parameters.subagent_type,
 				model: parameters.model, effort: parameters.effort, background: parameters.run_in_background, name: parameters.name, isolation: parameters.isolation,
 			}, context, signal);
