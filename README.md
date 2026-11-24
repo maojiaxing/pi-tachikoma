@@ -82,6 +82,21 @@ Results arrive automatically. Set run_in_background to false to wait for one. Wi
 
 Use /agents to list agent types, /tasks to open the task list, /list-agents or /peers to inspect agents, and /agent-backend to see the selected backend. In-process agents appear below the editor: Down from an empty prompt selects the list, Enter opens a transcript, and x stops or dismisses the selected row. RPC and print modes use text output.
 
+Two command-line flags work with agent definitions:
+
+- `--agents '<json>'` adds agent types for this session only. The JSON is an object keyed by agent name; each entry takes the frontmatter fields of a definition file, with the body as `prompt`. A session definition replaces a file definition or built-in type of the same name.
+- `--agent <name>` runs the main conversation as that agent type. Its `tools` and `disallowedTools` narrow the session's active tools, its `model` and `effort` are applied at startup (over `--model`), and a non-empty body replaces Pi's own system prompt preamble as `--system-prompt` does. Context files and skills still load.
+
+A definition's `initialPrompt` is used only with `--agent`. In the terminal UI it is submitted as the first turn of a new conversation when no prompt was given on the command line; otherwise it is placed before the first prompt. It is not repeated after /reload or in a continued conversation.
+
+```bash
+pi --agents '{"reviewer":{"description":"Reviews a change","prompt":"You review code.","tools":"read, bash"}}' --agent reviewer
+```
+
+If either flag cannot be honoured (malformed JSON, an unknown name, a `tools` list that matches no active tool, a model the session may not use), the session reports why, drops its tools and runs no prompt; print mode exits with code 1. It never falls back to the default agent with every tool.
+
+`/batch <instruction>` loads the bundled batch skill: research the change, split it into 5 to 30 independent units, present the plan, and after your approval launch one agent per unit with `isolation: "worktree"`. It needs the Agent tool and a Git repository. Worktrees start from the default branch, so uncommitted work is not part of a unit.
+
 PI_COCKPIT_AGENT_BACKEND accepts auto (default), in-process or herdr. The same setting is available as cockpit.agents.backend in Pi settings. An explicitly selected unavailable backend reports an error. There is no automatic retry of uncertain launches or model fallback.
 
 Herdr agents retain their real Core parent and do not automatically create panes or tabs. The optional [panel integration](docs/herdr-panel-navigation.md) uses the existing or focused terminal panel; returning to the parent does not stop the child. Install it on a running Herdr App with:
@@ -133,6 +148,8 @@ node --experimental-strip-types scripts/check-core-lifecycle.mts --run
 node --experimental-strip-types scripts/check-core-coexistence.mts --run
 node --experimental-strip-types scripts/check-core-gui.mts --run
 ```
+
+`scripts/check-session-agent.mts --run` checks `--agents`, `--agent`, `initialPrompt` and `/batch` with the real Pi CLI against a loopback model, in print and RPC mode on any platform. On Windows with `hc` it also starts a disposable Core for a pseudo-terminal and checks the terminal UI: the automatically submitted initial prompt, a command-line prompt, and a refused `--agent`. `--screens` prints the terminal screens.
 
 The lifecycle check starts a disposable Core with private session/socket/state paths, real Pi CLI children and a local deterministic provider. The GUI check uses the caller's existing Core/Herdr App with isolated Pi resources and a local provider: it verifies background children in the Agents tree, sidebar selection into the existing fullscreen parent panel, no new tabs, non-destructive return, reload, resume, completion and cancellation. It temporarily switches the visible panel, captures a screenshot and cleans up only its owned test children.
 

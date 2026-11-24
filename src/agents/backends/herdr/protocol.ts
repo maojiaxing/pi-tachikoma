@@ -18,6 +18,8 @@ export interface HerdrLaunch {
 	teamMemberName?: string;
 	omitContextFiles?: boolean;
 	skills?: string[];
+	/** The parent session's `--agents` JSON, for a child that may delegate. */
+	sessionDefinitions?: string;
 	id: string;
 	name: string;
 	cwd: string;
@@ -83,6 +85,7 @@ export function readLaunch(path: string): HerdrLaunch {
 		|| (value.maxDepth !== undefined && (!Number.isInteger(value.maxDepth) || Number(value.maxDepth) < 1))
 		|| (value.agentId !== undefined && (typeof value.agentId !== "string" || !/^[a-f0-9]{8}$/.test(value.agentId)))
 		|| (value.omitContextFiles !== undefined && typeof value.omitContextFiles !== "boolean")
+		|| (value.sessionDefinitions !== undefined && typeof value.sessionDefinitions !== "string")
 		|| (value.skills !== undefined && (!Array.isArray(value.skills) || !value.skills.every((skill) => typeof skill === "string")))
 		|| (value.maxTurns !== undefined && (!Number.isInteger(value.maxTurns) || Number(value.maxTurns) < 1))
 		|| typeof value.name !== "string" || !value.name.trim()

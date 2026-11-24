@@ -26,7 +26,7 @@ export default async function herdrChildExtension(extensionApi: ExtensionAPI): P
 	else if (launch.tools.includes("Agent") && launch.agentId) {
 		const settings = readAgentSettings(process.env);
 		registerAgentSuite(extensionApi, { ...settings, backend: "in-process", teams: false, tasks: false, maxDepth: launch.maxDepth ?? settings.maxDepth },
-			{ id: launch.agentId, name: launch.name, kind: launch.kind ?? "subagent", depth: launch.depth ?? 1, tools: launch.tools });
+			{ id: launch.agentId, name: launch.name, kind: launch.kind ?? "subagent", depth: launch.depth ?? 1, tools: launch.tools }).useSessionDefinitions(launch.sessionDefinitions);
 	}
 	const runtimeAuthText = process.env[CHILD_RUNTIME_AUTH_ENV];
 	delete process.env[CHILD_RUNTIME_AUTH_ENV];

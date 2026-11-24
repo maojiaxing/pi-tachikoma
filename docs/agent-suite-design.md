@@ -506,10 +506,10 @@ audit-routes › Audit › src/routes/admin.ts            运行中 · attempt 2
 | `/deep-research <question>` | 内置 workflow：多角度搜索、交叉核对、带引用的报告 | 同。需要会话里有网页搜索工具，否则禁用并说明 | 4 |
 | `/<name>` | 保存的 workflow 自动成为命令 | 同，从 `.pi/workflows/` 和 `~/.pi/agent/workflows/` 加载 | 4 |
 | `/effort ultracode [on\|off]` | 本会话对每个实质任务自动规划 workflow | Pi 没有 `/effort`（有 `/thinking`）。新增 `/effort`：级别参数转给 thinking，`ultracode` 切换开关 | 4 |
-| `/batch <instruction>` | skill：拆成 5–30 个 worktree 隔离的子 agent | 可选，作为 skill 提供 | 5 |
+| `/batch <instruction>` | skill：拆成 5–30 个 worktree 隔离的子 agent | 用户调用的 skill，由同名命令加载；只用现有的 `Agent` 与 worktree 隔离，不自行推送或开 PR | 5 |
 | `/background`、`/stop`、`claude agents` 等 | Agent view | 不做 | - |
 
-命令行参数用 `pi.registerFlag` 注册：`--agents <json>`（本次会话的定义，优先级高于文件）、`--agent <name>`（主会话以某个定义运行）、`--teammate-mode`。期 5。
+命令行参数用 `pi.registerFlag` 注册：`--agents <json>`（本次会话的定义，优先级高于文件）、`--agent <name>`（主会话以某个定义运行）、`--teammate-mode`。期 5 已实现，行为见 [agent-backends.md](agent-backends.md) 的“主会话以定义运行”。与 Claude Code 的差别：`--agents` 不接受文件路径；没有 `agent` 设置项；参数无法满足时会话不运行，而不是退回默认 agent。
 
 ## 8. Agent 定义
 
@@ -526,8 +526,8 @@ audit-routes › Audit › src/routes/admin.ts            运行中 · attempt 2
 | `color` | 新增，仅用于显示 |
 | `skills` | 期 2：启动时把 skill 全文注入上下文 |
 | `omitClaudeMd` | 期 2：不加载 AGENTS.md 等上下文文件 **[待验证]** Herdr 后端是否有对应的启动参数 |
-| `initialPrompt` | 期 5，配合 `--agent` |
-| `memory`、`mcpServers`、`autoCompactWindow` | 推后，先忽略并在调试日志里说明 |
+| `initialPrompt` | 期 5 已实现，只在 `--agent` 时使用 |
+| `memory`、`mcpServers`、`autoCompactWindow` | 忽略。期 5 的评估见实施计划 5.3 节 |
 | `permissionMode`、`hooks`、`experimental` | 不适用，忽略 |
 | `cwd`、`disable-model-invocation` | Pi 侧现有字段，保留 |
 

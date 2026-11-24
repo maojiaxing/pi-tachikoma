@@ -32,7 +32,7 @@ const SETTINGS = /^src\/agents\/settings\.ts$/;
 const DOMAIN = /^src\/agents\/domain\//;
 const IN_PROCESS = /^src\/agents\/backends\/in-process\//;
 const HERDR = /^src\/agents\/backends\/herdr\//;
-const SUITE = /^src\/agents\/(?:suite|child-suite|workflow-suite)\.ts$/;
+const SUITE = /^src\/agents\/(?:suite|child-suite|workflow-suite|session-agent-suite)\.ts$/;
 const TOOLS = /^src\/agents\/tools\//;
 
 /** First matching rule wins. A file may import only what its rule lists. */

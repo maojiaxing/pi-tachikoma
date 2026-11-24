@@ -14,7 +14,7 @@ import type {
 	AgentExecutor, AgentMessage, AgentOutcome, AgentPresenter, AgentRecord, AgentSpec, BackendKind, ChildAgentBinding, SpawnRequest, SpawnResult, TeamContent, TeamContext, SuiteActions, SuiteSnapshot, ViewTarget,
 } from "./contracts.ts";
 import { DEFAULT_DEFINITION_NAME } from "./domain/builtin-definitions.ts";
-import { resolveDefinitions, type AgentDefinition } from "./domain/definitions.ts";
+import { findDefinition, parseSessionDefinitions, resolveDefinitions, type AgentDefinition } from "./domain/definitions.ts";
 import { ParentWake } from "./domain/parent-wake.ts";
 import { AGENT_MESSAGE_TYPE, appendInbox, formatAgentMessage, MAIN_SENDER, takeInbox } from "./domain/mailbox.ts";
 import { TaskBoard } from "./domain/task-board.ts";
@@ -33,8 +33,10 @@ import { registerSendMessageTool } from "./tools/send-message.ts";
 import { registerTaskStopTool } from "./tools/task-stop.ts";
 import { registerWorktreeTools } from "./tools/worktree.ts";
 import { WorkflowSuite } from "./workflow-suite.ts";
+import { registerSessionAgent } from "./session-agent-suite.ts";
 import { registerWorkflowTool } from "./tools/workflow.ts";
 import { registerWorkflowCommands } from "./commands/workflow-commands.ts";
+import { registerBatchCommand } from "./commands/batch-command.ts";
 import { readWorkflowSettings } from "./domain/workflow/settings.ts";
 import { isChildSessionContext } from "../shared/child-session-context.ts";
 import { CHILD_LAUNCH_ENV } from "../shared/legacy-names.ts";
@@ -67,6 +69,9 @@ export class AgentSuite implements SuiteActions {
 	readonly backends: SuiteBackends;
 	/** Everything that wakes the parent conversation goes through here, so nothing is queued after Pi's last look at its queue. */
 	readonly wake: ParentWake;
+	/** The `--agents` value and what it defines. A session definition replaces a file definition of the same name. */
+	private sessionDefinitionsJson: string | undefined;
+	private sessionDefinitions: AgentDefinition[] = [];
 
 	constructor(extensionApi: ExtensionAPI, settings: AgentSettings, backends: SuiteBackends, origin?: Pick<AgentSpec, "id" | "name" | "kind" | "depth" | "tools">) {
 		this.origin = origin;
@@ -123,8 +128,14 @@ export class AgentSuite implements SuiteActions {
 		this.context = undefined;
 	}
 
-	definitions(context: ExtensionContext): AgentDefinition[] {
-		return resolveDefinitions(context).filter((definition) => !definition.hidden);
+	/** Throws when the JSON is malformed; the definitions in use then stay as they were. */
+	useSessionDefinitions(json: string | undefined): void {
+		this.sessionDefinitions = json === undefined ? [] : parseSessionDefinitions(json);
+		this.sessionDefinitionsJson = json;
+	}
+
+	definitions(context: ExtensionContext, includeHidden = false): AgentDefinition[] {
+		return resolveDefinitions(context, this.sessionDefinitions).filter((definition) => includeHidden || !definition.hidden);
 	}
 
 	records(): AgentRecord[] {
@@ -175,7 +186,7 @@ export class AgentSuite implements SuiteActions {
 				forkContext: kind === "fork" ? { entries: structuredClone(context.sessionManager.getBranch()), systemPrompt: context.getSystemPrompt(), parentSession: context.sessionManager.getSessionFile() } : undefined,
 				projectTrusted: context.isProjectTrusted() && realpathSync(context.cwd) === realpathSync(cwd),
 				directory: request.workflow?.directory ?? join(context.sessionManager.getSessionDir(), "subagents", context.sessionManager.getSessionId()),
-				outputSchema: request.workflow?.schema,
+				outputSchema: request.workflow?.schema, sessionDefinitions: this.sessionDefinitionsJson,
 			};
 			if ((request.isolation ?? definition.isolation) === "worktree") {
 				spec.worktree = await createWorktree(cwd, spec.name);
@@ -326,9 +337,9 @@ export class AgentSuite implements SuiteActions {
 	}
 
 	private resolveDefinition(name: string | undefined, context: ExtensionContext): AgentDefinition {
-		const definitions = resolveDefinitions(context);
+		const definitions = resolveDefinitions(context, this.sessionDefinitions);
 		const wanted = name ?? DEFAULT_DEFINITION_NAME;
-		const definition = definitions.find((candidate) => candidate.name === wanted) ?? definitions.find((candidate) => candidate.name.toLowerCase() === wanted.toLowerCase());
+		const definition = findDefinition(definitions, wanted);
 		if (!definition) throw new Error(`Unknown agent type "${wanted}". Available types: ${definitions.filter((candidate) => !candidate.hidden).map((candidate) => candidate.name).join(", ")}.`);
 		if (definition.hidden) throw new Error(`Agent type "${definition.name}" disables model invocation.`);
 		return definition;
@@ -465,7 +476,7 @@ export function registerAgents(extensionApi: ExtensionAPI): void {
 	registerAgentSuite(extensionApi, readAgentSettings(process.env));
 }
 
-export function registerAgentSuite(extensionApi: ExtensionAPI, settings: AgentSettings, origin?: Pick<AgentSpec, "id" | "name" | "kind" | "depth" | "tools">): void {
+export function registerAgentSuite(extensionApi: ExtensionAPI, settings: AgentSettings, origin?: Pick<AgentSpec, "id" | "name" | "kind" | "depth" | "tools">): AgentSuite {
 	if (!origin) extensionApi.registerFlag("teammate-mode", { description: "Team execution: auto, in-process or split-pane", type: "string" });
 	const herdrAvailable = isHerdrAvailable(process.env, process.platform);
 	const suite: AgentSuite = new AgentSuite(extensionApi, settings, {
@@ -507,4 +518,8 @@ export function registerAgentSuite(extensionApi: ExtensionAPI, settings: AgentSe
 	registerListAgentsTool(extensionApi, suite);
 	registerAgentCommands(extensionApi, suite);
 	if (!origin) registerWorktreeTools(extensionApi);
+	if (!origin) registerBatchCommand(extensionApi);
+	// Last, so its session_start handler sees the tools the handlers above activate.
+	if (!origin) registerSessionAgent(extensionApi, suite, process.argv.slice(2));
+	return suite;
 }

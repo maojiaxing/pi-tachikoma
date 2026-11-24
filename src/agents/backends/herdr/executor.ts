@@ -241,7 +241,7 @@ export function createHerdrExecutor(host: ReturnType<typeof createHerdrHost>): A
 			const launched = await host.launch({
 				name: spec.name, task: spec.prompt, model: spec.model, thinking: spec.thinkingLevel, tools: spec.tools.join(","),
 				omitContextFiles: spec.omitContextFiles, skills: spec.skills, team: spec.team, teamMemberName: spec.name,
-				maxDepth: spec.maxDepth, agentId: spec.id,
+				maxDepth: spec.maxDepth, agentId: spec.id, sessionDefinitions: spec.sessionDefinitions,
 				systemPrompt: spec.instructions, cwd: spec.cwd, interactive: spec.kind === "teammate", kind: spec.kind, depth: spec.depth, maxTurns: spec.maxTurns,
 			}, context, undefined, { onOutcome: (outcome) => handle.complete(outcome) });
 			return track(handle, context, launched.details.id);

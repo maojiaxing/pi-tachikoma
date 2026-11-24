@@ -36,7 +36,7 @@ async function waitFor(condition: () => boolean, label: string): Promise<void> {
 }
 
 /** A parent session on a Core host whose `hc` transport is scripted. Without a UI the session cannot receive later results, so agents run in the foreground. */
-async function createHost(testContext: TestContext, parentLabels: Record<string, string> = {}, withUI = true) {
+async function createHost(testContext: TestContext, parentLabels: Record<string, string> = {}, withUI = true, flags?: Record<string, string>) {
 	const harness = createTestHarness();
 	const originalEnvironment = { ...process.env };
 	const originalExecFile = childProcess.execFile;
@@ -121,7 +121,8 @@ async function createHost(testContext: TestContext, parentLabels: Record<string,
 	const extensionErrors: string[] = [];
 	const createRuntime: import("@earendil-works/pi-coding-agent").CreateAgentSessionRuntimeFactory = async ({ cwd, sessionManager, sessionStartEvent }) => {
 		const settingsManager = sdk.SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false }, cacheWarming: "off", defaultProjectTrust: "never" });
-		const services = await sdk.createAgentSessionServices({ cwd, agentDir: process.env.PI_CODING_AGENT_DIR, settingsManager, resourceLoaderOptions: {
+		const services = await sdk.createAgentSessionServices({ cwd, agentDir: process.env.PI_CODING_AGENT_DIR, settingsManager,
+			...(flags ? { extensionFlagValues: new Map(Object.entries(flags)) } : {}), resourceLoaderOptions: {
 			additionalExtensionPaths: [extensionPath],
 			noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
 			extensionFactories: [(api) => {
@@ -580,6 +581,19 @@ test("Core launch refuses fuzzy or missing models without fallback", windowsOnly
 		assert.match(JSON.stringify(result.content), /Unknown model/);
 	}
 	assert.equal(host.launches.length, 0);
+});
+
+test("an agent type from --agents launches a Core child, which receives the session's definitions for its own Agent calls", windowsOnly, async (testContext) => {
+	const agents = JSON.stringify({ "session-reviewer": { description: "Reviews for this session", prompt: "SESSION_REVIEWER_BODY", tools: "Read, Agent" } });
+	const host = await createHost(testContext, {}, true, { agents });
+	const result = await host.launch("reviewing", { subagent_type: "session-reviewer" });
+	assert.equal(result.isError, false, JSON.stringify(result.content));
+	const [launch] = host.launches;
+	assert.equal(readFileSync(launch.systemPromptFile!, "utf8"), "SESSION_REVIEWER_BODY");
+	assert.deepEqual(launch.tools, ["read", "Agent", "core_subagent_done"]);
+	assert.equal(launch.sessionDefinitions, agents);
+	host.finish(launch);
+	await waitFor(() => host.results().length === 1, "child result");
 });
 
 test("hidden agent types cannot be launched by the model", windowsOnly, async (testContext) => {

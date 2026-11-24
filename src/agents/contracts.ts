@@ -5,7 +5,7 @@ export type BackendKind = "in-process" | "herdr";
 export type AgentKind = "subagent" | "fork" | "teammate" | "workflow-agent";
 export type AgentState = "starting" | "running" | "idle" | "interrupted" | "completed" | "failed" | "stopped";
 export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
-export type DefinitionSource = "builtin" | "user" | "project";
+export type DefinitionSource = "builtin" | "user" | "project" | "cli";
 
 export interface SpawnRequest {
 	description: string; prompt: string; definitionName?: string; model?: string; effort?: string; background?: boolean; name?: string;
@@ -71,6 +71,8 @@ export interface AgentSpec {
 	/** Live caller binding. Never serialized with the agent's metadata. */
 	childBinding?: ChildAgentBinding;
 	outputSchema?: Record<string, unknown>;
+	/** The session's `--agents` value. An agent that delegates from another process resolves the same agent types from it. */
+	sessionDefinitions?: string;
 }
 
 /** Persisted state of one agent. One record covers every run of the agent, including resumed ones. */

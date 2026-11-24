@@ -42,13 +42,19 @@ export interface SuiteFixtureOptions {
 	environment?: Record<string, string>;
 	settings?: Record<string, unknown>;
 	/** The UI host the session is bound to. A terminal UI is the default; "rpc" takes plain text only. */
-	mode?: "tui" | "rpc";
+	mode?: "tui" | "rpc" | "print";
+	/** Extension flags, as Pi's command line would pass them. */
+	flags?: Record<string, string | boolean>;
+	/** Runs before the session exists, to write what it reads while starting. */
+	prepare?(directories: { agentDirectory: string; cwd: string }): void;
+	/** User turns the conversation already holds when Pi starts, as when it is continued. */
+	history?: string[];
+	/** Another extension loaded beside this package, as the user's own extensions are. */
+	otherExtension?(extensionApi: ExtensionAPI): void;
 	/** Tools the session starts with, as with `--tools`. */
 	tools?: string[];
 	/** What Pi reports for the project's trust. Left out, Pi's own default applies. */
 	projectTrusted?: boolean;
-	/** Another extension loaded beside this package, as the user's own extensions are. */
-	otherExtension?(extensionApi: ExtensionAPI): void;
 }
 
 /** A parent session with the agents extension loaded, a scripted local provider, and agents that run in process. */
@@ -57,6 +63,7 @@ export async function createSuiteFixture(testContext: TestContext, options: Suit
 	const previousEnvironment = { ...process.env };
 	for (const name of ["HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SOCKET", "HERDR_ENV"]) delete process.env[name];
 	Object.assign(process.env, { PI_CODING_AGENT_DIR: join(harness.directory, "agent"), PI_OFFLINE: "1", ...options.environment });
+	options.prepare?.({ agentDirectory: process.env.PI_CODING_AGENT_DIR!, cwd: harness.directory });
 	const sdk: typeof import("@earendil-works/pi-coding-agent") = await import(harness.moduleUrl("@earendil-works/pi-coding-agent"));
 	const ai: typeof import("@earendil-works/pi-ai") = await import(harness.moduleUrl("@earendil-works/pi-ai"));
 	const extensionPath = fileURLToPath(harness.copyExtension("agents.ts", "agents.ts"));
@@ -70,7 +77,8 @@ export async function createSuiteFixture(testContext: TestContext, options: Suit
 	const usage = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
 	const settingsManager = sdk.SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false }, cacheWarming: "off", defaultProjectTrust: "never", ...options.settings },
 		options.projectTrusted === undefined ? undefined : { projectTrusted: options.projectTrusted });
-	const services = await sdk.createAgentSessionServices({ cwd: harness.directory, agentDir: process.env.PI_CODING_AGENT_DIR, settingsManager, resourceLoaderOptions: {
+	const services = await sdk.createAgentSessionServices({ cwd: harness.directory, agentDir: process.env.PI_CODING_AGENT_DIR, settingsManager,
+		...(options.flags ? { extensionFlagValues: new Map(Object.entries(options.flags)) } : {}), resourceLoaderOptions: {
 		additionalExtensionPaths: [extensionPath],
 		noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
 		extensionFactories: [(api) => {
@@ -126,7 +134,9 @@ export async function createSuiteFixture(testContext: TestContext, options: Suit
 	assert.deepEqual(services.resourceLoader.getExtensions().errors, []);
 	const model = services.modelRuntime.getModel("suite-fixture", "fixture");
 	assert.ok(model);
-	const { session } = await sdk.createAgentSessionFromServices({ services, model, thinkingLevel: "off", ...(options.tools ? { tools: options.tools } : {}), sessionManager: sdk.SessionManager.create(harness.directory, join(harness.directory, "parents")) });
+	const sessionManager = sdk.SessionManager.create(harness.directory, join(harness.directory, "parents"));
+	for (const text of options.history ?? []) sessionManager.appendMessage({ role: "user", content: [{ type: "text", text }], timestamp: Date.now() });
+	const { session } = await sdk.createAgentSessionFromServices({ services, model, thinkingLevel: "off", ...(options.tools ? { tools: options.tools } : {}), sessionManager });
 	const runtime = new sdk.AgentSessionRuntime(session, services, async () => { throw new Error("This fixture does not replace sessions."); });
 	const notifications: string[] = [];
 	/** Widget content by key, as the UI host last received it. */
@@ -138,7 +148,8 @@ export async function createSuiteFixture(testContext: TestContext, options: Suit
 		setWidget(key: string, content: unknown) { if (content === undefined) widgets.delete(key); else widgets.set(key, content); },
 	} as unknown as ExtensionUIContext, { get: (target, key) => Reflect.get(target, key) ?? (() => {}) });
 	const extensionErrors: string[] = [];
-	await session.bindExtensions({ mode: options.mode ?? "tui", uiContext, onError: (error) => { extensionErrors.push(error.error); } });
+	// Pi's print mode binds no UI; an extension then sees hasUI false.
+	await session.bindExtensions({ mode: options.mode ?? "tui", ...(options.mode === "print" ? {} : { uiContext }), onError: (error) => { extensionErrors.push(error.error); } });
 	testContext.after(async () => {
 		releaseWaiting();
 		await session.abort().catch(() => {});

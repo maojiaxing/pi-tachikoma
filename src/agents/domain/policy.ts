@@ -23,15 +23,20 @@ export function inheritableTools(extensionApi: ExtensionAPI): string[] {
 }
 
 /**
- * `tools` selects from what the parent can pass down, `disallowedTools` removes from the result, and
+ * `tools` selects from the available tools, `disallowedTools` removes from the result, and
  * `disallowedTools` wins when a tool is in both. Names match case-insensitively, so a definition
  * written for Claude Code (`Read, Grep, Bash`) selects Pi's `read`, `grep`, `bash`.
  */
-export function resolveToolSet(inheritable: string[], definition: Pick<AgentDefinition, "name" | "tools" | "disallowedTools">): string[] {
+export function permittedTools(available: string[], definition: Pick<AgentDefinition, "tools" | "disallowedTools">): string[] {
 	const requested = definition.tools?.map((name) => name.toLowerCase());
 	const denied = new Set(definition.disallowedTools?.map((name) => name.toLowerCase()));
-	const selected = inheritable.filter((name) => (!requested || requested.includes(name.toLowerCase())) && !denied.has(name.toLowerCase()));
-	if (requested && !selected.length) {
+	return available.filter((name) => (!requested || requested.includes(name.toLowerCase())) && !denied.has(name.toLowerCase()));
+}
+
+/** What a definition permits of the tools the parent can pass down. A `tools` list that selects nothing is refused. */
+export function resolveToolSet(inheritable: string[], definition: Pick<AgentDefinition, "name" | "tools" | "disallowedTools">): string[] {
+	const selected = permittedTools(inheritable, definition);
+	if (definition.tools && !selected.length) {
 		throw new Error(`Agent type "${definition.name}" would be spawned with zero tools: none of ${definition.tools?.join(", ")} is an active tool of this session.`);
 	}
 	return selected;

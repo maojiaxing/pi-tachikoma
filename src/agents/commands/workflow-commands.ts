@@ -5,7 +5,7 @@ import { WorkflowView, workflowSummary } from "../backends/in-process/ui/workflo
 import { readWorkflowSettings } from "../domain/workflow/settings.ts";
 import type { WorkflowSuite } from "../workflow-suite.ts";
 
-const RESERVED = new Set(["agents", "tasks", "workflows", "subtask", "clear", "exit", "fork", "clone", "deep-research", "workflow-authoring", "effort"]);
+const RESERVED = new Set(["agents", "tasks", "workflows", "subtask", "clear", "exit", "fork", "clone", "deep-research", "workflow-authoring", "effort", "batch"]);
 export function hasUltracode(text: string): boolean {
 	const outsideCode = text.replace(/```[\s\S]*?```/g, " ").replace(/`[^`]*`/g, " ");
 	return /(?:^|[^a-z0-9_-])ultracode(?:$|[^a-z0-9_-])/i.test(outsideCode);

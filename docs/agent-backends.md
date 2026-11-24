@@ -27,12 +27,34 @@ pi-cockpit 自带 agent 运行时。所有环境使用 `Agent`、`SendMessage`�
 | `/tasks` | 打开后台任务列表；RPC/print 模式输出文本 |
 | `/list-agents`、`/peers` | 查看 agent 状态 |
 | `/agent-backend` | 查看执行后端及工具可用性 |
+| `/batch <说明>` | 加载内置 batch skill：调研、拆成 5–30 个互不依赖的单元、给出计划，用户同意后每个单元由一个 `isolation: "worktree"` 的 agent 完成 |
+| `--agents '<json>'` | 仅本次会话有效的 agent 类型 |
+| `--agent <name>` | 主会话以该定义运行 |
 
-后台结果自动唤醒父会话，每次运行仅送达一次。无 UI 的 print 会话默认等待结果；定义明确要求后台时仍遵守定义。`run_in_background: false` 可显式等待。结果正文最多 16 KB，完整输出另存文件。用户在界面里停止的 agent 不会被模型发消息自动恢复；用户本人可以继续它。
+后台结果自动唤醒父会话，每次运行仅送达一次。Pi 在一次运行结束前最后查看一次消息队列，之后入队的消息要到用户下一次输入才会被处理；因此从运行的最后一轮到运行结算（或继续）之间到达的结果、teammate 通知和 workflow 结果先由 `domain/parent-wake.ts` 暂存，结算后立刻送出。无 UI 的 print 会话默认等待结果；定义明确要求后台时仍遵守定义。`run_in_background: false` 可显式等待。结果正文最多 16 KB，完整输出另存文件。用户在界面里停止的 agent 不会被模型发消息自动恢复；用户本人可以继续它。
 
-内置类型为 `general-purpose`、`Explore`、`Plan`。定义来自 `~/.pi/agent/agents/*.md` 和 Pi 判定受信任项目的 `.pi/agents/*.md`，项目覆盖同名用户定义，用户定义覆盖内置。定义支持 `tools`、`disallowedTools`、`model`、`effort`、`maxTurns`、`background`、`color` 等字段。`disable-model-invocation: true` 的定义不提供给模型。
+内置类型为 `general-purpose`、`Explore`、`Plan`。定义来自 `~/.pi/agent/agents/*.md`、Pi 判定受信任项目的 `.pi/agents/*.md` 和本次会话的 `--agents`；同名时 `--agents` 覆盖项目，项目覆盖用户，用户覆盖内置。定义支持 `tools`、`disallowedTools`、`model`、`effort`、`maxTurns`、`background`、`color`、`initialPrompt` 等字段。`disable-model-invocation: true` 的定义不提供给模型。
 
 工具名匹配大小写不敏感，并接受常见 Claude Code 工具名到 Pi 工具名的对应。模型使用 `inherit`、精确 `provider/model-id` 或 `cockpit.agents.modelAliases`。没有自动换模型或失败重试。
+
+## 主会话以定义运行
+
+`--agents` 的值是以 agent 名为键的 JSON 对象，每一项使用定义文件的 frontmatter 字段，正文写在 `prompt`。它只在本进程有效，`/reload` 后仍在；Herdr 子进程通过启动 artifact 的 `sessionDefinitions` 得到同一份 JSON，嵌套的 `Agent` 调用因此能解析这些类型。子进程不读取父会话的这两个参数。
+
+`--agent <name>` 让主会话套用一个定义，名称先精确匹配、再忽略大小写。用户亲自选择，所以 `disable-model-invocation: true` 的定义也可以用。套用的内容：
+
+| 定义字段 | 对主会话的作用 |
+| --- | --- |
+| `tools`、`disallowedTools` | 从会话当前的活动工具里筛选，只会收窄。会话开始、每次运行前和每轮开始时重新收窄，范围外的工具调用被拦截。主会话启动的 agent 继承收窄后的工具 |
+| `model`、`effort` | 仅在启动时应用，覆盖 `--model`；模型仍须已认证并在会话的模型范围内。之后用户可以自行切换 |
+| 正文 | 非空时替换 Pi 系统提示的开头，与 `--system-prompt` 相同；上下文文件、skills 和各分区照常附加。空正文不改提示 |
+| `skills` | 每次运行时把 skill 全文放进系统提示 |
+| `initialPrompt` | 见下 |
+| `maxTurns`、`background`、`isolation`、`color`、`cwd`、`omitClaudeMd` | 对主会话无意义，忽略 |
+
+`initialPrompt` 只对新会话的启动生效（`/reload`、`/new`、续接已有会话都不再提交）。终端界面下命令行没有带 prompt 时，它在 Pi 完成会话绑定后作为第一轮自动提交，并按命令和 skill 展开；其他情况下它加在第一条普通 prompt 之前，以空行分隔。第一条输入如果是斜杠命令，则保持原样，`initialPrompt` 等待下一条普通 prompt。命令行是否带了 prompt 由 Pi 自己的 `parseArgs` 解析 `process.argv` 得出，因为扩展事件不提供这一信息。print、json 和 rpc 模式不自动提交。
+
+两个参数任何一处无法满足时（JSON 无法解析或结构不对、名称不存在、`tools` 在当前活动工具里一个也选不中、模型不可用），会话不退回默认 agent：它清空活动工具、拦截所有输入和工具调用，并说明原因。终端界面里原因以通知显示，每次输入再提示一次；无界面时原因经 Pi 的扩展错误输出到 stderr，进程退出码为 1。只定义在不受信任项目里的名称等同于不存在。Pi 本身会拒绝不带值的字符串参数。
 
 ## 权限与上下文
 
@@ -96,10 +118,13 @@ npm pack --dry-run
 node --experimental-strip-types scripts/check-core-lifecycle.mts --run
 node --experimental-strip-types scripts/check-core-coexistence.mts --run
 node --experimental-strip-types scripts/check-core-gui.mts --run
+node --experimental-strip-types scripts/check-session-agent.mts --run
 ```
 
 默认测试使用真实 Pi SDK、确定性的本地 provider 和替代的 hc 边界，覆盖两个执行器的启动、工具策略、消息、停止、恢复、仅送达一次、退出确认、reload 和 UI 视图。测试不会调用付费模型。
 
 真实生命周期检查创建隔离 Core，使用统一工具和真实 Pi CLI，覆盖并行、唤醒、消息、中断、停止、恢复、错误、凭据和中文路径，最后核对原 Core PID 未变。共存检查验证卸载 tintinweb 后的真实 CLI 启动及 Herdr 兼容配置。GUI 检查使用当前 Herdr App，验证原生 Agents 树、侧栏面板切换、返回、reload、恢复和停止，只清理自己拥有的测试子进程。
+
+`check-session-agent.mts` 用真实 Pi CLI 和回环模型检查 `--agents`、`--agent`、`initialPrompt` 与 `/batch`：print 和 rpc 模式在任何平台运行；在装有 `hc` 的 Windows 上另起一个隔离 Core 提供伪终端，检查终端界面里的自动提交、命令行 prompt 和被拒绝的 `--agent`，结束后核对原 Core PID 未变。
 
 准确的已运行检查与阶段进度记录在 [实施计划](agent-suite-implementation-plan.md)。其他操作系统的 Herdr 进程后端、任意第三方 provider 和父进程重启后的监控恢复尚未完成系统验证。

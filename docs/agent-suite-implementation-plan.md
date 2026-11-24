@@ -69,6 +69,7 @@ pi-cockpit/
 │  └─ agents/
 │     ├─ contracts.ts          两个抽象、用户操作、视图类型。只有类型
 │     ├─ suite.ts              组合根：选后端，装配，注册工具和命令
+│     ├─ session-agent-suite.ts  --agents、--agent、initialPrompt 的接线     期 5
 │     ├─ settings.ts           设置和环境变量
 │     ├─ domain/               与后端无关的核心层
 │     │  ├─ definitions.ts     builtin-definitions.ts
@@ -76,6 +77,8 @@ pi-cockpit/
 │     │  ├─ policy.ts          模型、工具集、信任、深度、并发
 │     │  ├─ registry.ts        运行登记和状态机
 │     │  ├─ notifications.ts   结果送达父会话
+│     │  ├─ parent-wake.ts     唤醒父会话的消息何时送出
+│     │  ├─ session-agent.ts   主会话套用定义                               期 5
 │     │  ├─ view-model.ts      生成 SuiteSnapshot
 │     │  ├─ mailbox.ts
 │     │  ├─ worktree.ts                                   期 2
@@ -99,9 +102,10 @@ pi-cockpit/
 │     ├─ tools/                agent.ts send-message.ts task-stop.ts list-agents.ts
 │     │                        worktree.ts（期 2） task-board.ts（期 3） workflow.ts（期 4）
 │     ├─ commands/             agents.ts tasks.ts list-agents.ts agent-backend.ts
-│     │                        subtask.ts（期 2） workflows.ts（期 4）
+│     │                        subtask.ts（期 2） workflows.ts（期 4） batch-command.ts（期 5）
 │     └─ routing/              foreign-tool-gate.ts（期 1 之前是 legacy-routing.ts）
 ├─ skills/workflow-authoring/SKILL.md                     期 4
+├─ skills/batch/SKILL.md                                  期 5
 ├─ workflows/deep-research.js                             期 4
 ├─ herdr/                      Herdr App 模块，不动
 ├─ compat/herdr/               不动，期 5 评估
@@ -527,6 +531,47 @@ R4 到 R7 每一步是一个或几个纯搬移、纯改名的提交。合回线�
 | 5.3 | 在非 Windows 上验证 Herdr 后端 |
 | 5.4 | 评估退役 `pi-herdr-agents` 和 `compat/herdr` |
 | 5.5 | 评估 `memory`、`mcpServers`、`autoCompactWindow` |
+
+### 5.3 期 5 已实现增量（2026-11-24）
+
+基线 `2eedd4a`。两个提交：先修复一个原有的送达缺陷，再加期 5 功能。
+
+**送达缺陷（期 5 之前就存在）。** Pi 在一次运行结束前最后查看一次消息队列。后台结果若在这之后、运行结算之前以 steer 入队，就留在队列里，直到用户下一次输入才被处理：父会话没有被唤醒。是否命中取决于两条异步链的先后，任何扩展多注册一个 `turn_start` 处理器就能改变结果。在未改动的 `2eedd4a` 上，`tests/agents/tools/result-delivery.test.mts` 的 7 种负载中有 1 种稳定失败（phase5-delivery-baseline-2eedd4a.log）；期 5 的接线刚好多注册了一个处理器，把失败移到了默认负载上，缺陷因此暴露。修复是 `domain/parent-wake.ts`：从运行的最后一轮（没有工具调用的 `turn_end`）或 `agent_end` 起，到 `agent_settled` 或下一个 `turn_start` 为止，唤醒父会话的消息先暂存，之后立刻送出。agent 结果、teammate 空闲通知、team 邮件和 workflow 结果都经过它。单独应用该修复的完整回归 184/184（phase5-fix-only-full.log）。
+
+这个时间窗里只有微任务：Pi 最后一次查看队列之后到标记运行结束之前没有 I/O 等待（依据是 Pi 1.6.0 `agent-session.js` 的运行循环，是读代码得出的，需随 Pi 升级复核）。所以只有与父运行结束落在同一轮事件循环里的发送方会遇到它，也就是进程内 agent 的结算链；真实使用中这要求两边的最后一段响应在同一轮到达，概率很低，在测试夹具里则是确定的。由定时器或进程消息驱动的发送方（Herdr 子进程的收件箱轮询、Herdr monitor、team 邮件泵、workflow worker）进不了这个窗口；其中经过 suite 的几条路径仍统一走 `parent-wake.ts`，Herdr 子进程的收件箱没有改动。
+
+**5.1 `--agents`、`--agent`、`initialPrompt`。** 行为见 [agent-backends.md](agent-backends.md) 的“主会话以定义运行”。要点：
+
+- `--agents` 的定义来源记为 `cli`，优先级高于项目、用户和内置。文件定义与 JSON 条目共用一个字段解析函数。JSON 是用户为本次会话亲手写的，所以结构错误直接报错而不是跳过；`tools`、`disallowedTools` 类型不对也报错，避免写错的工具列表变成“拥有全部工具”。
+- `--agent` 不建第二套策略：工具用 `policy.ts` 的同一筛选规则在 Pi 当前活动工具里收窄，模型用同一个 `resolveModel`（已认证、在模型范围内），skills 用同一个 `applyAgentPrompt`。
+- 无法满足时会话什么都不运行，不退回默认 agent。
+- Herdr 子进程启动 artifact 新增可选字段 `sessionDefinitions`（原始 JSON 字符串），供能继续委派的子进程解析同一批类型；旧 artifact 没有该字段，仍可恢复。进程内的嵌套调用本来就经父 suite 解析。
+- 命令行是否带了 prompt 靠 Pi 导出的 `parseArgs(process.argv.slice(2))` 判断。这是对 Pi 参数格式的依赖，需要随 Pi 升级复核。
+
+**5.2 `/batch`。** `skills/batch/SKILL.md` 是用户调用的 skill（`disable-model-invocation: true`），平时不占上下文；`/batch <说明>` 经 Pi 自己的 skill 展开提交，等同于 `/skill:batch <说明>`。skill 只给出做法，不授予任何工具；没有活动的 `Agent` 工具时命令直接说明并停止。每个单元用 `Agent` 的 `isolation: "worktree"`，推送或开 PR 只在用户的说明要求时才做。`batch` 加入了保存 workflow 的保留名。没有用真实模型跑过一次完整的 batch：验证只到“skill 全文和说明按预期送到模型”。
+
+验证（证据在 `%TEMP%\pi-cockpit-r0\`）：
+
+| 检查 | 结果 |
+| --- | --- |
+| 完整回归 | **203/203**，两个 HUD PASS，EXIT 0；phase5-final-full.log |
+| 期 5 定向 | session-agent 14/14、batch 2/2、Herdr 执行器与子进程定义 26/26、parent-wake 5/5、result-delivery 7/7 |
+| 真实 Pi CLI（`scripts/check-session-agent.mts --run`） | 8 项 PASS，EXIT 0；phase5-real-cli-4.log。print/rpc 模式，以及隔离 Core 伪终端里的真实终端界面；原 Core PID 9336 未变 |
+| 类型、diff、打包 | TYPECHECK 0 / DIFF 0 / PACK 0，144 files；phase5-package.log |
+
+期 5 其余三步：
+
+- **5.3 未做。** 本机只有 Windows。而且 `isHerdrAvailable()` 只在 `win32` 返回 true，其他平台一律走进程内后端：非 Windows 的 Herdr 后端是未实现，不只是未验证。
+- **5.4 评估结论：可以退役，等用户确认后执行。** `pi-herdr-agents@3.12.1` 现在以 `extensions: []` 安装，只提供它的 skill；`compat/herdr` 在 Windows Core 内直接返回，在其他环境加载该包的原始 factory，而它注册的委派工具又被 suite 按来源撤下。也就是说它在任何环境都不再承担委派，剩下的只有一个指向已停用后端的 skill，会误导模型。退役步骤：从用户设置的 `packages` 去掉 `npm:pi-herdr-agents`、从 `extensions` 去掉 `compat/herdr`，删除 `compat/herdr/` 和 `tests/agents/routing/herdr-compat.test.mts`，保留 `tool-provenance.ts` 里的来源条目，这样仍装着旧包的机器上它的工具照样被撤下。这会改用户的全局设置并卸载一个已装的包，所以没有自行执行。若用户还在用该包与委派无关的功能（如它的 Herdr 侧栏插件），则只删 `compat/herdr` 并保留包。
+- **5.5 评估结论：三个字段继续忽略。**
+
+| 字段 | 在 Pi 1.6.0 上怎么做 | 为什么现在不做 |
+| --- | --- | --- |
+| `mcpServers` | `pi.registerMcpServer()` 可以只为当前会话注册服务器；进程内子会话已加载 MCP 扩展，Herdr 子进程可经启动 artifact 传配置 | 内联服务器会给子 agent 父会话没有的工具，违反“子 agent 的工具不超出父会话活动工具”这条边界。只允许按名引用父会话已有的服务器则等于现状。需要用户先决定是否放开这条边界 |
+| `memory` | 每个定义一个目录加一段系统提示，启动时读入 `MEMORY.md` 的开头 | Claude Code 会为此自动打开读写工具，这同样会超出定义的 `tools`；做的话只能在已有工具内读写。没有使用需求 |
+| `autoCompactWindow` | 子会话扩展在 `turn_end` 按 `ctx.getContextUsage()` 调 `ctx.compact()`，两个后端都能用 | 没有使用需求；Pi 自己的 `compaction.reserveTokens` 已按模型生效 |
+
+期 4 之后列出的剩余项仍未完成：真实 Herdr 下的 workflow 视图键盘系统检查、两后端各三个 teammate 的完整任务/关闭系统检查、主会话 worktree native switching 全系统验收、单份参数化 executor 合约、父进程重启后的监控恢复。
 
 ## 6. 测试
 

@@ -29,7 +29,7 @@ export interface LaunchParameters {
 	agent?: string; cwd?: string; model?: string; thinking?: string; tools?: string;
 	systemPrompt?: string; interactive?: boolean;
 	kind?: AgentKind; depth?: number; maxDepth?: number; agentId?: string; maxTurns?: number; omitContextFiles?: boolean; skills?: string[];
-	team?: TeamContext; teamMemberName?: string;
+	team?: TeamContext; teamMemberName?: string; sessionDefinitions?: string;
 }
 
 /** The suite receives completion once the monitor confirms exit. */
@@ -97,6 +97,7 @@ export function createLauncher(extensionApi: ExtensionAPI, runtimeFor: (context:
 		const child: HerdrLaunch = {
 			version: 2, kind: previous?.kind ?? parameters.kind ?? "subagent", depth: previous?.depth ?? parameters.depth ?? 1,
 			maxDepth: previous?.maxDepth ?? parameters.maxDepth, agentId: previous?.agentId ?? parameters.agentId,
+			sessionDefinitions: previous?.sessionDefinitions ?? parameters.sessionDefinitions,
 			team: previous?.team ?? parameters.team, teamMemberName: previous?.teamMemberName ?? parameters.teamMemberName,
 			omitContextFiles: previous?.omitContextFiles ?? parameters.omitContextFiles, skills: previous?.skills ?? parameters.skills,
 			maxTurns: previous?.maxTurns ?? parameters.maxTurns, id, name: parameters.name, cwd, agentDir: getAgentDir(), cliPath,
