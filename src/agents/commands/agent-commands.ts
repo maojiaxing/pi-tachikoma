@@ -40,11 +40,14 @@ export function registerAgentCommands(extensionApi: ExtensionAPI, suite: AgentSu
 		description: "查看 agent 的执行后端",
 		handler: async (_arguments, context) => {
 			const label = (backend: string): string => backend === "herdr" ? "Herdr 终端" : "进程内";
+			// A tool list given on the command line, or a role's own, can leave the Agent tool out.
+			const agentToolActive = extensionApi.getActiveTools().includes("Agent");
 			context.ui.notify([
 				`子 agent 和 teammate：${label(suite.backendFor("subagent"))}`,
 				`fork 和 workflow 内的 agent：${label(suite.backendFor("fork"))}`,
 				`设置 agents.backend：${suite.settings.backend}；Herdr 后端${suite.backends.herdrAvailable ? "可用" : "不可用（不是 Windows Herdr Core 终端）"}`,
-			].join("\n"), "info");
+				`Agent 工具：${agentToolActive ? "已启用" : "未启用（被当前会话的工具设置排除，不会自动开启）"}`,
+			].join("\n"), agentToolActive ? "info" : "warning");
 		},
 	});
 }

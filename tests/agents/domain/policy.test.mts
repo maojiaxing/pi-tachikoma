@@ -36,11 +36,11 @@ test("an agent at the depth limit may not spawn", () => {
 });
 
 test("settings come from the environment, then Pi's cockpit.agents block, then defaults", () => {
-	assert.deepEqual(readAgentSettings({}), { suiteEnabled: false, backend: "auto", maxDepth: DEFAULT_MAX_DEPTH, maxConcurrentAgents: DEFAULT_MAX_CONCURRENT_AGENTS, modelAliases: {} });
+	assert.deepEqual(readAgentSettings({}), { backend: "auto", maxDepth: DEFAULT_MAX_DEPTH, maxConcurrentAgents: DEFAULT_MAX_CONCURRENT_AGENTS, modelAliases: {} });
 	const stored = { cockpit: { agents: { backend: "in-process", maxDepth: 2, maxConcurrentAgents: 5, modelAliases: { fast: "local/small", broken: "no-slash" } } } };
-	assert.deepEqual(readAgentSettings({}, stored), { suiteEnabled: false, backend: "in-process", maxDepth: 2, maxConcurrentAgents: 5, modelAliases: { fast: "local/small" } });
-	const environment = { PI_COCKPIT_AGENT_SUITE: "1", PI_COCKPIT_AGENT_BACKEND: "herdr", PI_COCKPIT_MAX_SUBAGENT_DEPTH: "1", PI_COCKPIT_MAX_CONCURRENT_SUBAGENTS: "not-a-number" };
-	assert.deepEqual(readAgentSettings(environment, stored), { suiteEnabled: true, backend: "herdr", maxDepth: 1, maxConcurrentAgents: 5, modelAliases: { fast: "local/small" } });
+	assert.deepEqual(readAgentSettings({}, stored), { backend: "in-process", maxDepth: 2, maxConcurrentAgents: 5, modelAliases: { fast: "local/small" } });
+	const environment = { PI_COCKPIT_AGENT_BACKEND: "herdr", PI_COCKPIT_MAX_SUBAGENT_DEPTH: "1", PI_COCKPIT_MAX_CONCURRENT_SUBAGENTS: "not-a-number" };
+	assert.deepEqual(readAgentSettings(environment, stored), { backend: "herdr", maxDepth: 1, maxConcurrentAgents: 5, modelAliases: { fast: "local/small" } });
 });
 
 test("subagents follow the environment, while forks and workflow agents always run in process", () => {

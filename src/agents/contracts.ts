@@ -86,7 +86,7 @@ export type AgentEvent =
 	| { type: "state"; state: AgentState }
 	| { type: "activity"; activity: string }
 	| { type: "tool"; toolName: string }
-	| { type: "usage"; tokenCount: number }
+	| { type: "usage"; tokenCount: number; toolCount?: number }
 	| { type: "session"; sessionFile: string };
 
 export interface AgentMessage {
@@ -103,7 +103,10 @@ export interface AgentHandle {
 	deliver(message: AgentMessage): Promise<void>;
 	/** Ends the current turn and keeps the agent. */
 	interrupt(): Promise<void>;
-	/** Ends the agent. Resolves once its exit is confirmed. */
+	/**
+	 * Ends the agent. Resolves once its exit is confirmed. For an agent whose process was never confirmed
+	 * to exist it resolves once the stop is recorded, and `settled` follows if the process ever appears.
+	 */
 	stop(): Promise<void>;
 	readonly settled: Promise<AgentOutcome>;
 	onEvent(listener: (event: AgentEvent) => void): () => void;

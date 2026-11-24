@@ -13,8 +13,8 @@ if (process.platform !== "win32" || !process.argv.includes("--run")) {
 	process.exit(0);
 }
 const packages = join(homedir(), ".pi", "agent", "npm", "node_modules");
-const externalPaths = [join(packages, "pi-herdr-agents"), join(packages, "@tintinweb", "pi-subagents")];
-for (const path of externalPaths) assert.ok(existsSync(join(path, "package.json")), "both existing backend packages must already be installed");
+const externalPaths = [join(packages, "pi-herdr-agents")];
+for (const path of externalPaths) assert.ok(existsSync(join(path, "package.json")), "the existing Herdr package must already be installed");
 const harness = createTestHarness();
 const previousEnvironment = { ...process.env };
 const previousDirectory = process.cwd();
@@ -39,11 +39,13 @@ try {
 	runtime = new sdk.AgentSessionRuntime(session, services, async () => { throw new Error("replacement not used"); });
 	await session.bindExtensions({ mode: "print", onError: (error) => assert.fail(error.error) });
 	const active = session.getActiveToolNames();
-	assert.ok(active.includes("core_subagent"));
-	assert.ok(!active.includes("Agent"));
+	assert.ok(active.includes("Agent"));
+	assert.ok(active.includes("SendMessage"));
+	assert.ok(active.includes("TaskStop"));
+	assert.ok(active.includes("ListAgents"));
+	assert.ok(!active.some((name) => name.startsWith("core_subagent")));
 	assert.ok(!active.includes("SubagentWorkflow"));
 	assert.ok(!active.includes("subagent"));
-	assert.ok(session.getAllTools().some((tool) => tool.name === "Agent"), "the existing pi-subagents package stays loaded, not replaced");
 	const cliManifest: { bin: { pi: string } } = JSON.parse(readFileSync(join(sdk.getPackageDir(), "package.json"), "utf8"));
 	const executeFile = promisify(execFile);
 	const cliInvocation = executeFile(process.execPath, [join(sdk.getPackageDir(), cliManifest.bin.pi), "--offline", "--no-approve", "--no-extensions", ...externalPaths.flatMap((path) => ["-e", path]), "-e", fileURLToPath(harness.copyExtension("cli-agents.ts", "agents.ts")), "--no-skills", "--no-context-files", "--mode", "rpc", "--no-session"], {
@@ -65,7 +67,7 @@ try {
 	const sentinelExtension = join(harness.directory, "unrelated-resource.ts");
 	writeFileSync(sentinelExtension, 'export default function (api) { api.registerCommand("coexistence-sentinel", { description: "fixture", handler: async () => {} }); }');
 	writeFileSync(join(agentDirectory, "settings.json"), JSON.stringify({
-		packages: [{ source: "npm:pi-herdr-agents", extensions: [] }, "npm:@tintinweb/pi-subagents"],
+		packages: [{ source: "npm:pi-herdr-agents", extensions: [] }],
 		extensions: [compatibilityDirectory, fileURLToPath(harness.copyExtension("filtered-agents.ts", "agents.ts")), sentinelExtension],
 		defaultProvider: "coexistence", defaultModel: "fixture", defaultProjectTrust: "never", cacheWarming: "off", quietStartup: true, lastChangelogVersion: "1.6.0",
 	}));
@@ -81,9 +83,9 @@ try {
 	const filtered = await sdk.createAgentSessionFromServices({ services: filteredServices, sessionManager: sdk.SessionManager.inMemory(harness.directory), model: filteredModel });
 	runtime = new sdk.AgentSessionRuntime(filtered.session, filteredServices, async () => { throw new Error("replacement not used"); });
 	await filtered.session.bindExtensions({ mode: "print", onError: (error) => assert.fail(error.error) });
-	assert.ok(filtered.session.getActiveToolNames().includes("core_subagent"));
-	assert.ok(filtered.session.getAllTools().some((tool) => tool.name === "Agent"));
-	assert.ok(!filtered.session.getActiveToolNames().includes("Agent"));
+	assert.ok(filtered.session.getActiveToolNames().includes("Agent"));
+	assert.ok(!filtered.session.getActiveToolNames().some((name) => name.startsWith("core_subagent")));
+	assert.ok(!filtered.session.getAllTools().some((tool) => tool.name === "SubagentWorkflow"));
 	const filteredCli = executeFile(process.execPath, [join(sdk.getPackageDir(), cliManifest.bin.pi), "--offline", "--no-approve", "--no-context-files", "--mode", "rpc", "--no-session", "--model", "coexistence/fixture"], {
 		cwd: harness.directory, env: process.env, encoding: "utf8", timeout: 30_000, windowsHide: true,
 	});
@@ -95,8 +97,8 @@ try {
 	assert.equal(commands?.success, true);
 	assert.ok(commands.data?.commands.some((command) => command.name === "agent-backend"));
 	assert.ok(commands.data?.commands.some((command) => command.name === "coexistence-sentinel"));
-	console.log("PASS: the compatibility configuration starts the real Pi CLI (exit 0), preserves unrelated resources and old-package skills, and exposes built-in Core while gating pi-subagents.");
-	console.log("Global settings and installed third-party sources remain unchanged; activation requires the documented two-field configuration patch.");
+	console.log("PASS: the real Pi CLI starts without tintinweb, preserves unrelated resources and Herdr skills, and exposes the unified agent tools.");
+	console.log("Global settings and installed third-party sources remain unchanged by this check.");
 } finally {
 	await runtime?.dispose();
 	process.chdir(previousDirectory);

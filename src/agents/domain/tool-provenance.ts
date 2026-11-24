@@ -1,21 +1,22 @@
-/** Shared agent package provenance; generic tool names never grant backend ownership. */
+/** Which delegation package a tool comes from. Ownership follows the package, never a tool's name. */
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { FORMER_COMPAT_PACKAGE_NAME, FORMER_PACKAGE_NAME } from "../../shared/legacy-names.ts";
 
-export type DelegationPackage = "herdr" | "subagents" | "core";
+export type DelegationPackage = "herdr" | "subagents" | "cockpit";
 type ToolInfo = ReturnType<ExtensionAPI["getAllTools"]>[number];
 
+/** This package, and the other packages that register delegation tools. */
 export const DELEGATION_PACKAGES = {
-	core: { packageName: "pi-cockpit", label: "内置 Windows Core", launchTool: "core_subagent" },
-	herdr: { packageName: "pi-herdr-agents", label: "Pi Herdr Agents", launchTool: "subagent" },
-	subagents: { packageName: "@tintinweb/pi-subagents", label: "pi-subagents", launchTool: "Agent" },
+	cockpit: { packageName: "pi-cockpit" },
+	herdr: { packageName: "pi-herdr-agents" },
+	subagents: { packageName: "@tintinweb/pi-subagents" },
 } as const;
 
 function delegationPackageForName(packageName: unknown): DelegationPackage | undefined {
 	// Existing sessions and saved resource metadata can still carry the former package names.
-	if (packageName === DELEGATION_PACKAGES.core.packageName || packageName === FORMER_PACKAGE_NAME) return "core";
+	if (packageName === DELEGATION_PACKAGES.cockpit.packageName || packageName === FORMER_PACKAGE_NAME) return "cockpit";
 	if (packageName === DELEGATION_PACKAGES.herdr.packageName || packageName === "pi-cockpit-herdr-compat" || packageName === FORMER_COMPAT_PACKAGE_NAME) return "herdr";
 	if (packageName === DELEGATION_PACKAGES.subagents.packageName) return "subagents";
 	return undefined;

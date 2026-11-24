@@ -20,8 +20,6 @@ export const REFRESH_ERROR_ENTRY_TYPE = "pi-context-meter:refresh-error";
 
 /** Widget key of the child list an older load drew above the editor; cleared on session start. */
 export const FORMER_AGENT_WIDGET_KEY = "pi-context-meter-core-agents";
-/** System prompt section describing the selected agent backend. */
-export const AGENT_PROMPT_SECTION = "pi_context_meter_agents";
 /** Global symbol marking an editor class whose top border is already patched. */
 export const EDITOR_PATCH_SYMBOL_KEY = "pi-context-meter:patched-editor-top-border";
 

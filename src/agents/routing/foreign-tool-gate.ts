@@ -8,7 +8,7 @@ export function registerForeignToolGate(extensionApi: ExtensionAPI): void {
 	let warned = false;
 	const foreignOwner = (tool: ToolInfo | undefined): DelegationPackage | undefined => {
 		const owner = tool ? delegationPackageForSource(tool.sourceInfo) : undefined;
-		return owner === "core" ? undefined : owner;
+		return owner === "cockpit" ? undefined : owner;
 	};
 	const withdraw = (activeTools = extensionApi.getActiveTools()): string[] => {
 		const tools = new Map(extensionApi.getAllTools().map((tool) => [tool.name, tool]));

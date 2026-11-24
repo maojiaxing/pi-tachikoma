@@ -1,0 +1,144 @@
+/** A parent Pi session for tests of the agent suite: real SDK, scripted local provider, no account calls. */
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import type { TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
+import type { AssistantMessage, AssistantMessageEventStream, Context, ToolCall } from "@earendil-works/pi-ai";
+import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
+import { createTestHarness } from "./harness.mts";
+
+/**
+ * How the scripted provider behaves:
+ * - The parent model calls the tools queued with `call()`, then answers PARENT_ACK.
+ * - An agent answers `AGENT_REPLY <request number>: <end of its last user text>`.
+ * - An agent whose task contains WAIT holds its answer until `releaseWaiting()`.
+ * - An agent whose task contains DELEGATE first tries to call the Agent tool itself.
+ */
+const AGENT_MARKER = "You are a delegated agent";
+type SessionMessage = import("@earendil-works/pi-coding-agent").AgentSession["messages"][number];
+
+export function textOf(content: unknown): string {
+	if (typeof content === "string") return content;
+	return Array.isArray(content) ? content.map((part) => (part as { text?: string }).text ?? "").join("") : "";
+}
+
+export async function waitFor(condition: () => boolean, description: string, timeoutMs = 15_000): Promise<void> {
+	const deadline = Date.now() + timeoutMs;
+	while (!condition()) {
+		if (Date.now() > deadline) throw new Error(`Timed out waiting for ${description}`);
+		await new Promise((resolve) => setTimeout(resolve, 20));
+	}
+}
+
+export interface SuiteFixtureOptions {
+	environment?: Record<string, string>;
+	/** The UI host the session is bound to. A terminal UI is the default; "rpc" takes plain text only. */
+	mode?: "tui" | "rpc";
+	/** Tools the session starts with, as with `--tools`. */
+	tools?: string[];
+	/** What Pi reports for the project's trust. Left out, Pi's own default applies. */
+	projectTrusted?: boolean;
+}
+
+/** A parent session with the agents extension loaded, a scripted local provider, and agents that run in process. */
+export async function createSuiteFixture(testContext: TestContext, options: SuiteFixtureOptions = {}) {
+	const harness = createTestHarness();
+	const previousEnvironment = { ...process.env };
+	for (const name of ["HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SOCKET", "HERDR_ENV"]) delete process.env[name];
+	Object.assign(process.env, { PI_CODING_AGENT_DIR: join(harness.directory, "agent"), PI_OFFLINE: "1", ...options.environment });
+	const sdk: typeof import("@earendil-works/pi-coding-agent") = await import(harness.moduleUrl("@earendil-works/pi-coding-agent"));
+	const ai: typeof import("@earendil-works/pi-ai") = await import(harness.moduleUrl("@earendil-works/pi-ai"));
+	const extensionPath = fileURLToPath(harness.copyExtension("agents.ts", "agents.ts"));
+	let nextCalls: Array<{ name: string; parameters: ToolCall["arguments"] }> = [];
+	/** What each agent request saw: the user texts and tool results of its conversation. */
+	const agentRequests: Array<{ userTexts: string[]; toolResultTexts: string[] }> = [];
+	const parentSystemPrompts: string[] = [];
+	let releaseWaiting: () => void = () => {};
+	const waiting = new Promise<void>((resolve) => { releaseWaiting = resolve; });
+	const usage = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+	const settingsManager = sdk.SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false }, cacheWarming: "off", defaultProjectTrust: "never" },
+		options.projectTrusted === undefined ? undefined : { projectTrusted: options.projectTrusted });
+	const services = await sdk.createAgentSessionServices({ cwd: harness.directory, agentDir: process.env.PI_CODING_AGENT_DIR, settingsManager, resourceLoaderOptions: {
+		additionalExtensionPaths: [extensionPath],
+		noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
+		extensionFactories: [(api) => {
+			api.registerProvider("suite-fixture", {
+				apiKey: "disposable-suite-fixture", api: "openai-completions", baseUrl: "https://example.invalid",
+				models: [{ id: "fixture", name: "fixture", reasoning: false, input: ["text" as const], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 65536, maxTokens: 512 }],
+				streamSimple(model, context: Context, options): AssistantMessageEventStream {
+					const stream = ai.createAssistantMessageEventStream();
+					const reply = (content: AssistantMessage["content"], stopReason: "stop" | "toolUse"): void => {
+						stream.push({ type: "done", reason: stopReason, message: { role: "assistant", api: model.api, provider: model.provider, model: model.id, content, stopReason, timestamp: Date.now(), usage } });
+					};
+					// Pi sends the system prompt as the first message, split into named sections.
+					const systemPrompt = JSON.stringify(context.messages.find((message) => (message as { role: string }).role === "system") ?? "");
+					if (!systemPrompt.includes(AGENT_MARKER)) {
+						parentSystemPrompts.push(systemPrompt);
+						const calls = nextCalls;
+						nextCalls = [];
+						if (calls.length) reply(calls.map((call, index) => ({ type: "toolCall", id: `call-${Date.now()}-${index}`, name: call.name, arguments: call.parameters })), "toolUse");
+						else reply([{ type: "text", text: "PARENT_ACK" }], "stop");
+						return stream;
+					}
+					const userTexts = context.messages.filter((message) => message.role === "user").map((message) => textOf(message.content));
+					const toolResultTexts = context.messages.filter((message) => message.role === "toolResult").map((message) => textOf(message.content));
+					agentRequests.push({ userTexts, toolResultTexts });
+					const answer = (): void => reply([{ type: "text", text: `AGENT_REPLY ${agentRequests.length}: ${userTexts.at(-1)?.slice(-40)}` }], "stop");
+					// An agent told to delegate tries the Agent tool once, then reports what happened.
+					if (userTexts.at(-1)?.includes("DELEGATE") && !toolResultTexts.length) reply([{ type: "toolCall", id: "nested-agent", name: "Agent", arguments: { description: "nested", prompt: "nested" } }], "toolUse");
+					else if (!userTexts.at(-1)?.includes("WAIT")) answer();
+					else {
+						let ended = false;
+						options?.signal?.addEventListener("abort", () => {
+							if (ended) return;
+							ended = true;
+							stream.push({ type: "error", reason: "aborted", error: { role: "assistant", api: model.api, provider: model.provider, model: model.id, content: [], stopReason: "aborted", timestamp: Date.now(), usage } });
+						});
+						void waiting.then(() => { if (!ended) { ended = true; answer(); } });
+					}
+					return stream;
+				},
+			});
+		}],
+	} });
+	assert.deepEqual(services.resourceLoader.getExtensions().errors, []);
+	const model = services.modelRuntime.getModel("suite-fixture", "fixture");
+	assert.ok(model);
+	const { session } = await sdk.createAgentSessionFromServices({ services, model, thinkingLevel: "off", ...(options.tools ? { tools: options.tools } : {}), sessionManager: sdk.SessionManager.create(harness.directory, join(harness.directory, "parents")) });
+	const notifications: string[] = [];
+	/** Widget content by key, as the UI host last received it. */
+	const widgets = new Map<string, unknown>();
+	const uiContext = new Proxy({
+		notify(message: string) { notifications.push(message); },
+		setWidget(key: string, content: unknown) { if (content === undefined) widgets.delete(key); else widgets.set(key, content); },
+	} as ExtensionUIContext, { get: (target, key) => Reflect.get(target, key) ?? (() => {}) });
+	const extensionErrors: string[] = [];
+	await session.bindExtensions({ mode: options.mode ?? "tui", uiContext, onError: (error) => { extensionErrors.push(error.error); } });
+	testContext.after(async () => {
+		releaseWaiting();
+		await session.abort().catch(() => {});
+		session.dispose();
+		for (const name of Object.keys(process.env)) if (!(name in previousEnvironment)) delete process.env[name];
+		Object.assign(process.env, previousEnvironment);
+		harness.dispose();
+	});
+	const toolResults = (toolName: string): Array<Extract<SessionMessage, { role: "toolResult" }>> =>
+		session.messages.filter((message): message is Extract<SessionMessage, { role: "toolResult" }> => message.role === "toolResult" && message.toolName === toolName);
+	const resultMessages = (): Array<Extract<SessionMessage, { role: "custom" }>> =>
+		session.messages.filter((message): message is Extract<SessionMessage, { role: "custom" }> => message.role === "custom" && message.customType === "pi-cockpit:agent-result");
+	/** Has the parent model call the given tools in one turn. */
+	const call = async (...calls: Array<{ name: string; parameters: ToolCall["arguments"] }>): Promise<void> => {
+		nextCalls = calls;
+		await session.prompt("go");
+	};
+	return {
+		harness, session, call, toolResults, resultMessages, agentRequests, parentSystemPrompts, extensionErrors, notifications, widgets, releaseWaiting,
+		activeTools: () => session.getActiveToolNames(),
+		/** Runs a slash command and returns what it told the user. */
+		async command(text: string): Promise<string> {
+			const before = notifications.length;
+			await session.prompt(text);
+			return notifications.slice(before).join("\n");
+		},
+	};
+}

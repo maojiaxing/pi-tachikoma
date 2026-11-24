@@ -25,7 +25,7 @@ export function registerAgentTool(extensionApi: ExtensionAPI, suite: AgentSuite)
 			const { record } = result;
 			if (result.launched) {
 				return {
-					content: [{ type: "text", text: `Agent "${record.name}" (${record.id}) is running in the background. Its result arrives as a message when it finishes; do not poll or guess it. Address it as "${record.id}" in SendMessage or TaskStop.` }],
+					content: [{ type: "text", text: `Agent "${record.name}" (${record.id}) is running in the background. Its result arrives as a message when it finishes; do not poll or guess it, and do not launch a replacement for it. Address it as "${record.id}" in SendMessage or TaskStop.` }],
 					details: { status: "async_launched", agentId: record.id, name: record.name, agentType: record.definitionName, description: record.description, prompt: parameters.prompt, outputFile: record.outputFile, resolvedModel: record.model, backend: record.backend },
 				};
 			}

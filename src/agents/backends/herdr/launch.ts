@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getAgentDir, getPackageDir, SessionManager,
 	type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { AgentKind } from "../../contracts.ts";
 import { discoverDefinitions } from "../../domain/definitions.ts";
 import { delegationPackageForSource } from "../../domain/tool-provenance.ts";
 import { createCredentialBootstrap, type HerdrRuntimeAuth } from "./credential-bootstrap.ts";
@@ -17,15 +18,18 @@ import { ownedTerminal } from "./terminal-ownership.ts";
 import { TERMINAL_OWNER_LABEL } from "../../../shared/legacy-names.ts";
 
 /** Lifecycle tools every child receives in addition to its bounded tool set. */
-export const CONTROL_TOOLS = ["core_subagent_done", "core_caller_ping"];
+export const CONTROL_TOOLS = ["core_subagent_done"];
+/** Control tools of earlier versions. A session stored back then lists them, and they must not count as requested tools on resume. */
+const RETIRED_CONTROL_TOOLS = ["core_caller_ping"];
 
 export interface LaunchParameters {
 	name: string; task: string;
 	agent?: string; cwd?: string; model?: string; thinking?: string; tools?: string;
 	systemPrompt?: string; interactive?: boolean;
+	kind?: AgentKind; depth?: number; maxTurns?: number;
 }
 
-/** Present when the unified agent suite starts the child instead of a core_* tool. */
+/** The suite receives completion once the monitor confirms exit. */
 export interface SuiteLaunchOptions {
 	onOutcome: (outcome: HerdrOutcome) => void;
 }
@@ -59,7 +63,7 @@ export function createLauncher(extensionApi: ExtensionAPI, runtimeFor: (context:
 		if (!existsSync(cwd) || !statSync(cwd).isDirectory()) throw new Error(`Child working directory does not exist: ${cwd}`);
 		const toolOwners = new Map(extensionApi.getAllTools().map((tool) => [tool.name, delegationPackageForSource(tool.sourceInfo)]));
 		const activeTools = extensionApi.getActiveTools().filter((name) => toolOwners.get(name) === undefined);
-		const requestedTools = previous?.tools.filter((name) => !CONTROL_TOOLS.includes(name))
+		const requestedTools = previous?.tools.filter((name) => !CONTROL_TOOLS.includes(name) && !RETIRED_CONTROL_TOOLS.includes(name))
 			?? (parameters.tools?.split(",") ?? definition?.tools)?.map((name) => name.trim()).filter(Boolean) ?? activeTools;
 		if (requestedTools.some((name) => !activeTools.includes(name))) throw new Error("Child tools cannot widen the parent's active tool policy");
 		const packageDirectory = getPackageDir();
@@ -86,7 +90,8 @@ export function createLauncher(extensionApi: ExtensionAPI, runtimeFor: (context:
 		const taskName = parameters.name.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 9);
 		const resourceName = `picm-${taskName ? `${taskName}-` : ""}${id.slice(0, 8)}-${id.slice(-8)}`;
 		const child: HerdrLaunch = {
-			version: 1, id, name: parameters.name, cwd, agentDir: getAgentDir(), cliPath,
+			version: 2, kind: previous?.kind ?? parameters.kind ?? "subagent", depth: previous?.depth ?? parameters.depth ?? 1,
+			maxTurns: previous?.maxTurns ?? parameters.maxTurns, id, name: parameters.name, cwd, agentDir: getAgentDir(), cliPath,
 			ownerSessionId: runtime.id, binding: runtime.binding, resourceName,
 			childExtensionPath: fileURLToPath(new URL("./child/extension.ts", import.meta.url)),
 			sessionFile: childSession, taskFile: join(directory, "task.md"), resultFile: join(directory, "result.json"), activityFile: join(directory, "activity.json"),
@@ -115,7 +120,8 @@ export function createLauncher(extensionApi: ExtensionAPI, runtimeFor: (context:
 		try {
 			const response: unknown = JSON.parse(await runHc(runtime, [
 				"run", "--json", "--bg", "--no-notify", "--parent", parentAddress, "--outlive-parent", "--cwd", cwd,
-				"--name", run.resourceName, "--label", `${TERMINAL_OWNER_LABEL}=${id}`, "--",
+				"--name", run.resourceName, "--label", `${TERMINAL_OWNER_LABEL}=${id}`,
+				"--label", `cockpit_kind=${child.kind}`, "--label", `cockpit_name=${child.name}`, "--",
 				// Node 24 on Windows races V8 background task teardown after fetch (#61999).
 				// Disable V8 background tasks only in this child; async I/O and other children remain concurrent.
 				process.execPath, "--single-threaded", "--experimental-strip-types", fileURLToPath(new URL("./child/main.ts", import.meta.url)), metadataPath,

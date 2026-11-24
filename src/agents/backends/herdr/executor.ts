@@ -5,7 +5,7 @@ import { appendInbox, formatAgentMessage, takeInbox } from "../../domain/mailbox
 import { missingTerminal, nativeBinding, runHc } from "./hc-cli.ts";
 import { createLauncher } from "./launch.ts";
 import { startMonitor } from "./monitor.ts";
-import type { HerdrOutcome } from "./protocol.ts";
+import { isRecord, readJson, type HerdrOutcome } from "./protocol.ts";
 import { readResumableLaunch } from "./resume.ts";
 import { runtimes, type HerdrRun, type HerdrRuntime } from "./run-state.ts";
 import { ownedTerminal } from "./terminal-ownership.ts";
@@ -49,6 +49,13 @@ export function createHerdrHost(extensionApi: ExtensionAPI) {
 }
 
 const STATE_POLL_INTERVAL_MS = 1000;
+/** Monitor statuses that are not agent states, worded for the task list. */
+const STATUS_ACTIVITIES: Record<string, string> = {
+	"launch unconfirmed": "启动未确认",
+	"inspection unavailable": "暂时无法查询状态",
+	cancelling: "正在停止",
+	finalizing: "正在收尾",
+};
 
 /** What the monitor's status text means for the suite. Transitional texts keep the previous state. */
 function stateOf(status: string): AgentState | undefined {
@@ -63,7 +70,7 @@ function outcomeOf(outcome: HerdrOutcome): AgentOutcome {
 	const exit = { exitConfirmed: outcome.exitConfirmed === true, exitCode: outcome.exitCode };
 	if (outcome.status === "cancelled") return { status: "stopped", text: outcome.summary, ...exit };
 	// A child that asked its caller for help ended its run; the question is its result.
-	if (outcome.status === "completed" || outcome.status === "ping") return { status: "completed", text: outcome.summary, ...exit };
+	if (outcome.status === "completed" || outcome.status === "ping") return { status: "completed", text: outcome.summary, partial: outcome.partial, ...exit };
 	return { status: "failed", text: "", error: outcome.summary, ...exit };
 }
 
@@ -78,9 +85,13 @@ export class HerdrHandle implements AgentHandle {
 	private run: HerdrRun | undefined;
 	private pollTimer: ReturnType<typeof setInterval> | undefined;
 	private lastState: AgentState | undefined;
+	private readonly previousToolCount: number;
+	private readonly previousTokenCount: number;
 
-	constructor(id: string) {
+	constructor(id: string, previousToolCount = 0, previousTokenCount = 0) {
 		this.id = id;
+		this.previousToolCount = previousToolCount;
+		this.previousTokenCount = previousTokenCount;
 		this.settled = new Promise((resolve) => { this.resolveSettled = resolve; });
 	}
 
@@ -93,16 +104,34 @@ export class HerdrHandle implements AgentHandle {
 		this.runtime = runtime;
 		this.run = run;
 		this.emit({ type: "session", sessionFile: run.launch.sessionFile });
-		this.pollTimer = setInterval(() => {
+		let lastStatus: string | undefined;
+		let statusShown = false;
+		const report = (): void => {
+			this.reportActivity();
+			if (run.status === lastStatus) return;
+			lastStatus = run.status;
 			const state = stateOf(run.status);
-			if (state && state !== this.lastState) this.emit({ type: "state", state: this.lastState = state });
-		}, STATE_POLL_INTERVAL_MS);
+			if (!state) {
+				// A status without a state of its own, such as an unconfirmed launch, is shown as what the agent is doing.
+				statusShown = true;
+				this.emit({ type: "activity", activity: STATUS_ACTIVITIES[run.status] ?? run.status });
+				return;
+			}
+			if (state !== this.lastState) this.emit({ type: "state", state: this.lastState = state });
+			if (statusShown) {
+				statusShown = false;
+				this.emit({ type: "activity", activity: "" });
+			}
+		};
+		report();
+		this.pollTimer = setInterval(report, STATE_POLL_INTERVAL_MS);
 		this.pollTimer.unref();
 	}
 
 	/** Called by the monitor once Core has confirmed the child's exit. */
 	complete(outcome: HerdrOutcome): void {
 		if (this.pollTimer) clearInterval(this.pollTimer);
+		this.reportActivity();
 		const unreadMessages = this.run?.launch.inboxFile ? takeInbox(this.run.launch.inboxFile) : [];
 		this.resolveSettled({ ...outcomeOf(outcome), ...(unreadMessages.length ? { unreadMessages } : {}) });
 	}
@@ -133,6 +162,7 @@ export class HerdrHandle implements AgentHandle {
 	async stop(): Promise<void> {
 		const { runtime, run } = this.bound();
 		if (!run.outcome) {
+			const previous = { cancelled: run.cancelled, status: run.status };
 			run.cancelled = true;
 			run.status = "cancelling";
 			try {
@@ -142,15 +172,33 @@ export class HerdrHandle implements AgentHandle {
 					await runHc(runtime, ["kill", terminal.address]);
 				}
 			} catch (error) {
-				// An unconfirmed launch has no terminal yet; the monitor ends it once its identity is known.
-				if (run.terminal || !missingTerminal(error)) throw error;
+				if (run.terminal || !missingTerminal(error)) {
+					// A refused stop has no lasting effect: the child is not ended later behind the caller's back.
+					if (!run.cancellationDispatched) Object.assign(run, previous);
+					throw error;
+				}
+				// An unconfirmed launch has no terminal to end. The monitor ends the child if it ever appears; there is nothing to wait for now.
+				return;
 			}
 		}
 		await this.settled;
 	}
 
+	private reportActivity(): void {
+		if (!this.run) return;
+		try {
+			const activity = readJson(this.run.launch.activityFile);
+			if (!isRecord(activity) || activity.id !== this.run.launch.id) return;
+			if (typeof activity.toolCount === "number" && typeof activity.tokenCount === "number") {
+				this.emit({ type: "usage", toolCount: this.previousToolCount + activity.toolCount, tokenCount: this.previousTokenCount + activity.tokenCount });
+			}
+			if (typeof activity.activity === "string") this.emit({ type: "activity", activity: activity.activity });
+		} catch { /* The child has not published activity yet. */ }
+	}
+
 	private emit(event: AgentEvent): void {
-		if (event.type === "state" || event.type === "session") this.replayed.set(event.type, event);
+		// Everything but a tool call describes the present, so the latest of each kind is enough for a late listener.
+		if (event.type !== "tool") this.replayed.set(event.type, event);
 		for (const listener of [...this.listeners]) listener(event);
 	}
 
@@ -175,14 +223,14 @@ export function createHerdrExecutor(host: ReturnType<typeof createHerdrHost>): A
 			const handle = new HerdrHandle(spec.id);
 			const launched = await host.launch({
 				name: spec.name, task: spec.prompt, model: spec.model, thinking: spec.thinkingLevel, tools: spec.tools.join(","),
-				systemPrompt: spec.instructions, cwd: spec.cwd, interactive: spec.kind === "teammate",
+				systemPrompt: spec.instructions, cwd: spec.cwd, interactive: spec.kind === "teammate", kind: spec.kind, depth: spec.depth, maxTurns: spec.maxTurns,
 			}, context, undefined, { onOutcome: (outcome) => handle.complete(outcome) });
 			return track(handle, context, launched.details.id);
 		},
 		async resume(record, message, context) {
 			if (!record.sessionFile) throw new Error(`Agent ${record.id} has no saved conversation to resume.`);
 			const previous = await readResumableLaunch(host.runtimeFor(context), context.cwd, record.sessionFile);
-			const handle = new HerdrHandle(record.id);
+			const handle = new HerdrHandle(record.id, record.toolCount, record.tokenCount);
 			const launched = await host.launch({ name: record.name, task: formatAgentMessage(message), interactive: record.kind === "teammate" },
 				context, previous, { onOutcome: (outcome) => handle.complete(outcome) });
 			return track(handle, context, launched.details.id);

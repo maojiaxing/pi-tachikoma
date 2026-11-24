@@ -6,6 +6,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { runInChildSessionContext } from "../../../shared/child-session-context.ts";
 import type { ThinkingLevel } from "../../contracts.ts";
+import { AGENT_NOTICE } from "../../domain/agent-notice.ts";
 
 export interface ChildSessionOptions {
 	context: ExtensionContext;
@@ -28,8 +29,6 @@ export interface ChildSession {
 	/** The run was cut off at the definition's turn limit. */
 	turnLimitReached(): boolean;
 }
-
-const AGENT_NOTICE = "You are a delegated agent, not the main conversation. Do the task yourself. Your final message is returned to the caller as your result, so make it a complete report of what you did and found.";
 
 /** Keeps the session inside its tool set, including tools reached indirectly, and counts turns against the limit. */
 function agentPolicy(tools: string[], maxTurns: number | undefined, limit: { reached: boolean }): ExtensionFactory {

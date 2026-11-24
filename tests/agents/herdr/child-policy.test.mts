@@ -9,7 +9,7 @@ import type { AssistantMessage, AssistantMessageEventStream } from "@earendil-wo
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createTestHarness } from "../../support/harness.mts";
 
-async function createChildFixture(testContext: TestContext, task: "policy" | "done" | "done-error" | "auth") {
+async function createChildFixture(testContext: TestContext, task: "policy" | "done" | "done-error" | "auth" | "turn-limit", maxTurns?: number) {
 	const harness = createTestHarness();
 	const sdk: typeof import("@earendil-works/pi-coding-agent") = await import(harness.moduleUrl("@earendil-works/pi-coding-agent"));
 	const ai: typeof import("@earendil-works/pi-ai") = await import(harness.moduleUrl("@earendil-works/pi-ai"));
@@ -31,7 +31,7 @@ async function createChildFixture(testContext: TestContext, task: "policy" | "do
 		childExtensionPath: join(harness.directory, "src", "agents", "backends", "herdr", "child", "extension.ts"),
 		sessionFile, taskFile: join(harness.directory, "task.md"), resultFile,
 		activityFile: join(harness.directory, "activity.json"), model: "core-policy/fixture", thinking: "off",
-		tools: ["read", "probe", "continuation_probe", "core_subagent_done", "core_caller_ping"], autoExit: false, projectTrusted: false,
+		tools: ["read", "probe", "continuation_probe", "core_subagent_done"], autoExit: false, projectTrusted: false, maxTurns,
 	};
 	mkdirSync(launch.agentDir, { recursive: true });
 	writeFileSync(metadataPath, JSON.stringify(launch));
@@ -60,7 +60,7 @@ async function createChildFixture(testContext: TestContext, task: "policy" | "do
 						role: "assistant", api: model.api, provider: model.provider, model: model.id,
 						content: failingContinuation ? [] : task === "auth" ? [{ type: "text", text: "AUTH_OK" }] : task === "done-error"
 							? [{ type: "toolCall", id: "done-before-error", name: "core_subagent_done", arguments: { summary: "Must not hide a later error" } }, { type: "toolCall", id: "nonterminating-sibling", name: "continuation_probe", arguments: {} }]
-							: [{ type: "toolCall", id: `fixture-${task}`, name: task === "done" ? "core_subagent_done" : "probe", arguments: task === "done" ? { summary: "Settled task summary" } : {} }],
+							: [{ type: "toolCall", id: `fixture-${task}-${providerRequests}`, name: task === "done" ? "core_subagent_done" : task === "turn-limit" ? "continuation_probe" : "probe", arguments: task === "done" ? { summary: "Settled task summary" } : {} }],
 						stopReason: failingContinuation ? "error" : task === "auth" ? "stop" : "toolUse", errorMessage: failingContinuation ? "Fixture continuation failed" : undefined, timestamp: Date.now(),
 						usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
 					};
@@ -104,8 +104,31 @@ async function createChildFixture(testContext: TestContext, task: "policy" | "do
 		else process.env.PI_CONTEXT_METER_CORE_RUNTIME_AUTH = previousAuth;
 	});
 	assert.ok(api);
-	return { session, api, resultFile, authFile: join(launch.agentDir, "auth.json"), authChecks, runtimeKey, effects: () => effects, shutdowns: () => shutdowns };
+	return { session, api, resultFile, activityFile: launch.activityFile, requests: () => providerRequests, authFile: join(launch.agentDir, "auth.json"), authChecks, runtimeKey, effects: () => effects, shutdowns: () => shutdowns };
 }
+
+test("Herdr turn limits settle partial results after the current tools finish, with final activity totals", async (testContext) => {
+	const fixture = await createChildFixture(testContext, "turn-limit", 2);
+	await fixture.session.prompt("Keep calling the nonterminating tool");
+	assert.equal(fixture.requests(), 2, "the third model request must not start");
+	const result = JSON.parse(readFileSync(fixture.resultFile, "utf8"));
+	assert.equal(result.status, "completed");
+	assert.equal(result.partial, true);
+	assert.equal(fixture.shutdowns(), 1);
+	const activity = JSON.parse(readFileSync(fixture.activityFile, "utf8"));
+	assert.equal(activity.toolCount, 2);
+	assert.equal(activity.tokenCount, 4);
+	assert.equal(activity.phase, "finalizing");
+});
+
+test("explicit Herdr completion at the turn limit remains a complete result", async (testContext) => {
+	const fixture = await createChildFixture(testContext, "done", 1);
+	await fixture.session.prompt("Complete the task");
+	const result = JSON.parse(readFileSync(fixture.resultFile, "utf8"));
+	assert.equal(result.status, "completed");
+	assert.equal(result.summary, "Settled task summary");
+	assert.notEqual(result.partial, true);
+});
 
 test("restricted Core children block deferred nested tools before any effect", async (testContext) => {
 	const fixture = await createChildFixture(testContext, "policy");

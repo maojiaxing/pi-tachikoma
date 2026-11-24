@@ -14,7 +14,7 @@ pi-cockpit 自己实现一套与 Claude Code 同名同参的工具和命令。�
    - 展示抽象 `AgentPresenter`：怎么把 agent 和 workflow 给用户看，怎么把用户的操作交回核心层。
 3. **两个后端，各自实现这两个抽象**：
    - 进程内后端：用 Pi SDK 的 `createAgentSession()` 执行；用 Pi TUI 里的 agent 面板、转录查看器、workflow 视图展示。
-   - Herdr 后端：用现有的 `hc run` 子进程执行；用 Herdr 侧栏的 agent 树和 panel 切换展示。
+   - Herdr 后端：用现有的 `hc run` 子进程执行；普通子 agent 用侧栏树和 panel 切换展示。Agent Teams 默认主会话在左侧、所有团队子 agent 在右侧同一列纵向拆分显示。
 
 工具和命令只和核心层打交道，不知道后端是谁。Claude Code 的 teammate 也分两种运行和显示方式：in-process 和 split-pane（tmux/iTerm2），由 `teammateMode` 选择 **[CC]**。
 
@@ -443,7 +443,7 @@ audit-routes › Audit › src/routes/admin.ts            运行中 · attempt 2
 
 ### 5.8 Herdr 后端的展示
 
-侧栏树、点击切换 panel、"返回原面板"按钮都已经实现并验证过（见 `herdr-panel-navigation.md`），本方案不改它们的行为。需要补的：
+侧栏树、点击切换 panel、"返回原面板"按钮已经实现并验证过（见 `herdr-panel-navigation.md`）。普通子 agent 保持该展示方式。**Agent Teams 在 Herdr 后端默认采用拆分布局：主会话留在左侧，团队里的所有子 agent 在右侧同一列纵向排列，每个 agent 一个 panel；新增成员追加到右列，关闭成员移除它自己的 panel。** 该规则只适用于 Herdr，进程内后端继续使用 Pi 终端内的列表和查看器；Workflow 也维持进程内展示。需要补的：
 
 - **启动时带上角色信息**：给终端加标签 `cockpit_kind`（subagent / teammate）和 `cockpit_name`，侧栏据此区分 teammate 和普通子 agent。
 - **空闲的 teammate**：终端保持打开（现有的 `interactive` 行为），侧栏显示 idle。

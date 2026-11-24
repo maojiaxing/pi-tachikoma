@@ -80,6 +80,7 @@ export function startMonitor(runtime: HerdrRuntime, run: HerdrRun): void {
 						const truncation = truncateHead(run.outcome.summary, { maxBytes: 16_000, maxLines: 1000 });
 						const truncationNotice = truncation.truncated ? `\n[Result truncated; full summary: ${run.launch.resultFile}]` : "";
 						if (run.onOutcome) run.onOutcome(run.outcome);
+						// A child launched by a version before the unified tools has no receiver; it still reports the way it was started.
 						else runtime.api?.sendMessage({
 							customType: CORE_RESULT_MESSAGE_TYPE, display: true,
 							content: `Core subagent "${run.launch.name}" ${run.outcome.status}.\n\n${truncation.content}${truncationNotice}\n\nSession: ${run.launch.sessionFile}${run.cleanupWarning ?? ""}`,

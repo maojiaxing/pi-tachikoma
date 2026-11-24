@@ -2,10 +2,14 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { isRecord, readLaunch, readOutcome, redactDiagnostic, writeArtifact, type HerdrOutcome, type HerdrChildPhase } from "../protocol.ts";
+import { AGENT_NOTICE } from "../../../domain/agent-notice.ts";
 import { AGENT_MESSAGE_TYPE, formatAgentMessage, takeInbox } from "../../../domain/mailbox.ts";
 import { CHILD_HEADERS_GLOBAL_KEY, CHILD_LAUNCH_ENV, CHILD_RUNTIME_AUTH_ENV } from "../../../../shared/legacy-names.ts";
 
 const INBOX_POLL_INTERVAL_MS = 500;
+
+/** System prompt section that tells the child what it is. */
+const AGENT_PROMPT_SECTION = "pi_cockpit_agent";
 
 interface ChildHeaders { id: string; headers?: Record<string, string | null>; }
 const globalState = globalThis as typeof globalThis & { [CHILD_HEADERS_GLOBAL_KEY]?: ChildHeaders };
@@ -32,12 +36,17 @@ export default async function herdrChildExtension(extensionApi: ExtensionAPI): P
 	extensionApi.on("session_shutdown", (event) => { if (event.reason !== "reload") delete globalState[CHILD_HEADERS_GLOBAL_KEY]; });
 	let published = Boolean(readOutcome(launch.resultFile, launch.id));
 	let pendingOutcome: HerdrOutcome | undefined;
+	let turnCount = 0;
+	let toolCount = 0;
+	let tokenCount = 0;
+	let turnLimitReached = false;
+	let currentActivity = "";
 	const activity = (phase: HerdrChildPhase): void => {
-		writeArtifact(launch.activityFile, { version: 1, id: launch.id, phase, updatedAt: Date.now() });
+		writeArtifact(launch.activityFile, { version: 1, id: launch.id, phase, updatedAt: Date.now(), toolCount, tokenCount, activity: currentActivity });
 	};
-	const publish = (status: HerdrOutcome["status"], summary: string, context: ExtensionContext): void => {
+	const publish = (status: HerdrOutcome["status"], summary: string, context: ExtensionContext, partial?: boolean): void => {
 		if (published) return;
-		writeArtifact(launch.resultFile, { version: 1, id: launch.id, status, summary });
+		writeArtifact(launch.resultFile, { version: 1, id: launch.id, status, summary, partial });
 		published = true;
 		activity("finalizing");
 		context.shutdown();
@@ -61,21 +70,39 @@ export default async function herdrChildExtension(extensionApi: ExtensionAPI): P
 		return selected;
 	};
 	extensionApi.on("session_start", () => { restrictTools(); });
-	extensionApi.on("before_agent_start", (event) => { event.systemPromptOptions.selectedTools = restrictTools(); });
+	extensionApi.on("before_agent_start", (event) => {
+		event.systemPromptOptions.selectedTools = restrictTools();
+		event.systemPromptOptions.sections[AGENT_PROMPT_SECTION] = launch.autoExit ? AGENT_NOTICE
+			: `${AGENT_NOTICE} This session stays open after you answer; call core_subagent_done with your report to end it.`;
+	});
 	extensionApi.on("turn_start", () => { restrictTools(); });
 	extensionApi.on("tool_result", () => { restrictTools(); });
 	extensionApi.on("tool_call", (event) => {
 		if (!launch.tools.includes(event.toolName)) return { block: true, reason: "This tool is outside the delegated Core child's stored tool policy." };
+		toolCount++;
+		currentActivity = event.toolName;
+		activity("active");
+	});
+	extensionApi.on("turn_end", (event, context) => {
+		turnCount++;
+		if (event.message.role === "assistant") tokenCount += event.message.usage.totalTokens;
+		activity("active");
+		if (launch.maxTurns !== undefined && turnCount >= launch.maxTurns && event.toolResults.length && !pendingOutcome) {
+			turnLimitReached = true;
+			context.abort();
+		}
 	});
 	extensionApi.on("agent_start", () => { pendingOutcome = undefined; activity("active"); });
 	extensionApi.on("agent_settled", (event, context) => {
 		if (published) return;
-		if (event.aborted) { pendingOutcome = undefined; activity("interrupted"); return; }
+		if (event.aborted && !turnLimitReached) { pendingOutcome = undefined; activity("interrupted"); return; }
 		const latest = [...context.sessionManager.getBranch()].reverse().find((entry) =>
 			entry.type === "message" && entry.message.role === "assistant");
 		if (latest?.type !== "message" || latest.message.role !== "assistant") { activity("waiting"); return; }
 		const message = latest.message;
-		if (message.stopReason === "error" || message.stopReason === "length") {
+		if (turnLimitReached && message.stopReason !== "error") {
+			publish("completed", message.content.filter((block) => block.type === "text").map((block) => block.text).join("\n"), context, true);
+		} else if (message.stopReason === "error" || message.stopReason === "length") {
 			publish("failed", redactDiagnostic(message.errorMessage || `Child ended with ${message.stopReason}`), context);
 		} else if (pendingOutcome) {
 			publish(pendingOutcome.status, pendingOutcome.summary, context);
@@ -93,16 +120,6 @@ export default async function herdrChildExtension(extensionApi: ExtensionAPI): P
 		async execute(_toolCallId, parameters) {
 			pendingOutcome = { version: 1, id: launch.id, status: "completed", summary: parameters.summary };
 			return { content: [{ type: "text", text: "Completion recorded; this child will close." }], details: {}, terminate: true };
-		},
-	});
-	extensionApi.registerTool({
-		name: "core_caller_ping", label: "Ask Core parent",
-		description: "Ask the parent for help, then close this child. The parent can resume the saved session with guidance.",
-		parameters: Type.Object({ message: Type.String() }, { additionalProperties: false }),
-		executionMode: "sequential",
-		async execute(_toolCallId, parameters) {
-			pendingOutcome = { version: 1, id: launch.id, status: "ping", summary: parameters.message };
-			return { content: [{ type: "text", text: "Help request recorded; this child will close." }], details: {}, terminate: true };
 		},
 	});
 }

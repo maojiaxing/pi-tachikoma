@@ -16,6 +16,8 @@ import { createTestHarness } from "../../support/harness.mts";
 
 type ParentCustomMessage = Extract<AgentSession["messages"][number], { role: "custom" }>;
 
+interface TrackedAgent { id: string; name: string; state: string; activity?: string; }
+
 interface TerminalRecord {
 	address: string;
 	name: string;
@@ -33,15 +35,13 @@ async function waitFor(condition: () => boolean, label: string): Promise<void> {
 	}
 }
 
-/** `suite` selects the unified Agent tools instead of the core_* tools; both drive the same Core host. */
-async function createHost(testContext: TestContext, parentLabels: Record<string, string> = {}, withUI = false, suite = false) {
+/** A parent session on a Core host whose `hc` transport is scripted. Without a UI the session cannot receive later results, so agents run in the foreground. */
+async function createHost(testContext: TestContext, parentLabels: Record<string, string> = {}, withUI = true) {
 	const harness = createTestHarness();
 	const originalEnvironment = { ...process.env };
 	const originalExecFile = childProcess.execFile;
 	const socket = String.raw`\\.\pipe\core-host-fixture-` + randomUUID();
 	Object.assign(process.env, { HC_TERMINAL_ID: "t1", HC_TERMINAL_SOCKET: socket, HC_SOCKET: "wrong-endpoint", HC_SESSION: "core-host-fixture", PI_CODING_AGENT_DIR: join(harness.directory, "agent") });
-	if (suite) process.env.PI_COCKPIT_AGENT_SUITE = "1";
-	else delete process.env.PI_COCKPIT_AGENT_SUITE;
 	delete process.env.HERDR_ENV;
 	delete process.env.PI_CONTEXT_METER_CORE_CHILD;
 	const launches: HerdrLaunch[] = [];
@@ -141,7 +141,7 @@ async function createHost(testContext: TestContext, parentLabels: Record<string,
 						return stream;
 					},
 				});
-				for (const name of suite ? ["core_statistics"] : ["Agent", "core_statistics"]) api.registerTool({ name, label: "Unrelated fixture", description: "Not a delegation tool", parameters: { type: "object", properties: {} }, async execute() { return { content: [{ type: "text", text: "unrelated" }], details: {} }; } });
+				for (const name of ["agent_statistics", "core_statistics"]) api.registerTool({ name, label: "Unrelated fixture", description: "Not a delegation tool", parameters: { type: "object", properties: {} }, async execute() { return { content: [{ type: "text", text: "unrelated" }], details: {} }; } });
 			}],
 		} });
 		assert.deepEqual(services.resourceLoader.getExtensions().errors, []);
@@ -164,7 +164,8 @@ async function createHost(testContext: TestContext, parentLabels: Record<string,
 	runtime.setRebindSession(bind);
 	await bind();
 	let disposed = false;
-	const results = () => runtime.session.messages.filter((message): message is ParentCustomMessage => message.role === "custom" && message.customType === "pi-context-meter:core-result");
+	const results = () => runtime.session.messages.filter((message): message is ParentCustomMessage => message.role === "custom" && message.customType === "pi-cockpit:agent-result");
+	const legacyResults = () => runtime.session.messages.filter((message) => message.role === "custom" && message.customType === "pi-context-meter:core-result");
 	const finish = (launch: HerdrLaunch, status: HerdrOutcome["status"] = "completed", exitCode = 0): void => {
 		const terminal = [...terminals.values()].find((record) => record.name === launch.resourceName) ?? activate(launch);
 		terminal.labels.pi_context_meter_owner = launch.id;
@@ -191,9 +192,33 @@ async function createHost(testContext: TestContext, parentLabels: Record<string,
 			return result;
 		});
 	};
-	const suiteResults = () => runtime.session.messages.filter((message): message is ParentCustomMessage => message.role === "custom" && message.customType === "pi-cockpit:agent-result");
+	/** The suite keeps its agents on globalThis so they survive /reload; tests read the same table for what no tool exposes. */
+	const suiteState = (): { records: Map<string, TrackedAgent>; handles: Map<string, { interrupt(): Promise<void> }> } => {
+		const suites = (globalThis as { __piCockpitAgentSuites?: Map<string, { records: Map<string, TrackedAgent>; handles: Map<string, { interrupt(): Promise<void> }> }> }).__piCockpitAgentSuites;
+		const state = suites?.get(runtime.session.sessionId);
+		assert.ok(state, "the parent session has a bound agent suite");
+		return state;
+	};
+	const agent = (name: string): TrackedAgent => {
+		const record = [...suiteState().records.values()].find((candidate) => candidate.name === name);
+		assert.ok(record, `no agent named ${name}`);
+		return record;
+	};
 	return {
-		harness, runtime, launches, terminals, panels, parentTerminal, commands, socket, results, suiteResults, finish, activate, widgets, widgetUpdates,
+		harness, runtime, launches, terminals, panels, parentTerminal, commands, socket, results, legacyResults, finish, activate, widgets, widgetUpdates, agent,
+		agents: () => [...suiteState().records.values()],
+		launch: async (name: string, parameters: ToolCall["arguments"] = {}) => (await request([{ name: "Agent", parameters: { description: name, prompt: "fixture", name, ...parameters } }]))[0],
+		async interrupt(name: string) {
+			const handle = suiteState().handles.get(agent(name).id);
+			assert.ok(handle, `agent ${name} is not running`);
+			await handle.interrupt();
+		},
+		/** Writes an agent definition into the user's agent directory. */
+		defineAgent(name: string, frontmatter: string[], body = "Fixture agent type.") {
+			const agentDirectory = join(process.env.PI_CODING_AGENT_DIR!, "agents");
+			mkdirSync(agentDirectory, { recursive: true });
+			writeFileSync(join(agentDirectory, `${name}.md`), ["---", `name: ${name}`, ...frontmatter, "---", body].join("\n"));
+		},
 		request: async (name: string, parameters: ToolCall["arguments"]) => (await request([{ name, parameters }]))[0],
 		requestMany: request,
 		setDispatch(value: typeof dispatch) { dispatch = value; },
@@ -208,12 +233,12 @@ async function createHost(testContext: TestContext, parentLabels: Record<string,
 
 const windowsOnly = { skip: process.platform !== "win32" };
 
-test("Core children stay in the sidebar without restoring editor widgets after launch, interrupt or reload", windowsOnly, async (testContext) => {
-	const host = await createHost(testContext, {}, true);
+test("Core agents stay in the sidebar without drawing agent rows above the editor", windowsOnly, async (testContext) => {
+	const host = await createHost(testContext);
 	assert.equal(host.widgets.has("pi-context-meter-core-agents"), false, "clear a widget left by an older extension");
-	await host.request("core_subagent", { name: "sidebar-only", task: "fixture", tools: "read" });
-	assert.equal(host.widgets.has("pi-context-meter-core-agents"), false, "launch must not render a duplicate list");
-	await host.request("core_subagent_interrupt", { name: "sidebar-only" });
+	await host.launch("sidebar-only");
+	await host.interrupt("sidebar-only");
+	assert.equal(host.commands.filter((command) => command.argumentsList[0] === "keys").length, 1, "interrupt presses Escape in the child's terminal");
 	await host.runtime.session.reload();
 	assert.equal(host.launches.length, 1, "reload keeps the existing child");
 	host.finish(host.launches[0]);
@@ -222,10 +247,17 @@ test("Core children stay in the sidebar without restoring editor widgets after l
 		"launch, status monitoring, interrupt, reload and completion never write agent rows above the editor");
 });
 
-test("Core children stay background-only while the native Agents tree survives reload", windowsOnly, async (testContext) => {
+test("a Core agent runs in an owned terminal under its parent, and its confirmed exit delivers one result", windowsOnly, async (testContext) => {
 	const host = await createHost(testContext, { "herdr.space": "parent-space", "herdr.tab": "parent-tab", unrelated: "never-inherited" });
-	const result = await host.request("core_subagent", { name: "panel-review", task: "fixture", tools: "read" });
-	assert.equal(result.isError, false);
+	const launched = await host.launch("surveyor", { prompt: "survey the code" });
+	assert.equal(launched.isError, false, JSON.stringify(launched.content));
+	assert.deepEqual({ status: (launched.details as { status: string }).status, backend: (launched.details as { backend: string }).backend }, { status: "async_launched", backend: "herdr" });
+	const [launch] = host.launches;
+	assert.ok(launch.inboxFile, "the child is given an inbox");
+	assert.equal(launch.name, "surveyor");
+	assert.ok(!launch.tools.some((name) => ["Agent", "SendMessage", "TaskStop", "ListAgents"].includes(name)), "delegation tools are not passed down");
+	const run = host.commands.find((command) => command.argumentsList[0] === "run")!.argumentsList;
+	assert.ok(run.includes(`pi_context_meter_owner=${launch.id}`), "the terminal carries the ownership label");
 	const child = [...host.terminals.values()][0];
 	assert.equal(child.parent, host.parentTerminal.address, "the native Agents sidebar groups this child under its parent");
 	assert.equal(child.labels["herdr.space"], undefined, "launch must not ask Herdr to adopt a pane");
@@ -235,17 +267,20 @@ test("Core children stay background-only while the native Agents tree survives r
 	await host.runtime.session.reload();
 	assert.equal(host.panels.size, 0);
 	assert.equal(host.launches.length, 1);
-	host.finish(host.launches[0]);
+	host.finish(launch);
 	await waitFor(() => host.results().length === 1, "background child completion");
+	assert.match(String(host.results()[0].content), /Agent "surveyor" \([0-9a-f]{8}, general-purpose\) completed\.[\s\S]*FIXTURE_RESULT/);
+	assert.deepEqual({ exitConfirmed: (host.results()[0].details as { exitConfirmed: boolean }).exitConfirmed, exitCode: (host.results()[0].details as { exitCode: number }).exitCode }, { exitConfirmed: true, exitCode: 0 });
 	assert.equal(host.panels.size, 0);
 	assert.equal(host.terminals.size, 0);
-	assert.equal((host.results()[0].details as { exitConfirmed: boolean }).exitConfirmed, true);
+	assert.equal(host.legacyResults().length, 0, "the earlier result message type is not used");
+	await new Promise((resolve) => setTimeout(resolve, 150));
+	assert.equal(host.results().length, 1);
 });
 
-test("Core children without a complete GUI binding remain background children", windowsOnly, async (testContext) => {
+test("Core agents without a complete GUI binding remain background children", windowsOnly, async (testContext) => {
 	const host = await createHost(testContext, { "herdr.space": "orphan-space" });
-	const result = await host.request("core_subagent", { name: "background-review", task: "fixture", tools: "read" });
-	assert.equal(result.isError, false);
+	assert.equal((await host.launch("background-review")).isError, false);
 	const child = [...host.terminals.values()][0];
 	assert.equal(child.parent, host.parentTerminal.address);
 	assert.equal(child.labels["herdr.space"], undefined, "a partial GUI binding must not invent a tab or space");
@@ -255,17 +290,31 @@ test("Core children without a complete GUI binding remain background children", 
 	await waitFor(() => host.results().length === 1, "background child completion");
 });
 
+test("without a UI the Agent call waits for the Core child and returns its result", windowsOnly, async (testContext) => {
+	const host = await createHost(testContext, {}, false);
+	const pending = host.launch("waited");
+	await waitFor(() => host.launches.length === 1, "the child's launch");
+	host.finish(host.launches[0]);
+	const result = await pending;
+	assert.equal(result.isError, false, JSON.stringify(result.content));
+	assert.match(JSON.stringify(result.content), /FIXTURE_RESULT/);
+	assert.deepEqual({ status: (result.details as { status: string }).status, exitConfirmed: (result.details as { exitConfirmed: boolean }).exitConfirmed }, { status: "completed", exitConfirmed: true });
+	assert.equal(host.results().length, 0, "a waited-for agent sends no separate result message");
+});
+
 test("Core launch uses installed Node/Pi, the caller binding and a bounded child policy", windowsOnly, async (testContext) => {
 	const host = await createHost(testContext);
 	const directory = join(host.harness.directory, "space 中文");
 	mkdirSync(directory);
-	const result = await host.request("core_subagent", { name: "child 中文", task: "PRIVATE_TASK_TEXT", cwd: directory, tools: "read" });
-	assert.equal(result.isError, false);
+	host.defineAgent("bounded", [`tools: Read`, `cwd: ${JSON.stringify(directory)}`], "Stay inside your directory.");
+	const result = await host.launch("child 中文", { prompt: "PRIVATE_TASK_TEXT", subagent_type: "bounded" });
+	assert.equal(result.isError, false, JSON.stringify(result.content));
 	const launch = host.launches[0];
-	assert.deepEqual(launch.tools, ["read", "core_subagent_done", "core_caller_ping"]);
+	assert.deepEqual(launch.tools, ["read", "core_subagent_done"], "a definition written with Claude Code's tool names selects Pi's tools");
 	assert.equal(launch.cwd, directory);
 	assert.equal(launch.projectTrusted, false);
 	assert.ok(isAbsolute(launch.cliPath));
+	assert.equal(readFileSync(launch.systemPromptFile!, "utf8"), "Stay inside your directory.");
 	const command = host.commands.find((command) => command.argumentsList[0] === "run")!;
 	assert.equal(command.socket, host.socket, "use HC_TERMINAL_SOCKET, not a stale service endpoint");
 	assert.equal(command.argumentsList[command.argumentsList.indexOf("--") + 1], process.execPath);
@@ -278,7 +327,7 @@ test("Core launch uses installed Node/Pi, the caller binding and a bounded child
 
 test("a matching child artifact does not complete a live Core process", windowsOnly, async (testContext) => {
 	const host = await createHost(testContext);
-	await host.request("core_subagent", { name: "live", task: "fixture", tools: "read" });
+	await host.launch("live");
 	const launch = host.launches[0];
 	writeArtifact(launch.resultFile, { version: 1, id: launch.id, status: "completed", summary: "not exited" });
 	const initialInspections = host.inspectionCount;
@@ -291,48 +340,54 @@ test("a matching child artifact does not complete a live Core process", windowsO
 
 test("nonzero Core exit cannot be reported as successful child completion", windowsOnly, async (testContext) => {
 	const host = await createHost(testContext);
-	await host.request("core_subagent", { name: "bad exit", task: "fixture", tools: "read" });
+	await host.launch("bad exit");
 	host.finish(host.launches[0], "completed", 7);
 	await waitFor(() => host.results().length === 1, "nonzero exit outcome");
 	assert.equal((host.results()[0].details as { status: string }).status, "failed");
+	assert.match(String(host.results()[0].content), /general-purpose\) failed\.[\s\S]*Child exit code 7 did not confirm a clean completion/);
 });
 
-test("foreign and unknown terminal identities refuse all control effects", windowsOnly, async (testContext) => {
+test("foreign and unknown identities refuse all control effects", windowsOnly, async (testContext) => {
 	const host = await createHost(testContext);
-	await host.request("core_subagent", { name: "owned", task: "fixture", tools: "read" });
-	const launch = host.launches[0];
+	await host.launch("owned");
 	const terminal = [...host.terminals.values()][0];
 	terminal.labels.pi_context_meter_owner = randomUUID();
-	const foreign = await host.request("core_subagent_cancel", { id: launch.id });
-	const unknown = await host.request("core_subagent_interrupt", { id: randomUUID() });
+	const foreign = await host.request("TaskStop", { task_id: "owned" });
+	const unknown = await host.request("TaskStop", { task_id: randomUUID() });
 	assert.equal(foreign.isError, true);
+	assert.match(JSON.stringify(foreign.content), /ownership changed; refusing to control an unrelated terminal/);
 	assert.equal(unknown.isError, true);
+	await assert.rejects(host.interrupt("owned"), /ownership changed/);
 	assert.equal(terminal.state, "live");
 	assert.equal(host.commands.filter((command) => ["kill", "keys", "rm"].includes(command.argumentsList[0])).length, 0);
 });
 
 test("a disappeared terminal is failed and cannot authorize a new session writer", windowsOnly, async (testContext) => {
 	const host = await createHost(testContext);
-	await host.request("core_subagent", { name: "lost", task: "fixture", tools: "read" });
-	const launch = host.launches[0];
+	await host.launch("lost");
 	host.terminals.clear();
 	await waitFor(() => host.results().length === 1, "missing terminal failure");
-	assert.equal((host.results()[0].details as { status: string }).status, "failed");
-	const resumed = await host.request("core_subagent_resume", { sessionPath: launch.sessionFile, message: "must not overlap an unconfirmed process" });
+	assert.deepEqual({ status: (host.results()[0].details as { status: string }).status, exitConfirmed: (host.results()[0].details as { exitConfirmed: boolean }).exitConfirmed }, { status: "failed", exitConfirmed: false });
+	await host.runtime.session.waitForIdle();
+	const resumed = await host.request("SendMessage", { to: "lost", message: "must not overlap an unconfirmed process" });
 	assert.equal(resumed.isError, true, "missing ownership is not confirmed process exit");
 	assert.equal(host.launches.length, 1);
+	assert.equal(host.agent("lost").state, "failed", "a refused resume leaves the agent as it was");
 });
 
 test("uncertain dispatch is retained and never launches a replacement automatically", windowsOnly, async (testContext) => {
 	const host = await createHost(testContext, { "herdr.space": "parent-space", "herdr.tab": "parent-tab" });
 	host.setDispatch("bad-reply");
-	const result = await host.request("core_subagent", { name: "uncertain", task: "fixture", tools: "read" });
-	assert.equal((result.details as { status: string }).status, "uncertain");
+	const result = await host.launch("uncertain");
+	assert.equal(result.isError, false);
+	assert.match(JSON.stringify(result.content), /do not launch a replacement for it/);
+	assert.equal(host.agent("uncertain").activity, "启动未确认", "the unconfirmed acquisition is visible on the agent");
 	const initialInspections = host.inspectionCount;
 	await waitFor(() => host.inspectionCount > initialInspections, "uncertain ownership acquisition");
 	assert.equal(host.launches.length, 1);
 	assert.equal(host.panels.size, 0, "an uncertain acknowledgement must not automatically open a pane");
 	assert.equal([...host.terminals.values()][0].parent, host.parentTerminal.address);
+	await waitFor(() => host.agent("uncertain").activity === undefined, "the notice clears once the child is acquired");
 	host.finish(host.launches[0]);
 	await waitFor(() => host.results().length === 1, "owned uncertain child completion");
 });
@@ -340,7 +395,7 @@ test("uncertain dispatch is retained and never launches a replacement automatica
 test("unconfirmed acquisition keeps its reservation through reload", windowsOnly, async (testContext) => {
 	const host = await createHost(testContext);
 	host.setDispatch("unknown");
-	await host.request("core_subagent", { name: "not acquired", task: "fixture", tools: "read" });
+	await host.launch("not acquired");
 	const launch = host.launches[0];
 	await host.runtime.session.reload();
 	const initialInspections = host.inspectionCount;
@@ -355,7 +410,7 @@ test("unconfirmed acquisition keeps its reservation through reload", windowsOnly
 test("reload across terminal cleanup delivers one cached outcome", windowsOnly, async (testContext) => {
 	const host = await createHost(testContext);
 	host.holdRemoval();
-	await host.request("core_subagent", { name: "reload cleanup", task: "fixture", tools: "read" });
+	await host.launch("reload cleanup");
 	host.finish(host.launches[0]);
 	await waitFor(() => host.removalStarted, "terminal cleanup began");
 	await host.runtime.session.reload();
@@ -368,84 +423,122 @@ test("reload across terminal cleanup delivers one cached outcome", windowsOnly, 
 
 test("parallel admission cannot exceed eight retained Core children", windowsOnly, async (testContext) => {
 	const host = await createHost(testContext);
-	const results = await host.requestMany(Array.from({ length: 9 }, (_, index) => ({ name: "core_subagent", parameters: { name: `child-${index}`, task: "fixture", tools: "read" } })));
+	const results = await host.requestMany(Array.from({ length: 9 }, (_, index) => ({ name: "Agent", parameters: { description: `child-${index}`, prompt: "fixture", name: `child-${index}` } })));
 	assert.equal(results.filter((result) => !result.isError).length, 8);
 	assert.equal(host.launches.length, 8);
+	assert.equal(host.agents().length, 8, "the refused launch leaves no agent behind");
 });
 
 test("child policy preserves unrelated tools even when their names resemble agents", windowsOnly, async (testContext) => {
 	const host = await createHost(testContext);
-	const result = await host.request("core_subagent", { name: "generic tools", task: "fixture", tools: "read,Agent,core_statistics" });
-	assert.equal(result.isError, false);
-	assert.deepEqual(host.launches[0].tools, ["read", "Agent", "core_statistics", "core_subagent_done", "core_caller_ping"]);
+	host.defineAgent("generic", ["tools: read, agent_statistics, core_statistics"]);
+	const result = await host.launch("generic tools", { subagent_type: "generic" });
+	assert.equal(result.isError, false, JSON.stringify(result.content));
+	assert.deepEqual(host.launches[0].tools, ["read", "agent_statistics", "core_statistics", "core_subagent_done"]);
 });
 
-test("resumed and cancelled Core children retain the parent tree without opening panels", windowsOnly, async (testContext) => {
+test("SendMessage reaches a live Core agent through its inbox and resumes it after its exit", windowsOnly, async (testContext) => {
 	const host = await createHost(testContext, { "herdr.space": "parent-space", "herdr.tab": "old-tab" });
-	await host.request("core_subagent", { name: "original", task: "fixture", tools: "read" });
-	const original = host.launches[0];
-	host.finish(original);
-	await waitFor(() => host.results().length === 1, "original visible child exit");
+	await host.launch("surveyor");
+	const [first] = host.launches;
+	const delivered = await host.request("SendMessage", { to: "surveyor", message: "also count the files" });
+	assert.equal(delivered.isError, false, JSON.stringify(delivered.content));
+	assert.match(JSON.stringify(delivered.content), /Message delivered to agent \\"surveyor\\"/);
+	assert.deepEqual(JSON.parse(readFileSync(first.inboxFile!, "utf8")), [{ from: "main", text: "also count the files" }]);
+	assert.equal(host.launches.length, 1, "a live agent is steered, not relaunched");
+	rmSync(first.inboxFile!);
+	host.finish(first);
+	await waitFor(() => host.results().length === 1, "first result");
 	await host.runtime.session.waitForIdle();
 	host.parentTerminal.labels["herdr.tab"] = "current-tab";
-	const resumed = await host.request("core_subagent_resume", { name: "resumed-review", sessionPath: original.sessionFile, message: "fixture", interactive: true });
-	assert.equal(resumed.isError, false);
+	const resumed = await host.request("SendMessage", { to: "surveyor", message: "now check the tests" });
+	assert.equal(resumed.isError, false, JSON.stringify(resumed.content));
+	assert.match(JSON.stringify(resumed.content), /resumed in the background/);
+	assert.equal(host.launches.length, 2);
+	assert.equal(host.launches[1].sessionFile, first.sessionFile, "the resumed run continues the same conversation");
+	assert.match(readFileSync(host.launches[1].taskFile, "utf8"), /not a message from the user[\s\S]*now check the tests/);
 	const child = [...host.terminals.values()][0];
 	assert.equal(child.parent, host.parentTerminal.address);
 	assert.equal(child.labels["herdr.tab"], undefined, "resume must not create a GUI panel even when the parent moved tabs");
 	assert.equal(host.panels.size, 0);
-	assert.match(child.name, /^picm-resumed-r-[a-f0-9-]+$/);
-	const cancelled = await host.request("core_subagent_cancel", { id: host.launches[1].id });
-	assert.equal(cancelled.isError, false);
-	await waitFor(() => host.results().length === 2, "resumed visible child cancellation");
+	assert.match(child.name, /^picm-surveyor-[a-f0-9-]+$/);
+});
+
+test("a message left unread when a Core agent exits starts a new run instead of being lost", windowsOnly, async (testContext) => {
+	const host = await createHost(testContext);
+	await host.launch("surveyor");
+	const [first] = host.launches;
+	await host.request("SendMessage", { to: "surveyor", message: "late instruction" });
+	host.finish(first);
+	await waitFor(() => host.launches.length === 2, "the follow-up run");
+	assert.match(readFileSync(host.launches[1].taskFile, "utf8"), /late instruction/);
+	assert.equal(host.results().length, 0, "the interrupted result is not reported as final");
+});
+
+test("TaskStop kills the owned Core terminal, reports through the tool and still allows a later resume", windowsOnly, async (testContext) => {
+	const host = await createHost(testContext);
+	await host.launch("runner");
+	const stopped = await host.request("TaskStop", { task_id: "runner" });
+	assert.equal(stopped.isError, false, JSON.stringify(stopped.content));
+	assert.match(JSON.stringify(stopped.content), /Agent \\"runner\\" \([0-9a-f]{8}\) was stopped\./);
+	assert.equal(host.commands.filter((command) => command.argumentsList[0] === "kill").length, 1);
+	assert.equal(host.agent("runner").state, "stopped");
+	assert.equal(host.terminals.size, 0, "the stopped child's terminal is removed after its confirmed exit");
 	assert.equal(host.panels.size, 0);
-	assert.equal(host.terminals.size, 0);
-	assert.equal((host.results()[1].details as { status: string; exitConfirmed: boolean }).status, "cancelled");
-	assert.equal((host.results()[1].details as { exitConfirmed: boolean }).exitConfirmed, true);
+	const again = await host.request("TaskStop", { task_id: "runner" });
+	assert.match(JSON.stringify(again.content), /had already stopped; nothing was stopped/);
+	const resumed = await host.request("SendMessage", { to: "runner", message: "continue" });
+	assert.equal(resumed.isError, false, "a stop by the model does not forbid a later resume");
+	assert.equal(host.launches.length, 2);
+	await new Promise((resolve) => setTimeout(resolve, 150));
+	assert.equal(host.results().length, 0, "no result message follows a stop");
 });
 
 test("resume remains bound to the originating parent and its current tool policy", windowsOnly, async (testContext) => {
 	const host = await createHost(testContext);
-	await host.request("core_subagent", { name: "bounded", task: "fixture", tools: "read,write" });
-	const launch = host.launches[0];
-	host.finish(launch);
+	host.defineAgent("writer", ["tools: read, write"]);
+	await host.launch("bounded", { subagent_type: "writer" });
+	const agentId = host.agent("bounded").id;
+	host.finish(host.launches[0]);
 	await waitFor(() => host.results().length === 1, "original outcome");
 	await host.runtime.session.waitForIdle();
 	host.api.setActiveTools(host.api.getActiveTools().filter((name) => name !== "write"));
-	const narrowed = await host.request("core_subagent_resume", { sessionPath: launch.sessionFile, message: "policy remains fixed" });
+	const narrowed = await host.request("SendMessage", { to: agentId, message: "policy remains fixed" });
 	assert.equal(narrowed.isError, true);
+	assert.match(JSON.stringify(narrowed.content), /cannot widen the parent's active tool policy/);
 	await host.runtime.newSession();
-	const foreign = await host.request("core_subagent_resume", { sessionPath: launch.sessionFile, message: "another parent may not adopt it" });
+	const foreign = await host.request("SendMessage", { to: agentId, message: "another parent may not adopt it" });
 	assert.equal(foreign.isError, true);
+	assert.match(JSON.stringify(foreign.content), /No agent with id or name/);
 	assert.equal(host.launches.length, 1);
 });
 
 test("quit detaches monitoring and closes unused credential channels without killing children", windowsOnly, async (testContext) => {
 	const host = await createHost(testContext);
-	await host.request("core_subagent", { name: "outlive", task: "fixture", tools: "read", interactive: true });
+	await host.launch("outlive");
 	const launch = host.launches[0];
 	await host.dispose();
 	assert.equal([...host.terminals.values()][0].state, "live");
 	assert.equal(host.commands.filter((command) => command.argumentsList[0] === "kill").length, 0);
 	await assert.rejects(readCredentialBootstrap(launch.bootstrapSocket!, launch.id), "a disposed parent must not retain a usable credential channel");
 	assert.equal(existsSync(`${launch.sessionFile}.core.lock`), true, "quit alone does not prove exit or permit resume");
-	assert.equal(host.results().length, 0);
 });
 
-test("cancellation requested during uncertain acquisition stops only the later owned child", windowsOnly, async (testContext) => {
+test("a stop requested during uncertain acquisition ends only the later owned child", windowsOnly, async (testContext) => {
 	const host = await createHost(testContext);
 	host.setDispatch("unknown");
-	await host.request("core_subagent", { name: "late owned", task: "fixture", tools: "read" });
+	await host.launch("late owned");
 	const launch = host.launches[0];
-	const cancellation = await host.request("core_subagent_cancel", { id: launch.id });
-	assert.equal(cancellation.isError, false);
-	assert.equal((cancellation.details as { status: string }).status, "requested");
+	const stop = await host.request("TaskStop", { task_id: "late owned" });
+	assert.equal(stop.isError, false, JSON.stringify(stop.content));
+	assert.equal((stop.details as { confirmed: boolean }).confirmed, false);
+	assert.match(JSON.stringify(stop.content), /Stop requested for agent[\s\S]*has not been confirmed to exist yet/);
 	const terminal = host.activate(launch);
-	await waitFor(() => host.results().length === 1, "late cancellation outcome");
+	await waitFor(() => host.agent("late owned").state === "stopped", "late stop outcome");
 	assert.equal(terminal.state, "finished");
-	assert.equal((host.results()[0].details as { status: string }).status, "cancelled");
 	assert.equal(host.launches.length, 1);
 	assert.equal(host.commands.filter((command) => command.argumentsList[0] === "kill").length, 1);
+	assert.equal(host.results().length, 0);
 });
 
 test("Core launch and resume cannot escape the parent's scoped model policy", windowsOnly, async (testContext) => {
@@ -453,17 +546,16 @@ test("Core launch and resume cannot escape the parent's scoped model policy", wi
 	const model = host.runtime.session.model;
 	assert.ok(model);
 	host.runtime.session.setScopedModels([{ model }]);
-	const agentDirectory = join(process.env.PI_CODING_AGENT_DIR!, "agents");
-	mkdirSync(agentDirectory, { recursive: true });
-	writeFileSync(join(agentDirectory, "outside-scope.md"), "---\nname: outside-scope\nmodel: core-host/alternate\n---\nUse an authenticated model outside the parent scope.");
-	const outsideSelections: ToolCall["arguments"][] = [{ model: "core-host/alternate" }, { agent: "outside-scope" }];
+	host.defineAgent("outside-scope", ["model: core-host/alternate"], "Use an authenticated model outside the parent scope.");
+	const outsideSelections: ToolCall["arguments"][] = [{ model: "core-host/alternate" }, { subagent_type: "outside-scope" }];
 	for (const selection of outsideSelections) {
-		const rejected = await host.request("core_subagent", { name: "outside", task: "fixture", tools: "read", ...selection });
+		const rejected = await host.launch("outside", selection);
 		assert.equal(rejected.isError, true);
-		assert.ok(rejected.content.some((block) => block.type === "text" && block.text.includes("outside the parent's scoped model policy")));
+		assert.match(JSON.stringify(rejected.content), /Model core-host\/alternate is outside this session's scoped models/);
 	}
 	assert.equal(host.launches.length, 0, "scope refusal must happen before any Core child is created");
-	const allowed = await host.request("core_subagent", { name: "scoped", task: "fixture", tools: "read" });
+	assert.equal(host.agents().length, 0);
+	const allowed = await host.launch("scoped");
 	assert.equal(allowed.isError, false);
 	assert.equal(host.launches[0].model, "core-host/fixture");
 	host.finish(host.launches[0]);
@@ -472,7 +564,7 @@ test("Core launch and resume cannot escape the parent's scoped model policy", wi
 	const alternate = host.runtime.services.modelRuntime.getModel("core-host", "alternate");
 	assert.ok(alternate);
 	host.runtime.session.setScopedModels([{ model: alternate }]);
-	const resumed = await host.request("core_subagent_resume", { sessionPath: host.launches[0].sessionFile, message: "stored model must remain in scope" });
+	const resumed = await host.request("SendMessage", { to: "scoped", message: "stored model must remain in scope" });
 	assert.equal(resumed.isError, true);
 	assert.equal(host.launches.length, 1, "resume must not silently change its stored model");
 });
@@ -480,94 +572,20 @@ test("Core launch and resume cannot escape the parent's scoped model policy", wi
 test("Core launch refuses fuzzy or missing models without fallback", windowsOnly, async (testContext) => {
 	const host = await createHost(testContext);
 	for (const model of ["fixture", "core-host/missing", "unconfigured/fixture"]) {
-		const result = await host.request("core_subagent", { name: "invalid model", task: "fixture", model, tools: "read" });
+		const result = await host.launch("invalid model", { model });
 		assert.equal(result.isError, true);
-		assert.ok(result.content.some((block) => block.type === "text" && block.text.includes("exact authenticated provider/model-id")));
+		assert.match(JSON.stringify(result.content), /Unknown model/);
 	}
 	assert.equal(host.launches.length, 0);
 });
 
-test("hidden named agents cannot be launched by the model", windowsOnly, async (testContext) => {
+test("hidden agent types cannot be launched by the model", windowsOnly, async (testContext) => {
 	const host = await createHost(testContext);
-	const agentDirectory = join(process.env.PI_CODING_AGENT_DIR!, "agents");
-	mkdirSync(agentDirectory, { recursive: true });
-	writeFileSync(join(agentDirectory, "hidden.md"), "---\nname: hidden\ndisable-model-invocation: true\n---\nDo not run from the model.");
-	const result = await host.request("core_subagent", { name: "forbidden role", agent: "hidden", task: "fixture", tools: "read" });
+	host.defineAgent("hidden", ["disable-model-invocation: true"], "Do not run from the model.");
+	const result = await host.launch("forbidden role", { subagent_type: "hidden" });
 	assert.equal(result.isError, true);
+	assert.match(JSON.stringify(result.content), /disables model invocation/);
 	assert.equal(host.launches.length, 0);
-});
-
-test("a suite agent runs in an owned Core terminal, and its confirmed exit delivers one result", async (testContext) => {
-	const host = await createHost(testContext, {}, true, true);
-	const launched = await host.request("Agent", { description: "survey", prompt: "survey the code", name: "surveyor" });
-	assert.equal(launched.isError, false, JSON.stringify(launched.content));
-	assert.deepEqual({ status: (launched.details as { status: string }).status, backend: (launched.details as { backend: string }).backend }, { status: "async_launched", backend: "herdr" });
-	assert.equal(host.launches.length, 1);
-	const [launch] = host.launches;
-	assert.ok(launch.inboxFile, "a suite child is given an inbox");
-	assert.equal(launch.name, "surveyor");
-	assert.ok(!launch.tools.some((name) => ["Agent", "SendMessage", "TaskStop", "ListAgents"].includes(name)), "delegation tools are not passed down");
-	const run = host.commands.find((command) => command.argumentsList[0] === "run")!.argumentsList;
-	assert.ok(run.includes(`pi_context_meter_owner=${launch.id}`), "the terminal carries the ownership label");
-	host.finish(launch);
-	await waitFor(() => host.suiteResults().length === 1, "suite result");
-	assert.match(String(host.suiteResults()[0].content), /Agent "surveyor" \([0-9a-f]{8}, general-purpose\) completed\.[\s\S]*FIXTURE_RESULT/);
-	assert.equal(host.results().length, 0, "the earlier result message type is not used for suite agents");
-	await new Promise((resolve) => setTimeout(resolve, 150));
-	assert.equal(host.suiteResults().length, 1);
-});
-
-test("a suite agent that failed its exit check is reported as failed", async (testContext) => {
-	const host = await createHost(testContext, {}, true, true);
-	await host.request("Agent", { description: "survey", prompt: "survey the code" });
-	host.finish(host.launches[0], "completed", 3);
-	await waitFor(() => host.suiteResults().length === 1, "suite failure");
-	assert.match(String(host.suiteResults()[0].content), /general-purpose\) failed\.[\s\S]*Child exit code 3 did not confirm a clean completion/);
-});
-
-test("SendMessage reaches a live Core agent through its inbox and resumes it after its exit", async (testContext) => {
-	const host = await createHost(testContext, {}, true, true);
-	await host.request("Agent", { description: "survey", prompt: "survey the code", name: "surveyor" });
-	const [first] = host.launches;
-	host.activate(first);
-	const delivered = await host.request("SendMessage", { to: "surveyor", message: "also count the files" });
-	assert.equal(delivered.isError, false, JSON.stringify(delivered.content));
-	assert.match(JSON.stringify(delivered.content), /Message delivered to agent \\"surveyor\\"/);
-	assert.deepEqual(JSON.parse(readFileSync(first.inboxFile!, "utf8")), [{ from: "main", text: "also count the files" }]);
-	assert.equal(host.launches.length, 1, "a live agent is steered, not relaunched");
-	rmSync(first.inboxFile!);
-	host.finish(first);
-	await waitFor(() => host.suiteResults().length === 1, "first suite result");
-	const resumed = await host.request("SendMessage", { to: "surveyor", message: "now check the tests" });
-	assert.equal(resumed.isError, false, JSON.stringify(resumed.content));
-	assert.match(JSON.stringify(resumed.content), /resumed in the background/);
-	assert.equal(host.launches.length, 2);
-	assert.equal(host.launches[1].sessionFile, first.sessionFile, "the resumed run continues the same conversation");
-	assert.match(readFileSync(host.launches[1].taskFile, "utf8"), /not a message from the user[\s\S]*now check the tests/);
-});
-
-test("a message left unread when a Core agent exits starts a new run instead of being lost", async (testContext) => {
-	const host = await createHost(testContext, {}, true, true);
-	await host.request("Agent", { description: "survey", prompt: "survey the code", name: "surveyor" });
-	const [first] = host.launches;
-	host.activate(first);
-	await host.request("SendMessage", { to: "surveyor", message: "late instruction" });
-	host.finish(first);
-	await waitFor(() => host.launches.length === 2, "the follow-up run");
-	assert.match(readFileSync(host.launches[1].taskFile, "utf8"), /late instruction/);
-	assert.equal(host.suiteResults().length, 0, "the interrupted result is not reported as final");
-});
-
-test("TaskStop kills the owned Core terminal and no result message follows", async (testContext) => {
-	const host = await createHost(testContext, {}, true, true);
-	await host.request("Agent", { description: "long", prompt: "long task", name: "runner" });
-	host.activate(host.launches[0]);
-	const stopped = await host.request("TaskStop", { task_id: "runner" });
-	assert.equal(stopped.isError, false, JSON.stringify(stopped.content));
-	assert.match(JSON.stringify(stopped.content), /was stopped/);
-	assert.equal(host.commands.filter((command) => command.argumentsList[0] === "kill").length, 1);
-	const refused = await host.request("SendMessage", { to: "runner", message: "continue" });
-	assert.equal(refused.isError, false, "a stop by the model does not forbid a later resume");
-	await new Promise((resolve) => setTimeout(resolve, 150));
-	assert.equal(host.suiteResults().length, 0);
+	const listed = await host.request("ListAgents", {});
+	assert.match(JSON.stringify(listed.content), /This conversation has no agents/);
 });

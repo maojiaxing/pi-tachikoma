@@ -2,12 +2,16 @@
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
-import type { ThinkingLevel } from "../../contracts.ts";
+import type { AgentKind, ThinkingLevel } from "../../contracts.ts";
 import { THINKING_LEVELS } from "../../domain/policy.ts";
 
 export type HerdrChildPhase = "starting" | "active" | "waiting" | "interrupted" | "finalizing";
 export interface HerdrLaunch {
-	version: 1;
+	version: 1 | 2;
+	/** Version 2 describes the suite agent; version 1 remains resumable. */
+	kind?: AgentKind;
+	depth?: number;
+	maxTurns?: number;
 	id: string;
 	name: string;
 	cwd: string;
@@ -36,6 +40,7 @@ export interface HerdrOutcome {
 	id: string;
 	status: "completed" | "failed" | "ping" | "cancelled";
 	summary: string;
+	partial?: boolean;
 	/** Set only by the host after an owned terminal reports finished. */
 	exitConfirmed?: boolean;
 	exitCode?: number;
@@ -45,6 +50,9 @@ export interface HerdrActivity {
 	id: string;
 	phase: HerdrChildPhase;
 	updatedAt: number;
+	toolCount?: number;
+	tokenCount?: number;
+	activity?: string;
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -55,9 +63,13 @@ export function readJson(path: string): unknown {
 	return JSON.parse(readFileSync(path, "utf8"));
 }
 
+const AGENT_KINDS: readonly AgentKind[] = ["subagent", "fork", "teammate", "workflow-agent"];
+
 export function readLaunch(path: string): HerdrLaunch {
 	const value = readJson(path);
-	if (!isRecord(value) || value.version !== 1 || typeof value.id !== "string" || !/^[a-f0-9-]{36}$/.test(value.id)
+	if (!isRecord(value) || (value.version !== 1 && value.version !== 2) || typeof value.id !== "string" || !/^[a-f0-9-]{36}$/.test(value.id)
+		|| (value.version === 2 && (!AGENT_KINDS.includes(value.kind as AgentKind) || !Number.isInteger(value.depth) || Number(value.depth) < 1))
+		|| (value.maxTurns !== undefined && (!Number.isInteger(value.maxTurns) || Number(value.maxTurns) < 1))
 		|| typeof value.name !== "string" || !value.name.trim()
 		|| typeof value.model !== "string" || !value.model.includes("/")
 		|| !THINKING_LEVELS.some((level) => level === value.thinking)
@@ -78,7 +90,7 @@ export function readOutcome(path: string, id: string): HerdrOutcome | undefined 
 		const value = readJson(path);
 		if (isRecord(value) && value.version === 1 && value.id === id && typeof value.summary === "string"
 			&& (value.status === "completed" || value.status === "failed" || value.status === "ping" || value.status === "cancelled")) {
-			return { version: 1, id, status: value.status, summary: value.summary, exitConfirmed: value.exitConfirmed === true, exitCode: typeof value.exitCode === "number" ? value.exitCode : undefined };
+			return { version: 1, id, status: value.status, summary: value.summary, partial: value.partial === true || undefined, exitConfirmed: value.exitConfirmed === true, exitCode: typeof value.exitCode === "number" ? value.exitCode : undefined };
 		}
 	} catch {
 		// Missing, incomplete or stale artifacts are not completion evidence.

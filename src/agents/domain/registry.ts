@@ -161,11 +161,12 @@ function applyEvent(record: AgentRecord, event: AgentEvent): void {
 	if (event.type === "state") {
 		if (!isTerminal(record.state)) record.state = event.state;
 	} else if (event.type === "activity") {
-		record.activity = event.activity;
+		record.activity = event.activity || undefined;
 	} else if (event.type === "tool") {
 		record.toolCount++;
 	} else if (event.type === "usage") {
 		record.tokenCount = event.tokenCount;
+		if (event.toolCount !== undefined) record.toolCount = event.toolCount;
 	} else {
 		record.sessionFile = event.sessionFile;
 	}

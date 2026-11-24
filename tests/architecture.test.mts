@@ -54,10 +54,7 @@ const LAYER_RULES: LayerRule[] = [
 ];
 
 /** Edges of code that is scheduled for removal; each entry names the plan step that deletes it. */
-const TEMPORARY_EDGES = new Set([
-	// Step 1.15 removes the three-way router together with the core_* tools.
-	"src/agents/routing/legacy-routing.ts -> src/agents/backends/herdr/legacy-tools.ts",
-]);
+const TEMPORARY_EDGES = new Set<string>();
 
 test("source and test files use kebab-case names that say what they hold", () => {
 	const banned = /^(?:utils?|helpers?|common|misc|index)\./;

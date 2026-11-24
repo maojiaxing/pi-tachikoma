@@ -5,6 +5,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { createHerdrExecutor, createHerdrHost } from "./backends/herdr/executor.ts";
 import { createHerdrPresenter } from "./backends/herdr/presenter.ts";
 import { createInProcessExecutor } from "./backends/in-process/executor.ts";
+import { registerAgentResultRenderer } from "./backends/in-process/result-renderer.ts";
 import { createInProcessPresenter } from "./backends/in-process/presenter.ts";
 import { isHerdrAvailable, selectBackend } from "./backends/select-backend.ts";
 import { registerAgentCommands } from "./commands/agent-commands.ts";
@@ -19,7 +20,6 @@ import { inheritableTools, resolveModel, resolveThinkingLevel, resolveToolSet } 
 import { AgentRegistry, isTerminal, releaseSuiteState, suiteStateFor } from "./domain/registry.ts";
 import { buildSnapshot } from "./domain/view-model.ts";
 import { registerForeignToolGate } from "./routing/foreign-tool-gate.ts";
-import { registerAgentRouting } from "./routing/legacy-routing.ts";
 import { readAgentSettings, type AgentSettings } from "./settings.ts";
 import { registerAgentTool } from "./tools/agent.ts";
 import { registerListAgentsTool } from "./tools/list-agents.ts";
@@ -176,16 +176,22 @@ export class AgentSuite implements SuiteActions {
 		return { record, resumed: true };
 	}
 
-	async stopAgent(target: string, byUser: boolean): Promise<{ record: AgentRecord; stopped: boolean }> {
+	/** `confirmed` is false when the stop was recorded for an agent whose process has not been confirmed to exist. */
+	async stopAgent(target: string, byUser: boolean): Promise<{ record: AgentRecord; stopped: boolean; confirmed: boolean }> {
 		const registry = this.requireRegistry();
 		const record = registry.find(target);
 		const handle = registry.handle(record.id);
-		if (!handle || isTerminal(record.state)) return { record, stopped: false };
+		if (!handle || isTerminal(record.state)) return { record, stopped: false, confirmed: true };
+		const previous = { delivered: record.delivered, stoppedByUser: record.stoppedByUser };
 		// The caller is told directly; no result message follows a stop.
 		record.delivered = true;
 		if (byUser) record.stoppedByUser = true;
-		await handle.stop();
-		return { record, stopped: true };
+		try { await handle.stop(); }
+		catch (error) {
+			Object.assign(record, previous);
+			throw error;
+		}
+		return { record, stopped: true, confirmed: isTerminal(record.state) };
 	}
 
 	async stop(agentId: string): Promise<void> {
@@ -290,17 +296,15 @@ export class AgentSuite implements SuiteActions {
 	}
 }
 
-/** The agents entry. Sessions of agents themselves load none of it; the switch still selects the earlier core_* tools by default. */
+/**
+ * The agents entry. An agent's own session takes no part in delegation: an in-process one is marked
+ * while it is built, and a Herdr child is known by its launch artifact.
+ */
 export function registerAgents(extensionApi: ExtensionAPI): void {
-	if (isChildSessionContext()) return;
-	// Pi's settings cannot be read while extensions load, so the switch itself comes from the environment.
-	const settings = readAgentSettings(process.env);
-	if (!settings.suiteEnabled || process.env[CHILD_LAUNCH_ENV]) {
-		registerAgentRouting(extensionApi);
-		return;
-	}
+	if (isChildSessionContext() || process.env[CHILD_LAUNCH_ENV]) return;
 	registerForeignToolGate(extensionApi);
-	registerAgentSuite(extensionApi, settings);
+	// Pi's settings cannot be read while extensions load; the suite reads them when a session starts.
+	registerAgentSuite(extensionApi, readAgentSettings(process.env));
 }
 
 export function registerAgentSuite(extensionApi: ExtensionAPI, settings: AgentSettings): void {
@@ -315,6 +319,7 @@ export function registerAgentSuite(extensionApi: ExtensionAPI, settings: AgentSe
 	extensionApi.on("before_agent_start", (event, context) => {
 		event.systemPromptOptions.sections[AGENT_PROMPT_SECTION] = suite.promptSection(context);
 	});
+	registerAgentResultRenderer(extensionApi);
 	registerAgentTool(extensionApi, suite);
 	registerSendMessageTool(extensionApi, suite);
 	registerTaskStopTool(extensionApi, suite);

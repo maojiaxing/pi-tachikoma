@@ -9,13 +9,13 @@
 | 决定 | 内容 |
 | --- | --- |
 | 抽象 | 功能（`AgentExecutor`）和展示（`AgentPresenter`）同时抽象，两个后端各自实现 |
-| Herdr 后端 | 与现在相同：调 `hc` 命令开终端进程。在 Herdr 里子 agent 和 teammate 都开终端 |
+| Herdr 后端 | 调 `hc` 命令开终端进程。普通子 agent 用侧栏和 panel 切换；Agent Teams 默认主会话在左、所有团队子 agent 在右侧同一列纵向拆分，进程内后端不采用此布局 |
 | 进程内后端 | 新做，含 agent 面板、转录查看器、workflow 视图 |
 | 顺序 | 重构 → 子 agent → fork/嵌套/worktree → Team → Workflow → 收尾 |
 | Workflow | 按 Claude Code 实现，不做 Herdr 侧视图 |
 | tintinweb | 完全不引用代码，只参考思路 |
 
-开工前需要你点头的三件事，都会改动本机状态：
+以下三项已获得授权并执行，后续按实施计划自主推进，无需逐期等待验收：
 
 1. 在本目录 `git init` 并提交基线。现在这里不是 git 仓库，没有回滚手段。
 2. 把入口文件 `extensions/index.ts` 改名为 `extensions/context-meter.ts`（见第 2 节）。
@@ -28,8 +28,8 @@
 `~/.pi/agent/extensions/pi-cockpit` 就是 Pi 正在加载的扩展。在这里改坏一个文件，下一次 `/reload` 或新会话就会受影响。所以：
 
 - **在另一个目录开发。** 基线提交后，用 `git worktree add` 在 `~/.pi` 之外建工作副本，开发和测试都在那里做。测试找不到 Pi 时设置 `PI_PKG_ROOT`（README 已说明）。
-- **每期验收后才合回本目录。** 合并前本目录保持在上一个验收过的状态。
-- **期 1 带一个临时开关** `PI_COCKPIT_AGENT_SUITE=1`。不设时走现有的 `core_subagent*` 和三选一路由；设了才启用新接口。期 1 验收后删除开关和旧路径，不长期保留两套。
+- **每个增量验证通过后合回本目录。** 开发在 worktree 中进行，不等待人工逐期验收。
+- 期 1 先用 `PI_COCKPIT_AGENT_SUITE=1` 验证统一工具；真实 CLI/Core 验证通过后已删除开关及旧父级工具/路由，统一工具默认启用。
 
 ### 1.2 提交规则
 
@@ -390,45 +390,32 @@ R4 到 R7 每一步是一个或几个纯搬移、纯改名的提交。合回线�
 
 ### 5.1 期 1 的进度
 
-分支 `feature/unified-subagents`，已合回线上目录。不设 `PI_COCKPIT_AGENT_SUITE=1` 时行为与之前完全相同。
+统一工具已完成默认路径切换，删除临时开关、旧父级 core_* 工具和三选一路由。两个执行器及两个展示器均由 suite 装配，权限使用 Pi 的现有判定。
 
-已实现并有测试：
+已实现并验证：
 
-- 两个抽象和核心层：`contracts.ts`、`settings.ts`、`domain/` 下的定义、策略、登记表、结果送达、邮箱、视图模型。
-- 进程内后端：执行器、会话工厂、面板、转录查看器、`/tasks` 列表。
-- Herdr 后端：在原有 Core 宿主之上实现 `AgentExecutor`；子进程收件文件；展示器通过侧栏模块的 `panel:<终端>` 命令打开终端。
-- 四个工具和四个命令，以及对其他委派包工具的拦截。
-- `npm test` 148 个用例通过，其中 33 个是新增的；`npm run typecheck` 通过。
+- 定义、策略、登记、结果送达、邮箱、状态快照，四个工具和相关命令。
+- 进程内执行、面板、转录查看器、任务列表及对话流结果卡片。
+- Herdr 启动文件版本 2（兼容版本 1）、kind/name 标签、轮次上限、工具/token 统计、收件文件和未读消息续跑。
+- 旧控制工具 core_caller_ping 已撤下；旧持久化文件中的该工具名仅作为恢复过滤项保留。
+- tintinweb 已通过 Pi remove 卸载；配置、npm 清单与锁文件备份于 ~/.pi/agent/backups/remove-tintinweb-2026-11-24T01-48-50-152Z/。
+- README 和 agent-backends.md 已改为统一工具的用法。
 
-验证方式和没有验证的部分：
-
-| 内容 | 状态 |
+| 验证 | 当前证据 |
 | --- | --- |
-| 工具经真实 Pi SDK 端到端：前台、后台唤醒、转向、恢复、停止、并发上限 | 已测，进程内后端，本地确定性模型 |
-| Herdr 执行器：启动、结果、失败、收件文件、恢复、未读消息续跑、停止 | 已测，`hc` 用现有的假传输替代 |
-| 面板、转录、`/tasks` 的渲染 | 已测，纯函数对固定快照 |
-| 面板按键、转录查看器、`/tasks` 在真实终端里的交互 | **未验证**，需要在 Pi 里手动试 |
-| 真实 Core 上的统一工具 | **未验证**。`check-core-lifecycle` 仍然驱动 `core_*` 工具，改造它是 1.15 的一部分 |
-| 真实 Pi CLI（非 SDK）加载统一工具 | **未验证** |
-| RPC 模式的降级 | **未验证** |
+| 默认回归 | 134 项通过，另有两份 standalone HUD 脚本通过 |
+| 类型检查 | 通过，TypeScript 5.9.3 |
+| 真实 Pi CLI 共存 | 不安装 tintinweb 可启动；保留 Herdr 兼容配置和无关资源 |
+| 隔离真实 Core + Pi 子进程 | 默认统一工具路径通过单个/并行、自动结果、消息、中断、停止、恢复、reload、失败/显式完成、凭据及中文路径；原 Core PID 9336 未变 |
+| Herdr 真实 GUI | 默认统一工具路径通过 Agents 树、现有 panel 切换、返回、reload、恢复、确认停止；证据 pi-cockpit-gui-evidence-3Rv5cb |
+| RPC 命令降级 | 真实 SDK 命令测试通过；真实 CLI 可加载命令 |
+| Herdr maxTurns | 真实 SDK 子扩展验证到限时完成当前工具并返回 partial，显式完成不误报 partial |
 
-与计划的出入：
+生命周期证据：C:/Users/maojiaxing/DevTools/msys/tmp/pi-cockpit-test-aUQ1oU/Windows space 中文。GUI 夹具最初缺 UI 方法导致失败，补齐后重跑通过。
 
-- 开关只读环境变量。Pi 不允许在扩展加载期间读设置，而工具必须在加载时注册。其余设置在会话开始后读取。
-- 启动文件没有升到版本 2，而是在版本 1 上加了可选的 `inboxFile` 字段，新旧两边都能读。
-- 父会话的模型运行时没有公开取法，按 tintinweb 的做法读 `ModelRegistry` 的非公开字段；取不到时子会话自建运行时。
-- `AgentOutcome` 多了 `unreadMessages`：Herdr 子进程退出时还没读的消息会触发一次续跑，而不是丢掉。
-- 命令放在一个文件 `commands/agent-commands.ts` 里，四个命令都只有几行。
-- 1.2 里 `maxTurns` 目前只在进程内后端生效；Herdr 子进程还没有接。
+仍需补齐的阶段 1 验证：两个执行器目前分别覆盖相同生命周期行为，尚未抽成单份参数化合约；进程内面板的真实终端按键交互还需系统验证（渲染及 SDK 命令已测）。这些不记作已通过。
 
-试用方法：在启动 Pi 之前设置环境变量 `PI_COCKPIT_AGENT_SUITE=1`。此时如果 `@tintinweb/pi-subagents` 还装着，它的 `Agent` 工具会和本包同名，启动后会看到一条提示。
-
-下一步（1.15）：
-
-1. 在真实终端里试面板、查看器和 `/tasks` 的按键。
-2. 把 `check-core-lifecycle` 改为驱动统一工具，在隔离的 Core 上跑通。
-3. 把开关改为默认开并删除；删除 `legacy-tools.ts`、`legacy-routing.ts` 和 `core_caller_ping`；按 6.3 迁移测试。
-4. 1.16：备份后从 `settings.json` 移除 tintinweb；重写 `agent-backends.md`。
+已确认的差异：Pi 未公开父模型 runtime accessor，目前使用 ModelRegistry 的非公开 runtime 并提供正常凭据构造回退；命令集中在 agent-commands.ts。父进程完整重启后的 agent 记录/监控恢复尚未实现。
 
 ### 期 2：fork、嵌套、worktree
 
@@ -458,10 +445,10 @@ R4 到 R7 每一步是一个或几个纯搬移、纯改名的提交。合回线�
 | 3.5 | teammate 的形成：team 启用、交互模式、主会话调用带 `name` 的 `Agent`、不是 fork、调用上没有 `isolation` 时启动 teammate。工具集加 `SendMessage` 和 Task 工具；不能再建 teammate | `tools/agent.ts`、`domain/policy.ts` |
 | 3.6 | teammate 生命周期：进程内的会话在空闲时保留，收到消息继续；Herdr 的终端保持打开。空闲时自动通知 lead 并附最终回答，出错时通知失败原因；做完后自动认领下一个未分配且未阻塞的任务 | 两个执行器、`domain/team.ts` |
 | 3.7 | 关闭协议：请求、同意或拒绝并说明。消息字段自行定义，写进 `contracts.ts` | `domain/team.ts`、`tools/send-message.ts` |
-| 3.8 | 展示：面板里的 teammate 行、3 个以上空闲时折叠、全部空闲 30 秒后隐藏；任务列表视图 | `ui/agent-panel.ts`、`ui/task-list.ts` |
+| 3.8 | 展示：进程内面板里的 teammate 行、3 个以上空闲时折叠、全部空闲 30 秒后隐藏；任务列表视图。Herdr Teams 默认主会话左侧，团队内所有子 agent 在右侧一列纵向拆分 panel；新增/结束成员同步维护右列，侧栏仍显示父子树 | `ui/agent-panel.ts`、`ui/task-list.ts`、`backends/herdr/presenter.ts`、`herdr/mods/cockpit-agents/` |
 | 3.9 | 在 `pi.events` 上发 `cockpit:subagent-start`、`subagent-stop`、`teammate-idle`、`task-created`、`task-completed`。`--teammate-mode` 参数 | `domain/team.ts`、`suite.ts` |
 
-验收：两个后端下各起三个 teammate，能互发消息、认领任务、依赖任务按序解锁；一个 teammate 空闲时 lead 被唤醒并拿到它的回答；请求关闭后 teammate 退出；会话结束后配置目录消失、任务目录还在。并发认领同一任务只有一个成功。
+验收：两个后端下各起三个 teammate；Herdr 默认形成“左侧主会话 + 右侧三个纵向 panel”，新增和关闭仅调整团队自有 panel，进程内展示不变。能互发消息、认领任务、依赖任务按序解锁；一个 teammate 空闲时 lead 被唤醒并拿到它的回答；请求关闭后 teammate 退出；会话结束后配置目录消失、任务目录还在。并发认领同一任务只有一个成功。
 
 ### 期 4：Workflow
 

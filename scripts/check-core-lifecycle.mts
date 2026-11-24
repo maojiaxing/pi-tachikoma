@@ -213,7 +213,7 @@ try {
 	isolatedPid = started.pid;
 	assert.notEqual(isolatedPid, originalStatus.pid);
 	const anchor = await commandJson(["run", "--json", "--bg", "--no-parent", "--no-notify", "--label", `picm_check_owner=${sessionName}`, "--", process.execPath, "-e", "setInterval(()=>{},1000)"]);
-	Object.assign(process.env, environment, { HC_TERMINAL_ID: anchor.address, HC_TERMINAL_SOCKET: socket, PI_CODING_AGENT_DIR: agentDirectory, PI_SKIP_VERSION_CHECK: "1", PI_OFFLINE: "1", PI_COCKPIT_AGENT_SUITE: "1", [keyVariable]: providerKey });
+	Object.assign(process.env, environment, { HC_TERMINAL_ID: anchor.address, HC_TERMINAL_SOCKET: socket, PI_CODING_AGENT_DIR: agentDirectory, PI_SKIP_VERSION_CHECK: "1", PI_OFFLINE: "1", [keyVariable]: providerKey });
 	const sdk: typeof import("@earendil-works/pi-coding-agent") = await import(harness.moduleUrl("@earendil-works/pi-coding-agent"));
 	const services = await sdk.createAgentSessionServices({ cwd: workspace, agentDir: agentDirectory });
 	assert.deepEqual(services.resourceLoader.getExtensions().errors, []);

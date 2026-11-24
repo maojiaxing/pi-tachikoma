@@ -11,6 +11,7 @@ import { promisify } from "node:util";
 import type { AssistantMessage, AssistantMessageEventStream, ToolCall } from "@earendil-works/pi-ai";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { isRecord, readLaunch, redactDiagnostic, type HerdrLaunch } from "../src/agents/backends/herdr/protocol.ts";
+import { suiteStateFor } from "../src/agents/domain/registry.ts";
 import { createTestHarness } from "../tests/support/harness.mts";
 
 if (process.platform !== "win32" || !process.argv.includes("--run")) {
@@ -101,6 +102,7 @@ let childRequests = 0;
 let parentPanelZoomed = false;
 const originalTabIds = [...new Set([...await guiTerminals()].map(([, terminal]) => terminal.tab))];
 const providerErrors: string[] = [];
+const releaseRequests = new Map<string, () => void>();
 const server = createServer(async (request, response) => {
 	try {
 		let body = "";
@@ -110,14 +112,13 @@ const server = createServer(async (request, response) => {
 		const latestUser = payload.messages.findLast((message: unknown) => isRecord(message) && message.role === "user");
 		assert.ok(isRecord(latestUser));
 		const userText = typeof latestUser.content === "string" ? latestUser.content : JSON.stringify(latestUser.content);
-		const lastMessage = payload.messages.at(-1);
-		const finished = userText.includes("GUI_FINISH") && !(isRecord(lastMessage) && lastMessage.role === "tool");
+		const requestName = userText.includes("GUI_FIXTURE_RESUMED") ? "resumed" : userText.includes("gui-one") ? "gui-one" : "gui-two";
 		childRequests++;
-		const message = finished
-			? { role: "assistant", content: null, tool_calls: [{ id: randomUUID(), type: "function", function: { name: "core_subagent_done", arguments: JSON.stringify({ summary: "GUI_COMPLETED" }) } }] }
-			: { role: "assistant", content: "GUI_CHILD_READY" };
+		await new Promise<void>((release) => { releaseRequests.set(requestName, release); response.once("close", release); });
+		if (response.destroyed) return;
+		const message = { role: "assistant", content: "GUI_COMPLETED" };
 		response.writeHead(200, { "content-type": "text/event-stream" });
-		for (const [delta, finishReason] of [[message, null], [{}, finished ? "tool_calls" : "stop"]]) {
+		for (const [delta, finishReason] of [[message, null], [{}, "stop"]]) {
 			response.write(`data: ${JSON.stringify({ id: randomUUID(), object: "chat.completion.chunk", model: "fixture", choices: [{ index: 0, delta, finish_reason: finishReason }] })}\n\n`);
 		}
 		response.end("data: [DONE]\n\n");
@@ -174,8 +175,10 @@ try {
 	const created = await sdk.createAgentSessionFromServices({ services, model, thinkingLevel: "off", sessionManager: sdk.SessionManager.create(process.cwd(), join(harness.directory, "parent sessions")) });
 	parent = created.session;
 	runtime = new sdk.AgentSessionRuntime(parent, services, async () => { throw new Error("No session replacement in this check"); });
-	await parent.bindExtensions({ mode: "print", onError: ({ error }) => { providerErrors.push(redactDiagnostic(error)); } });
-	const results = () => parent!.messages.filter((message) => message.role === "custom" && message.customType === "pi-context-meter:core-result");
+	const uiMethods = ["select", "confirm", "input", "notify", "setStatus", "setWorkingMessage", "setWorkingVisible", "setWorkingIndicator", "setHiddenThinkingLabel", "setWidget", "setFooter", "setHeader", "setTitle", "custom", "pasteToEditor", "setEditorText", "editor", "addAutocompleteProvider", "setEditorComponent", "getEditorComponent", "getTheme", "setTheme", "setToolsExpanded"];
+	const uiContext = { ...Object.fromEntries(uiMethods.map((name) => [name, () => undefined])), onTerminalInput: () => () => {}, getEditorText: () => "", getAllThemes: () => [], getToolsExpanded: () => false } as unknown as import("@earendil-works/pi-coding-agent").ExtensionUIContext;
+	await parent.bindExtensions({ mode: "rpc", uiContext, onError: ({ error }) => { providerErrors.push(redactDiagnostic(error)); } });
+	const results = () => parent!.messages.filter((message) => message.role === "custom" && message.customType === "pi-cockpit:agent-result");
 	const request = async (calls: Array<{ name: string; parameters: ToolCall["arguments"] }>) => {
 		await parent!.waitForIdle();
 		nextCalls = calls.map((call) => ({ ...call, id: randomUUID() }));
@@ -184,17 +187,21 @@ try {
 		return ids.map((id) => {
 			const result = parent!.messages.find((message) => message.role === "toolResult" && message.toolCallId === id);
 			assert.ok(result && result.role === "toolResult" && !result.isError, "The public Core tool must succeed");
-			if (["core_subagent", "core_subagent_resume"].includes(result.toolName)) {
-				assert.ok(isRecord(result.details) && typeof result.details.sessionFile === "string");
-				launches.push(readLaunch(`${result.details.sessionFile}.core.json`));
+			if (result.toolName === "Agent" || (result.toolName === "SendMessage" && isRecord(result.details) && result.details.resumed)) {
+				assert.ok(isRecord(result.details) && typeof result.details.agentId === "string");
+				const record = suiteStateFor(parent!.sessionId).records.get(result.details.agentId);
+				assert.ok(record?.sessionFile);
+				launches.push(readLaunch(`${record.sessionFile}.core.json`));
 			}
 			return result;
 		});
 	};
-	const children = await request(["gui-one", "gui-two"].map((name) => ({ name: "core_subagent", parameters: { name, task: "GUI_FIXTURE", tools: "read", interactive: true } })));
+	const children = await request(["gui-one", "gui-two"].map((name) => ({ name: "Agent", parameters: { name, description: "GUI fixture", prompt: `GUI_FIXTURE ${name}`, run_in_background: true } })));
 	const terminalAddress = (result: (typeof children)[number]): string => {
-		assert.ok(isRecord(result.details) && typeof result.details.terminal === "string");
-		return result.details.terminal;
+		assert.ok(isRecord(result.details) && typeof result.details.agentId === "string");
+		const handle = suiteStateFor(parent!.sessionId).handles.get(result.details.agentId) as { terminalAddress?: string } | undefined;
+		assert.ok(handle?.terminalAddress);
+		return handle.terminalAddress;
 	};
 	const initialAddresses = children.map(terminalAddress);
 	for (const childAddress of initialAddresses) {
@@ -217,8 +224,8 @@ try {
 			if (isRecord(terminal) && isRecord(terminal.status) && typeof terminal.status.state === "string") childStatuses.set(initialAddresses[index], terminal.status.state);
 		}
 		return childRequests >= initialAddresses.length && terminals.every((terminal) => isRecord(terminal) && isRecord(terminal.status)
-			&& terminal.status.app === "pi" && ["idle", "done"].includes(String(terminal.status.state)));
-	}, "real settled Pi status so the native Agents sidebar lists the children");
+			&& terminal.status.app === "pi" && ["working", "running", "busy", "idle", "done"].includes(String(terminal.status.state)));
+	}, "real Pi status so the native Agents sidebar lists the children");
 	const shownInParent = async (expected: string): Promise<boolean> => {
 		const snapshot = await publicPanelSnapshot();
 		const panel = snapshot.panels.find((candidate: unknown) => isRecord(candidate) && candidate.pane === parentPane.pane);
@@ -259,18 +266,19 @@ try {
 	assert.ok(initialAddresses.every((childAddress) => !afterReload.has(childAddress)));
 	assert.ok(initialAddresses.every((childAddress) => afterReload.get(parentAddress)?.children.includes(childAddress)));
 	assert.equal(launches.length, 2, "reload must never start replacement children");
-	await runHc(["send", initialAddresses[0], "GUI_FINISH"]);
+	releaseRequests.get("gui-one")!();
 	await waitFor(() => results().length === 1, "automatic child completion with owned exit evidence");
 	await waitFor(async () => !(await guiTerminals()).get(parentAddress)?.children.includes(initialAddresses[0]), "completed child's tree removal");
-	const resumed = (await request([{ name: "core_subagent_resume", parameters: { name: "gui-resumed", sessionPath: launches[0].sessionFile, message: "GUI_FIXTURE_RESUMED", interactive: true } }]))[0];
+	const resumed = (await request([{ name: "SendMessage", parameters: { to: "gui-one", message: "GUI_FIXTURE_RESUMED" } }]))[0];
 	const resumedAddress = terminalAddress(resumed);
 	await waitFor(async () => {
 		const terminals = await guiTerminals();
 		return !terminals.has(resumedAddress) && Boolean(terminals.get(parentAddress)?.children.includes(resumedAddress));
 	}, "resumed child stays background-only in the parent tree");
 	await selectPanel(resumedAddress);
-	await request([launches[1], launches[2]].map((launch) => ({ name: "core_subagent_cancel", parameters: { id: launch.id } })));
-	await waitFor(() => results().length === 3, "cancelled child outcomes");
+	const stops = await request(["gui-one", "gui-two"].map((name) => ({ name: "TaskStop", parameters: { task_id: name } })));
+	assert.ok(stops.every((result) => isRecord(result.details) && result.details.confirmed === true));
+	assert.equal(results().length, 1, "a stop is reported by the tool, without a second result notification");
 	await parent.waitForIdle();
 	const ownedAddresses = [...initialAddresses, resumedAddress];
 	await waitFor(async () => {
@@ -285,14 +293,15 @@ try {
 		if (result.details.status === "completed") assert.equal(result.details.exitCode, 0);
 		return result.details.status;
 	});
-	assert.deepEqual(completedStatuses.sort(), ["cancelled", "cancelled", "completed"]);
+	assert.deepEqual(completedStatuses, ["completed"]);
+	assert.ok([...suiteStateFor(parent.sessionId).records.values()].every((record) => record.state === "stopped"));
 	const finalCoreStatus = await runHc(["server", "status", "--json"]);
 	assert.ok(isRecord(finalCoreStatus));
 	assert.equal(finalCoreStatus.pid, originalCoreStatus.pid);
 	writeFileSync(join(evidenceDirectory, "passed.json"), JSON.stringify({ backgroundChildren: 2, nativeAgentsTree: true, realPiStatus: true,
 		fullscreenSidebarSelection: true, currentPanelReplacement: true, parentRowRestoresPanel: true, parentPanelZoomed, noNewTabs: true, reloadWithoutDuplicates: true,
 		resume: true, completion: true, cancel: true, ownedExitEvidence: true, noRemainingPanesOrDescendants: true,
-		uniqueResults: 3, childRequests, initialStatuses: Object.fromEntries(childStatuses), exits: results().map((result) => result.role === "custom" ? result.details : undefined),
+		uniqueResults: 1, confirmedStops: 2, childRequests, initialStatuses: Object.fromEntries(childStatuses), exits: results().map((result) => result.role === "custom" ? result.details : undefined),
 		appVersion: (await appCommand(["--version"])).trim(), coreVersion: finalCoreStatus.version, screenshot }, null, 2));
 	console.log("PASS: background Pi children, native Agents tree, fullscreen sidebar panels without tabs, reload, resume and confirmed owned exits.");
 } finally {

@@ -81,7 +81,8 @@ export class InProcessHandle implements AgentHandle {
 	}
 
 	private emit(event: AgentEvent): void {
-		if (event.type === "state" || event.type === "session") this.replayed.set(event.type, event);
+		// Everything but a tool call describes the present, so the latest of each kind is enough for a late listener.
+		if (event.type !== "tool") this.replayed.set(event.type, event);
 		for (const listener of [...this.listeners]) listener(event);
 	}
 
