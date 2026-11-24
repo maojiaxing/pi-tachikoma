@@ -6,7 +6,7 @@ The package and local extension directory are now named `pi-cockpit`. Existing s
 
 - the current context usage floats on the right end of the input box's top border, embedded in the rule itself
 - the footer normally shows a single line: directory left, model + thinking level right (no token statistics); Herdr Core terminals hide it automatically unless explicitly overridden
-- Windows Herdr Core terminals use built-in Pi child delegation; other Herdr sessions use Pi Herdr Agents and other environments use pi-subagents
+- one shared Agent Suite runs separate Pi child processes on Windows Herdr Core and independent in-process Pi sessions elsewhere; no external delegation package is required
 - command aliases `/clear` → `/new` and `/exit` → `/quit` are included; no separate aliases extension is needed
 
 ```
@@ -99,6 +99,8 @@ pi remove npm:@tintinweb/pi-subagents
 ```
 
 That removal has already been performed on this machine, with a settings and npm-manifest backup. Existing loaded sessions require /reload or a new session. If pi-herdr-agents 3.12.1 is still installed, retain its extensions: [] configuration and the optional compat/herdr entry to avoid its Windows Core factory error; its skills remain available. See [migration and verification details](docs/agent-backends.md).
+
+在 Herdr 交互会话中，`PI_COCKPIT_AGENT_TEAMS=1` 或 `cockpit.agents.teams: true` 启用 Teams。通过 `Agent` 的 `name` 创建的 teammate 在主会话右侧等高排列，新增或退出成员后自动均分右列。进程内会话通过 `/tasks` 查看成员。
 
 ## Tests
 

@@ -11,6 +11,7 @@ import { promisify } from "node:util";
 import type { AssistantMessage, AssistantMessageEventStream, ToolCall } from "@earendil-works/pi-ai";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { isRecord, readLaunch, redactDiagnostic, type HerdrLaunch } from "../src/agents/backends/herdr/protocol.ts";
+import { equalizeTeamColumn, layoutDocumentRpc } from "../src/agents/backends/herdr/team-column.ts";
 import { suiteStateFor } from "../src/agents/domain/registry.ts";
 import { createTestHarness } from "../tests/support/harness.mts";
 
@@ -127,6 +128,19 @@ const server = createServer(async (request, response) => {
 		response.writeHead(500); response.end("Local GUI fixture failed");
 	}
 });
+const recordRequestTimeout = async (stage: string): Promise<void> => {
+	const records = parent ? [...suiteStateFor(parent.sessionId).records.values()].map((record) => ({
+		id: record.id, name: record.name, state: record.state, activity: record.activity, error: record.error,
+	})) : [];
+	const terminals = await Promise.all(launches.map(async (launch) => {
+		let terminal: unknown;
+		try { terminal = await runHc(["get", launch.resourceName!, "--json"]); } catch { terminal = "not available"; }
+		return { id: launch.id, name: launch.name, terminal,
+			outcome: existsSync(launch.resultFile) ? JSON.parse(readFileSync(launch.resultFile, "utf8")) : undefined,
+			activity: existsSync(launch.activityFile) ? JSON.parse(readFileSync(launch.activityFile, "utf8")) : undefined };
+	}));
+	writeFileSync(join(evidenceDirectory, "request-timeout.json"), redactDiagnostic(JSON.stringify({ stage, records, terminals, childRequests, providerErrors }, null, 2)));
+};
 const waitFor = async (condition: () => boolean | Promise<boolean>, label: string): Promise<void> => {
 	const deadline = Date.now() + 30_000;
 	while (!(await condition())) {
@@ -146,7 +160,7 @@ try {
 	const settings = { extensions: [copiedPlugin], quietStartup: true, defaultProjectTrust: "never" as const, cacheWarming: "off" as const,
 		retry: { enabled: false }, compaction: { enabled: false }, lastChangelogVersion: "1.6.0" };
 	writeFileSync(join(agentDirectory, "settings.json"), JSON.stringify(settings));
-	Object.assign(process.env, { PI_CODING_AGENT_DIR: agentDirectory, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1" });
+	Object.assign(process.env, { PI_COCKPIT_AGENT_TEAMS: "0", PI_CODING_AGENT_DIR: agentDirectory, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1" });
 	delete process.env.PI_CONTEXT_METER_CORE_CHILD;
 	const sdk: typeof import("@earendil-works/pi-coding-agent") = await import(harness.moduleUrl("@earendil-works/pi-coding-agent"));
 	const ai: typeof import("@earendil-works/pi-ai") = await import(harness.moduleUrl("@earendil-works/pi-ai"));
@@ -177,13 +191,23 @@ try {
 	runtime = new sdk.AgentSessionRuntime(parent, services, async () => { throw new Error("No session replacement in this check"); });
 	const uiMethods = ["select", "confirm", "input", "notify", "setStatus", "setWorkingMessage", "setWorkingVisible", "setWorkingIndicator", "setHiddenThinkingLabel", "setWidget", "setFooter", "setHeader", "setTitle", "custom", "pasteToEditor", "setEditorText", "editor", "addAutocompleteProvider", "setEditorComponent", "getEditorComponent", "getTheme", "setTheme", "setToolsExpanded"];
 	const uiContext = { ...Object.fromEntries(uiMethods.map((name) => [name, () => undefined])), onTerminalInput: () => () => {}, getEditorText: () => "", getAllThemes: () => [], getToolsExpanded: () => false } as unknown as import("@earendil-works/pi-coding-agent").ExtensionUIContext;
-	await parent.bindExtensions({ mode: "rpc", uiContext, onError: ({ error }) => { providerErrors.push(redactDiagnostic(error)); } });
+	await parent.bindExtensions({ mode: "tui", uiContext, onError: ({ error }) => { providerErrors.push(redactDiagnostic(error)); } });
 	const results = () => parent!.messages.filter((message) => message.role === "custom" && message.customType === "pi-cockpit:agent-result");
 	const request = async (calls: Array<{ name: string; parameters: ToolCall["arguments"] }>) => {
 		await parent!.waitForIdle();
 		nextCalls = calls.map((call) => ({ ...call, id: randomUUID() }));
 		const ids = nextCalls.map((call) => call.id);
-		await parent!.prompt("Run the authorized local GUI fixture");
+		const stage = calls.map((call) => `${call.name}:${call.parameters.name ?? call.parameters.task_id ?? call.parameters.to ?? ""}`).join(", ");
+		writeFileSync(join(evidenceDirectory, "request-stage.json"), JSON.stringify({ stage, updatedAt: Date.now() }));
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		try {
+			await Promise.race([
+				parent!.prompt("Run the authorized local GUI fixture"),
+				new Promise<never>((_resolve, reject) => {
+					timer = setTimeout(() => { void recordRequestTimeout(stage).finally(() => reject(new Error(`Timed out during ${stage}. See ${evidenceDirectory}/request-timeout.json`))); }, 60_000);
+				}),
+			]);
+		} finally { clearTimeout(timer); }
 		return ids.map((id) => {
 			const result = parent!.messages.find((message) => message.role === "toolResult" && message.toolCallId === id);
 			assert.ok(result && result.role === "toolResult" && !result.isError, "The public Core tool must succeed");
@@ -221,6 +245,11 @@ try {
 	await waitFor(async () => {
 		const terminals = await Promise.all(initialAddresses.map((childAddress) => runHc(["get", childAddress, "--json"])));
 		for (const [index, terminal] of terminals.entries()) {
+			if (isRecord(terminal) && terminal.state === "finished") {
+				writeFileSync(join(evidenceDirectory, `failed-start-${index}.json`), JSON.stringify({ childRequests, terminal, outcome: existsSync(launches[index].resultFile) ? JSON.parse(readFileSync(launches[index].resultFile, "utf8")) : undefined }, null, 2));
+				try { writeFileSync(join(evidenceDirectory, `failed-start-${index}.txt`), redactDiagnostic(JSON.stringify(await runHc(["read", initialAddresses[index], "--json"])))); } catch {}
+				throw new Error(`Owned GUI child exited during startup. See ${evidenceDirectory}/failed-start-${index}.json`);
+			}
 			if (isRecord(terminal) && isRecord(terminal.status) && typeof terminal.status.state === "string") childStatuses.set(initialAddresses[index], terminal.status.state);
 		}
 		return childRequests >= initialAddresses.length && terminals.every((terminal) => isRecord(terminal) && isRecord(terminal.status)
@@ -295,6 +324,65 @@ try {
 	});
 	assert.deepEqual(completedStatuses, ["completed"]);
 	assert.ok([...suiteStateFor(parent.sessionId).records.values()].every((record) => record.state === "stopped"));
+	process.env.PI_COCKPIT_AGENT_TEAMS = "1";
+	await parent.reload();
+	await appCommand(["do", "pane.focus", "--pane", parentPane.pane]);
+	const beforeTeam = await guiTerminals();
+	const startMembers = async (...names: string[]) => (await request(names.map((name) => ({ name: "Agent", parameters: { name, description: "Team GUI fixture", prompt: `GUI_FIXTURE ${name}` } })))).map(terminalAddress);
+	const initialTeam = await startMembers("team-alpha", "team-beta", "team-gamma");
+	const teamPanes = async (addresses: string[]) => {
+		await waitFor(async () => {
+			const terminals = await guiTerminals();
+			return addresses.every((address) => terminals.get(address)?.tab === parentPane.tab);
+		}, "all teammate panes in the lead's tab");
+		const terminals = await guiTerminals();
+		return addresses.map((address) => terminals.get(address)!.pane);
+	};
+	const equalHeights = async (addresses: string[]): Promise<number[]> => {
+		let rows: number[] = [];
+		await waitFor(async () => {
+			const { value } = await layoutDocumentRpc("doc.get");
+			if (equalizeTeamColumn(value, parentAddress, addresses) !== "balanced") return false;
+			const terminals = await Promise.all(addresses.map((address) => runHc(["get", address, "--json"])));
+			rows = terminals.map((terminal) => isRecord(terminal) ? Number(terminal.rows) : 0);
+			return rows.every((n) => n > 0) && Math.max(...rows) - Math.min(...rows) <= 1;
+		}, "equal persisted weights and teammate terminal heights within one character row");
+		return rows;
+	};
+	const firstPanes = await teamPanes(initialTeam);
+	const heights = { three: await equalHeights(initialTeam), afterRemoval: [] as number[], afterAppend: [] as number[] };
+	const focusPane = (pane: string) => appCommand(["do", "pane.focus", "--pane", pane]);
+	const neighbor = async (pane: string, direction: string): Promise<string> => {
+		await focusPane(pane);
+		await appCommand(["do", "pane.go", "--direction", direction]);
+		const status = JSON.parse(await appCommand(["status"]));
+		return status.focused_pane;
+	};
+	const order = [...(await guiTerminals()).values()].filter((t) => initialTeam.includes(t.address));
+	for (const member of order) assert.equal(await neighbor(member.pane, "left"), parentPane.pane, "lead is directly left of every teammate");
+	for (let i = 1; i < order.length; i++) assert.equal(await neighbor(order[i - 1].pane, "down"), order[i].pane, "teammates share one vertical column");
+	await focusPane(parentPane.pane);
+	const teamScreenshot = join(evidenceDirectory, "three-teammates-right.png");
+	await appCommand(["shot", teamScreenshot]);
+	const teamNames = ["team-alpha", "team-beta", "team-gamma"];
+	const middle = initialTeam.indexOf(order[1].address);
+	await request([{ name: "TaskStop", parameters: { task_id: teamNames[middle] } }]);
+	await waitFor(async () => !(await guiTerminals()).has(order[1].address), "closed teammate pane disappears");
+	const remainingTeam = initialTeam.filter((_, i) => i !== middle);
+	heights.afterRemoval = await equalHeights(remainingTeam);
+	const appended = await startMembers("team-delta");
+	const [bottom] = await teamPanes(appended);
+	heights.afterAppend = await equalHeights([...remainingTeam, ...appended]);
+	assert.equal(await neighbor(order[2].pane, "down"), bottom);
+	assert.equal(await neighbor(bottom, "left"), parentPane.pane);
+	const afterTeam = await guiTerminals();
+	for (const [address, old] of beforeTeam) assert.equal(afterTeam.get(address)?.pane, old.pane);
+	for (const [i, address] of initialTeam.entries()) if (i !== middle) assert.equal(afterTeam.get(address)?.pane, firstPanes[i]);
+	await request([...teamNames.filter((_, i) => i !== middle), "team-delta"].map((name) => ({ name: "TaskStop", parameters: { task_id: name } })));
+	await waitFor(async () => {
+		const remaining = await guiTerminals();
+		return [...initialTeam, ...appended].every((address) => !remaining.has(address));
+	}, "team panels removed after confirmed exits");
 	const finalCoreStatus = await runHc(["server", "status", "--json"]);
 	assert.ok(isRecord(finalCoreStatus));
 	assert.equal(finalCoreStatus.pid, originalCoreStatus.pid);
@@ -302,8 +390,9 @@ try {
 		fullscreenSidebarSelection: true, currentPanelReplacement: true, parentRowRestoresPanel: true, parentPanelZoomed, noNewTabs: true, reloadWithoutDuplicates: true,
 		resume: true, completion: true, cancel: true, ownedExitEvidence: true, noRemainingPanesOrDescendants: true,
 		uniqueResults: 1, confirmedStops: 2, childRequests, initialStatuses: Object.fromEntries(childStatuses), exits: results().map((result) => result.role === "custom" ? result.details : undefined),
+		teamColumn: { parentLeft: true, threeStacked: true, equalRows: heights, middleRemoved: true, bottomAppended: true, screenshot: teamScreenshot },
 		appVersion: (await appCommand(["--version"])).trim(), coreVersion: finalCoreStatus.version, screenshot }, null, 2));
-	console.log("PASS: background Pi children, native Agents tree, fullscreen sidebar panels without tabs, reload, resume and confirmed owned exits.");
+	console.log("PASS: background Pi children, native Agents tree, fullscreen navigation, three stacked teammate panes to the right, removal and append, reload, resume and confirmed exits.");
 } finally {
 	await appCommand(["do", "terminal.show", "--pane", parentPane.pane]).catch(() => {});
 	const cleanupSnapshot = await publicPanelSnapshot().catch(() => undefined);

@@ -1,13 +1,19 @@
 # Herdr Agents 树与全屏 panel 切换
 
-## 最终行为
+## 普通子代理的侧栏导航
 
-- `core_subagent`、`core_subagent_resume` 默认只启动后台 Core 子终端。保存真实 `parent`，不复制父终端的 `herdr.space`、`herdr.tab` 标签，因此不自动新建 panel、分屏或标签页。
+- `Agent` 和 `SendMessage` 恢复的普通子代理使用后台 Core 子终端。保存真实 `parent`，不复制父终端的 `herdr.space`、`herdr.tab` 标签，因此不自动新建 panel、分屏或标签页。
 - Herdr 的 Agents 侧栏沿 Core `parent` 展示子代理树。展开状态、优先级、分组、置顶和状态显示沿用 Herdr 自带模块。提示栏上方不再显示重复的子代理列表；`/reload` 会清除旧版本遗留的列表。
 - 点击侧栏子代理时，优先临时替换**当前聚焦的终端 panel**，即使子代理已有独立 panel 也不会跳走。没有聚焦终端 panel 时才回退到子代理已有的 panel 或最近祖先的 panel。顶层代理仍聚焦自己的 panel。使用公开 `terminal.show`，不执行 `terminal.peek`、`terminal.keep`，不打开悬浮终端窗。子代理点击会阻止事件冒泡，避免触发父行跳转。
 - 每次选择都填满终端工作区。多 panel 标签页仅放大目标 panel；单 panel 本身已满尺寸。已经放大的 panel 不会因再次选择而取消放大。这里不是 Windows 窗口全屏，Agents 侧栏仍可用于切换。
 - 查看子代理时标题栏显示 **返回原面板**，恢复被替换的原终端（通常是父代理）。点击父代理行也会清除该 panel 的子代理替换。不会 kill 子代理，也不会关闭父 panel。子代理完成或取消后仍遵循原来的退出确认、结果回传和 Core 清理契约。标题栏点击始终只操作它自己的 panel。
 - 不是标签页保存机制，不为子代理持久写入 GUI 布局；Pi `/reload` 不重复启动或挂载子代理。
+
+## Agent Teams 的分屏
+
+在 Herdr 交互会话启用 `PI_COCKPIT_AGENT_TEAMS=1` 后，用 `Agent` 的 `name` 创建团队成员。主会话在左，每个 teammate 在右侧同一列占一个等高面板。新增成员追加到底部，成员退出后，其余成员重新均分右列。点击侧栏中的团队成员会聚焦其面板。
+
+Herdr 使用 `terminal.keep` 放置已有 Core 子终端。展示器在 Core 的 `herdr-app` 布局文档中为同列的成员设置相同的纵向权重。权重随窗口尺寸生效；终端按整行显示时，舍入可能产生一行差异。提交权重使用布局文档的当前版本，并核对主会话、成员终端和相邻列。
 
 ## 模块和安装
 

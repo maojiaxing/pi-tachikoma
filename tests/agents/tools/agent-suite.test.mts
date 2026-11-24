@@ -12,8 +12,8 @@ test("the session delegates through Agent, SendMessage, TaskStop and ListAgents,
 	assert.match(fixture.parentSystemPrompts[0], /subagent_type[\s\S]*general-purpose[\s\S]*Explore[\s\S]*Plan/);
 });
 
-test("a foreground Agent call returns the agent's result, and the agent gets no delegation tools", async (testContext) => {
-	const fixture = await createSuiteFixture(testContext);
+test("a foreground Agent call at the depth limit returns its result without allowing further delegation", async (testContext) => {
+	const fixture = await createSuiteFixture(testContext, { environment: { PI_COCKPIT_MAX_SUBAGENT_DEPTH: "1" } });
 	await fixture.call({ name: "Agent", parameters: { description: "greet", prompt: "DELEGATE then say hello", run_in_background: false } });
 	assert.deepEqual(fixture.extensionErrors, []);
 	const [result] = fixture.toolResults("Agent");

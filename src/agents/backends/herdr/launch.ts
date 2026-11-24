@@ -5,7 +5,9 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getAgentDir, getPackageDir, SessionManager,
 	type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { AgentKind } from "../../contracts.ts";
+import type { AgentKind, TeamContext } from "../../contracts.ts";
+import { teamInbox } from "../../domain/team.ts";
+import { BOARD_TOOLS } from "../../tools/task-board.ts";
 import { discoverDefinitions } from "../../domain/definitions.ts";
 import { delegationPackageForSource } from "../../domain/tool-provenance.ts";
 import { createCredentialBootstrap, type HerdrRuntimeAuth } from "./credential-bootstrap.ts";
@@ -26,7 +28,8 @@ export interface LaunchParameters {
 	name: string; task: string;
 	agent?: string; cwd?: string; model?: string; thinking?: string; tools?: string;
 	systemPrompt?: string; interactive?: boolean;
-	kind?: AgentKind; depth?: number; maxTurns?: number;
+	kind?: AgentKind; depth?: number; maxDepth?: number; agentId?: string; maxTurns?: number; omitContextFiles?: boolean; skills?: string[];
+	team?: TeamContext; teamMemberName?: string;
 }
 
 /** The suite receives completion once the monitor confirms exit. */
@@ -62,7 +65,9 @@ export function createLauncher(extensionApi: ExtensionAPI, runtimeFor: (context:
 		const cwd = previous?.cwd ?? resolve(context.cwd, parameters.cwd ?? definition?.cwd ?? ".");
 		if (!existsSync(cwd) || !statSync(cwd).isDirectory()) throw new Error(`Child working directory does not exist: ${cwd}`);
 		const toolOwners = new Map(extensionApi.getAllTools().map((tool) => [tool.name, delegationPackageForSource(tool.sourceInfo)]));
-		const activeTools = extensionApi.getActiveTools().filter((name) => toolOwners.get(name) === undefined);
+		const coordinationTools = parameters.team || previous?.team ? new Set(["SendMessage", ...BOARD_TOOLS]) : new Set<string>();
+		if ((previous?.depth ?? parameters.depth ?? 1) < (previous?.maxDepth ?? parameters.maxDepth ?? 1)) coordinationTools.add("Agent");
+		const activeTools = extensionApi.getActiveTools().filter((name) => toolOwners.get(name) === undefined || coordinationTools.has(name));
 		const requestedTools = previous?.tools.filter((name) => !CONTROL_TOOLS.includes(name) && !RETIRED_CONTROL_TOOLS.includes(name))
 			?? (parameters.tools?.split(",") ?? definition?.tools)?.map((name) => name.trim()).filter(Boolean) ?? activeTools;
 		if (requestedTools.some((name) => !activeTools.includes(name))) throw new Error("Child tools cannot widen the parent's active tool policy");
@@ -91,6 +96,9 @@ export function createLauncher(extensionApi: ExtensionAPI, runtimeFor: (context:
 		const resourceName = `picm-${taskName ? `${taskName}-` : ""}${id.slice(0, 8)}-${id.slice(-8)}`;
 		const child: HerdrLaunch = {
 			version: 2, kind: previous?.kind ?? parameters.kind ?? "subagent", depth: previous?.depth ?? parameters.depth ?? 1,
+			maxDepth: previous?.maxDepth ?? parameters.maxDepth, agentId: previous?.agentId ?? parameters.agentId,
+			team: previous?.team ?? parameters.team, teamMemberName: previous?.teamMemberName ?? parameters.teamMemberName,
+			omitContextFiles: previous?.omitContextFiles ?? parameters.omitContextFiles, skills: previous?.skills ?? parameters.skills,
 			maxTurns: previous?.maxTurns ?? parameters.maxTurns, id, name: parameters.name, cwd, agentDir: getAgentDir(), cliPath,
 			ownerSessionId: runtime.id, binding: runtime.binding, resourceName,
 			childExtensionPath: fileURLToPath(new URL("./child/extension.ts", import.meta.url)),
@@ -98,8 +106,8 @@ export function createLauncher(extensionApi: ExtensionAPI, runtimeFor: (context:
 			model, thinking: thinking as HerdrLaunch["thinking"], tools: [...new Set([...requestedTools, ...CONTROL_TOOLS])],
 			autoExit: parameters.interactive !== true, projectTrusted: (!previous || previous.projectTrusted) && context.isProjectTrusted() && realpathSync(context.cwd) === realpathSync(cwd), systemPromptFile,
 		};
-		if (suite) child.inboxFile = join(directory, "inbox.json");
-		writeFileSync(child.taskFile, `${parameters.task}\n\nDo not start other agents. Summarize your result in the final assistant response.`, { encoding: "utf8", mode: 0o600 });
+		if (suite) child.inboxFile = child.team ? teamInbox(child.team, child.teamMemberName ?? child.name) : join(directory, "inbox.json");
+		writeFileSync(child.taskFile, `${parameters.task}\n\n${child.tools.includes("Agent") ? "You may use Agent for a bounded nested task." : "Do not start other agents."} Summarize your result in the final assistant response.`, { encoding: "utf8", mode: 0o600 });
 		const metadataPath = join(directory, "launch.json");
 		const reservationFile = `${childSession}.core.lock`;
 		const reservation = openSync(reservationFile, "wx", 0o600);
@@ -121,7 +129,7 @@ export function createLauncher(extensionApi: ExtensionAPI, runtimeFor: (context:
 			const response: unknown = JSON.parse(await runHc(runtime, [
 				"run", "--json", "--bg", "--no-notify", "--parent", parentAddress, "--outlive-parent", "--cwd", cwd,
 				"--name", run.resourceName, "--label", `${TERMINAL_OWNER_LABEL}=${id}`,
-				"--label", `cockpit_kind=${child.kind}`, "--label", `cockpit_name=${child.name}`, "--",
+				"--label", `cockpit_name=${child.name}`, ...(child.kind === "teammate" ? ["--label", "cockpit_kind=teammate"] : []), "--",
 				// Node 24 on Windows races V8 background task teardown after fetch (#61999).
 				// Disable V8 background tasks only in this child; async I/O and other children remain concurrent.
 				process.execPath, "--single-threaded", "--experimental-strip-types", fileURLToPath(new URL("./child/main.ts", import.meta.url)), metadataPath,

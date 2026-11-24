@@ -82,3 +82,21 @@ test("/agent-backend reports where agents run and whether the Agent tool is enab
 	assert.deepEqual(restricted.activeTools(), ["read"], "a tool list that leaves the agent tools out is respected");
 	assert.match(await restricted.command("/agent-backend"), /Agent 工具：未启用（被当前会话的工具设置排除，不会自动开启）/);
 });
+
+test("/subtask forks the active branch and returns its result to the original session", async (testContext) => {
+	const fixture = await createSuiteFixture(testContext);
+	await fixture.session.prompt("parent context marker");
+	const parentId = fixture.session.sessionManager.getSessionId();
+	assert.match(await fixture.command("/subtask read the inherited context"), /已从当前分支启动/);
+	await waitFor(() => fixture.resultMessages().length === 1, "the fork result");
+	assert.equal(fixture.session.sessionManager.getSessionId(), parentId);
+	assert.ok(fixture.agentRequests.some((request) => request.userTexts.includes("parent context marker") && request.userTexts.includes("read the inherited context")));
+	assert.deepEqual(fixture.extensionErrors, []);
+});
+
+test("/tasks uses the shared task board in an enabled non-terminal host", async (t) => {
+	const fixture = await createSuiteFixture(t, { mode: 'rpc', environment: { PI_COCKPIT_AGENT_TEAMS: '1' } });
+	assert.equal(await fixture.command('/tasks'), '暂无共享任务。');
+	await fixture.call({ name: 'TaskCreate', parameters: { subject: '检查接口', description: '验证公开方法' } });
+	assert.match(await fixture.command('/tasks'), /#1 · pending · 检查接口/);
+});

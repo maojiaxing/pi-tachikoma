@@ -11,7 +11,7 @@ export interface AgentResultDetails {
 	agentId: string; name: string; definitionName: string; status: AgentOutcome["status"]; partial: boolean;
 	outputFile: string; sessionFile?: string; toolCount: number; tokenCount: number; durationMs: number;
 	/** Present for agents that ran as a process. */
-	exitConfirmed?: boolean; exitCode?: number;
+	exitConfirmed?: boolean; exitCode?: number; worktree?: AgentRecord["worktree"];
 }
 
 /** The whole result goes to a file the model can read; the conversation gets a bounded summary. */
@@ -25,6 +25,7 @@ export function describeOutcome(record: AgentRecord, outcome: AgentOutcome): { c
 	const truncation = truncateHead(body.length ? body : "(no output)", { maxBytes: SUMMARY_LIMIT_BYTES, maxLines: SUMMARY_LIMIT_LINES });
 	const status = outcome.partial ? "stopped at its turn limit with a partial result" : outcome.status;
 	const lines = [`Agent "${record.name}" (${record.id}, ${record.definitionName}) ${status}.`, "", truncation.content];
+	if (record.worktree?.state === "retained") lines.push("", `Worktree retained: ${record.worktree.path}`, `Branch: ${record.worktree.branch}`);
 	if (truncation.truncated) lines.push("", `[Result truncated; full output: ${record.outputFile}]`);
 	if (outcome.status !== "stopped") lines.push("", `To continue its work, send it a message with SendMessage (to: "${record.id}").`);
 	return {
@@ -33,7 +34,7 @@ export function describeOutcome(record: AgentRecord, outcome: AgentOutcome): { c
 			agentId: record.id, name: record.name, definitionName: record.definitionName, status: outcome.status, partial: outcome.partial === true,
 			outputFile: record.outputFile, sessionFile: record.sessionFile, toolCount: record.toolCount, tokenCount: record.tokenCount,
 			durationMs: (record.endedAt ?? Date.now()) - record.startedAt,
-			exitConfirmed: outcome.exitConfirmed, exitCode: outcome.exitCode,
+			exitConfirmed: outcome.exitConfirmed, exitCode: outcome.exitCode, worktree: record.worktree,
 		},
 	};
 }

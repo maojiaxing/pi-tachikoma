@@ -34,15 +34,27 @@ export function createHerdrHost(extensionApi: ExtensionAPI) {
 		runtime.deliver = true;
 		for (const run of runtime.runs.values()) startMonitor(runtime, run);
 	});
-	extensionApi.on("session_shutdown", (event) => {
+	extensionApi.on("session_shutdown", async (event) => {
 		if (!currentRuntime) return;
+		if (event.reason !== "reload") {
+			for (const run of currentRuntime.runs.values()) {
+				if (run.launch.kind !== "teammate" || run.outcome) continue;
+				run.cancelled = true;
+				const terminal = await ownedTerminal(currentRuntime, run);
+				if (terminal.state === "live") await runHc(currentRuntime, ["kill", terminal.address]);
+				const finished = await ownedTerminal(currentRuntime, run);
+				if (finished.state !== "finished") throw new Error("Teammate exit was not confirmed during parent shutdown.");
+				startMonitor(currentRuntime, run);
+			}
+		}
 		for (const run of currentRuntime.runs.values()) {
+			if (event.reason !== "reload" && run.launch.kind === "teammate" && !run.outcome) continue;
 			if (run.timer) clearTimeout(run.timer);
 			run.timer = undefined;
 			run.monitorGeneration = (run.monitorGeneration ?? 0) + 1;
 			if (event.reason === "quit") run.closeBootstrap?.();
 		}
-		currentRuntime.api = undefined;
+		if (!currentRuntime.runs.size || ![...currentRuntime.runs.values()].some((run) => run.launch.kind === "teammate" && !run.outcome)) currentRuntime.api = undefined;
 		if (!currentRuntime.runs.size) runtimes.delete(currentRuntime.id);
 	});
 	return { runtimeFor, launch: createLauncher(extensionApi, runtimeFor) };
@@ -85,6 +97,7 @@ export class HerdrHandle implements AgentHandle {
 	private run: HerdrRun | undefined;
 	private pollTimer: ReturnType<typeof setInterval> | undefined;
 	private lastState: AgentState | undefined;
+	private lastIdleAt: number | undefined;
 	private readonly previousToolCount: number;
 	private readonly previousTokenCount: number;
 
@@ -192,6 +205,10 @@ export class HerdrHandle implements AgentHandle {
 			if (typeof activity.toolCount === "number" && typeof activity.tokenCount === "number") {
 				this.emit({ type: "usage", toolCount: this.previousToolCount + activity.toolCount, tokenCount: this.previousTokenCount + activity.tokenCount });
 			}
+			if (activity.phase === "waiting" && typeof activity.reply === "string" && typeof activity.updatedAt === "number" && this.lastIdleAt !== activity.updatedAt) {
+				this.lastIdleAt = activity.updatedAt;
+				this.emit({ type: "idle", text: activity.reply });
+			}
 			if (typeof activity.activity === "string") this.emit({ type: "activity", activity: activity.activity });
 		} catch { /* The child has not published activity yet. */ }
 	}
@@ -223,6 +240,8 @@ export function createHerdrExecutor(host: ReturnType<typeof createHerdrHost>): A
 			const handle = new HerdrHandle(spec.id);
 			const launched = await host.launch({
 				name: spec.name, task: spec.prompt, model: spec.model, thinking: spec.thinkingLevel, tools: spec.tools.join(","),
+				omitContextFiles: spec.omitContextFiles, skills: spec.skills, team: spec.team, teamMemberName: spec.name,
+				maxDepth: spec.maxDepth, agentId: spec.id,
 				systemPrompt: spec.instructions, cwd: spec.cwd, interactive: spec.kind === "teammate", kind: spec.kind, depth: spec.depth, maxTurns: spec.maxTurns,
 			}, context, undefined, { onOutcome: (outcome) => handle.complete(outcome) });
 			return track(handle, context, launched.details.id);

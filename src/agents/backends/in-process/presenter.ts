@@ -7,6 +7,7 @@ import { panelRows, renderAgentPanel } from "./ui/agent-panel.ts";
 import { BackgroundList, type BackgroundListResult } from "./ui/background-list.ts";
 import { stateLabel } from "./ui/glyphs.ts";
 import { TranscriptViewer } from "./ui/transcript-viewer.ts";
+import { TaskList } from "./ui/task-list.ts";
 
 const PANEL_WIDGET_KEY = "pi-cockpit:agent-panel";
 const CLOCK_INTERVAL_MS = 1000;
@@ -39,7 +40,7 @@ export function createInProcessPresenter(actions: () => SuiteActions): AgentPres
 	let removeInputHandler: (() => void) | undefined;
 	let clock: ReturnType<typeof setInterval> | undefined;
 
-	const rows = (): AgentView[] => panelRows(snapshot, Date.now());
+	const rows = (): AgentView[] => panelRows(snapshot, Date.now(), focused);
 
 	const uninstall = (): void => {
 		if (clock) clearInterval(clock);
@@ -92,7 +93,7 @@ export function createInProcessPresenter(actions: () => SuiteActions): AgentPres
 		current.ui.setWidget(PANEL_WIDGET_KEY, (tui, theme) => {
 			requestRender = () => tui.requestRender();
 			return {
-				render: (width: number) => renderAgentPanel({ snapshot, now: Date.now(), frame, focused, selectedId }, theme, width),
+				render: (width: number) => renderAgentPanel({ snapshot, now: Date.now(), frame, focused, selectedId, showIdle: focused }, theme, width),
 				invalidate() {},
 			};
 		}, { placement: "belowEditor" });
@@ -131,6 +132,17 @@ export function createInProcessPresenter(actions: () => SuiteActions): AgentPres
 		} finally { viewOpen = false; }
 	};
 
+	const openTaskList = async (current: ExtensionContext): Promise<void> => {
+		viewOpen = true;
+		try {
+			await current.ui.custom<void>((tui, theme, _keys, done) => {
+				const view = new TaskList({ theme, snapshot: () => snapshot, onClose: done });
+				const refresh = setInterval(() => tui.requestRender(), VIEW_REFRESH_INTERVAL_MS);
+				refresh.unref();
+				return Object.assign(view, { dispose: () => clearInterval(refresh) });
+			});
+		} finally { viewOpen = false; }
+	};
 	const openBackgroundList = async (current: ExtensionContext): Promise<void> => {
 		viewOpen = true;
 		let result: BackgroundListResult;
@@ -170,6 +182,7 @@ export function createInProcessPresenter(actions: () => SuiteActions): AgentPres
 			snapshot = next;
 			if (current.mode !== "tui") return false;
 			if ("list" in target) {
+				if (target.list === "tasks") { await openTaskList(current); return true; }
 				if (target.list !== "background") return false;
 				await openBackgroundList(current);
 				return true;

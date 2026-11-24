@@ -1,6 +1,6 @@
 /** Messages between agents: how they are worded for the receiver, and the file inbox of agents in other processes. */
-import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
+import { withFileLock } from "../../shared/file-lock.ts";
 import { writeFileAtomic } from "../../shared/atomic-file.ts";
 import type { AgentMessage } from "../contracts.ts";
 
@@ -28,13 +28,15 @@ function readMessages(path: string): AgentMessage[] {
 
 /** Throws when the message cannot be written, so a send is reported only after it is on disk. */
 export function appendInbox(path: string, message: AgentMessage): void {
-	writeFileAtomic(path, JSON.stringify([...readMessages(path), message]));
+	withFileLock(path, () => writeFileAtomic(path, JSON.stringify([...readMessages(path), message])));
 }
 
 /** Removes and returns the waiting messages. A message appended meanwhile starts a new inbox file. */
 export function takeInbox(path: string): AgentMessage[] {
 	if (!existsSync(path)) return [];
-	const taken = `${path}.${randomUUID()}.taken`;
-	try { renameSync(path, taken); } catch { return []; }
-	try { return readMessages(taken); } finally { rmSync(taken, { force: true }); }
+	return withFileLock(path, () => {
+		const messages = readMessages(path);
+		rmSync(path, { force: true });
+		return messages;
+	});
 }

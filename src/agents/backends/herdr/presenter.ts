@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { AgentPresenter, ViewTarget } from "../../contracts.ts";
+import { createTeamColumnBalancer } from "./team-column.ts";
 import { suiteStateFor } from "../../domain/registry.ts";
 
 const executeFile = promisify(execFile);
@@ -21,10 +22,13 @@ function terminalOf(context: ExtensionContext, agentId: string): string | undefi
 }
 
 export function createHerdrPresenter(): AgentPresenter {
+	const teamColumn = createTeamColumnBalancer();
 	return {
 		backend: "herdr",
-		// Herdr draws the agent tree and each agent's status from Core itself.
-		update(): void {},
+		update(snapshot, context): void {
+			const members = snapshot.agents.filter((agent) => agent.backend === "herdr" && agent.kind === "teammate");
+			teamColumn.update(members.flatMap((member) => terminalOf(context, member.id) ?? []));
+		},
 		async open(target: ViewTarget, _snapshot, _actions, context: ExtensionContext): Promise<boolean> {
 			if (!("agent" in target)) return false;
 			const terminal = terminalOf(context, target.agent);
@@ -36,6 +40,6 @@ export function createHerdrPresenter(): AgentPresenter {
 				return true;
 			} catch { return false; }
 		},
-		dispose(): void {},
+		dispose() { teamColumn.dispose(); },
 	};
 }

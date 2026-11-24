@@ -17,9 +17,25 @@ export function registerAgentCommands(extensionApi: ExtensionAPI, suite: AgentSu
 		},
 	});
 
+	extensionApi.registerCommand("subtask", {
+		description: "从当前会话分支启动一个后台任务",
+		handler: async (argumentsText, context) => {
+			const prompt = argumentsText.trim();
+			if (!prompt) { context.ui.notify("用法：/subtask <任务>", "warning"); return; }
+			const result = await suite.spawn({ kind: "fork", description: prompt.slice(0, 80), prompt, background: true }, context);
+			context.ui.notify(`已从当前分支启动 ${result.record.name}（${result.record.id}）。`, "info");
+		},
+	});
+
 	extensionApi.registerCommand("tasks", {
 		description: "查看和管理本会话的后台 agent",
 		handler: async (_arguments, context) => {
+			if (suite.settings.teams || suite.settings.tasks) {
+				if (await suite.open({ list: "tasks" })) return;
+				const tasks = suite.snapshot().tasks ?? [];
+				context.ui.notify(tasks.length ? ["共享任务：", ...tasks.map((task) => `#${task.id} · ${task.status} · ${task.subject}${task.owner ? ` · ${task.owner}` : ""}`)].join("\n") : "暂无共享任务。", "info");
+				return;
+			}
 			if (await suite.open({ list: "background" })) return;
 			const lines = agentLines();
 			context.ui.notify(lines.length ? ["后台任务：", ...lines].join("\n") : "本会话没有后台任务。", "info");

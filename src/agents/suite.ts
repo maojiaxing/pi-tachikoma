@@ -1,7 +1,7 @@
 /** Composition root of the agent suite: picks backends, applies policy, and is the one interface tools and commands use. */
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createHerdrExecutor, createHerdrHost } from "./backends/herdr/executor.ts";
 import { createHerdrPresenter } from "./backends/herdr/presenter.ts";
 import { createInProcessExecutor } from "./backends/in-process/executor.ts";
@@ -10,14 +10,18 @@ import { createInProcessPresenter } from "./backends/in-process/presenter.ts";
 import { isHerdrAvailable, selectBackend } from "./backends/select-backend.ts";
 import { registerAgentCommands } from "./commands/agent-commands.ts";
 import type {
-	AgentExecutor, AgentMessage, AgentOutcome, AgentPresenter, AgentRecord, AgentSpec, BackendKind, SuiteActions, SuiteSnapshot, ViewTarget,
+	AgentExecutor, AgentMessage, AgentOutcome, AgentPresenter, AgentRecord, AgentSpec, BackendKind, ChildAgentBinding, SpawnRequest, SpawnResult, TeamContent, TeamContext, SuiteActions, SuiteSnapshot, ViewTarget,
 } from "./contracts.ts";
 import { DEFAULT_DEFINITION_NAME } from "./domain/builtin-definitions.ts";
 import { resolveDefinitions, type AgentDefinition } from "./domain/definitions.ts";
-import { MAIN_SENDER } from "./domain/mailbox.ts";
+import { AGENT_MESSAGE_TYPE, appendInbox, formatAgentMessage, MAIN_SENDER, takeInbox } from "./domain/mailbox.ts";
+import { TaskBoard } from "./domain/task-board.ts";
+import { addTeammate, approvedShutdown, closeTeam, initializeTeam, removeTeammate, sendTeamMessage, sessionTeam, teamInbox, TEAM_LEAD } from "./domain/team.ts";
+import { BOARD_TOOLS, registerBoardTools } from "./tools/task-board.ts";
 import { deliverOutcome, writeOutputFile } from "./domain/notifications.ts";
-import { inheritableTools, resolveModel, resolveThinkingLevel, resolveToolSet } from "./domain/policy.ts";
+import { canSpawn, inheritableTools, resolveModel, resolveThinkingLevel, resolveToolSet } from "./domain/policy.ts";
 import { AgentRegistry, isTerminal, releaseSuiteState, suiteStateFor } from "./domain/registry.ts";
+import { createWorktree, finishWorktree } from "./domain/worktree.ts";
 import { buildSnapshot } from "./domain/view-model.ts";
 import { registerForeignToolGate } from "./routing/foreign-tool-gate.ts";
 import { readAgentSettings, type AgentSettings } from "./settings.ts";
@@ -25,6 +29,7 @@ import { registerAgentTool } from "./tools/agent.ts";
 import { registerListAgentsTool } from "./tools/list-agents.ts";
 import { registerSendMessageTool } from "./tools/send-message.ts";
 import { registerTaskStopTool } from "./tools/task-stop.ts";
+import { registerWorktreeTools } from "./tools/worktree.ts";
 import { isChildSessionContext } from "../shared/child-session-context.ts";
 import { CHILD_LAUNCH_ENV } from "../shared/legacy-names.ts";
 
@@ -32,20 +37,7 @@ import { CHILD_LAUNCH_ENV } from "../shared/legacy-names.ts";
 const AGENT_PROMPT_SECTION = "pi_cockpit_agents";
 const PRESENTER_UPDATE_DELAY_MS = 30;
 
-export interface SpawnRequest {
-	description: string;
-	prompt: string;
-	definitionName?: string;
-	model?: string;
-	effort?: string;
-	/** Undefined follows the default: background, unless the session cannot receive a later result. */
-	background?: boolean;
-	name?: string;
-}
-
-export type SpawnResult =
-	| { launched: true; record: AgentRecord }
-	| { launched: false; record: AgentRecord; outcome: AgentOutcome };
+export type { SpawnRequest, SpawnResult } from "./contracts.ts";
 
 export interface SuiteBackends {
 	executors: Partial<Record<BackendKind, AgentExecutor>>;
@@ -55,13 +47,21 @@ export interface SuiteBackends {
 
 export class AgentSuite implements SuiteActions {
 	private registry: AgentRegistry | undefined;
+	private readonly origin: Pick<AgentSpec, "id" | "name" | "kind" | "depth" | "tools"> | undefined;
 	private context: ExtensionContext | undefined;
 	private updateTimer: ReturnType<typeof setTimeout> | undefined;
 	private readonly extensionApi: ExtensionAPI;
+	private pendingLaunches = 0;
+	private teamTimer: ReturnType<typeof setInterval> | undefined;
+	private teamPumping = false;
+	private boardRegistered = false;
+	private team: TeamContext | undefined;
+	private readonly worktreeFinalizers = new Map<string, Promise<void>>();
 	settings: AgentSettings;
 	readonly backends: SuiteBackends;
 
-	constructor(extensionApi: ExtensionAPI, settings: AgentSettings, backends: SuiteBackends) {
+	constructor(extensionApi: ExtensionAPI, settings: AgentSettings, backends: SuiteBackends, origin?: Pick<AgentSpec, "id" | "name" | "kind" | "depth" | "tools">) {
+		this.origin = origin;
 		this.extensionApi = extensionApi;
 		this.settings = settings;
 		this.backends = backends;
@@ -70,26 +70,43 @@ export class AgentSuite implements SuiteActions {
 	/** Takes over the agents of this conversation, including ones started before a /reload. */
 	bind(context: ExtensionContext): void {
 		this.context = context;
-		this.settings = readAgentSettings(process.env, this.extensionApi.getSettings());
+		const stored = readAgentSettings(process.env, this.extensionApi.getSettings());
+		const teammateMode = this.extensionApi.getFlag("teammate-mode");
+		if (teammateMode !== undefined && !["auto", "in-process", "split-pane"].includes(String(teammateMode))) throw new Error("Invalid --teammate-mode: use auto, in-process or split-pane.");
+		const selected = teammateMode === "in-process" ? "in-process" : teammateMode === "split-pane" ? "herdr" : stored.backend;
+		this.settings = this.origin ? { ...stored, backend: "in-process", teams: false, tasks: false, maxDepth: this.settings.maxDepth } : { ...stored, backend: selected };
 		this.registry = new AgentRegistry(suiteStateFor(context.sessionManager.getSessionId()));
-		this.registry.bind((agentId, outcome) => this.settle(agentId, outcome), () => this.scheduleUpdate());
+		this.team = sessionTeam(getAgentDir(), context.sessionManager.getSessionId());
+		if (this.settings.teams) initializeTeam(this.team);
+		if ((this.settings.teams || this.settings.tasks) && !this.boardRegistered) {
+			registerBoardTools(this.extensionApi, () => new TaskBoard(this.team!.tasks));
+			this.boardRegistered = true;
+		}
+		if (this.settings.teams || this.settings.tasks) {
+			this.teamTimer = setInterval(() => { void this.pumpTeam(); }, 400);
+			this.teamTimer.unref();
+		}
+		this.registry.bind((agentId, outcome) => { void this.settle(agentId, outcome); }, () => this.scheduleUpdate(), (record, text) => this.teammateIdle(record, text));
 		this.scheduleUpdate();
 	}
 
 	/** A reload keeps agents running for the next load. Anything else ends the ones that live in this process. */
 	async unbind(reason: string): Promise<void> {
 		const registry = this.registry;
+		clearInterval(this.teamTimer);
+		this.teamTimer = undefined;
 		if (this.updateTimer) clearTimeout(this.updateTimer);
 		this.updateTimer = undefined;
 		for (const presenter of this.backends.presenters) presenter.dispose();
 		if (!registry) return;
 		if (reason !== "reload") {
 			for (const record of registry.list()) {
-				if (record.backend !== "in-process" || isTerminal(record.state)) continue;
+				if ((record.backend !== "in-process" && record.kind !== "teammate") || isTerminal(record.state)) continue;
 				record.delivered = true;
 				await registry.handle(record.id)?.stop().catch(() => undefined);
 			}
 		}
+		if (reason !== "reload" && this.team) closeTeam(this.team);
 		registry.unbind();
 		if (reason !== "reload") releaseSuiteState(registry.state.sessionId);
 		this.registry = undefined;
@@ -105,55 +122,100 @@ export class AgentSuite implements SuiteActions {
 	}
 
 	snapshot(): SuiteSnapshot {
-		return buildSnapshot(this.registry?.list() ?? []);
+		const snapshot = buildSnapshot(this.registry?.list() ?? []);
+		if ((this.settings.tasks || this.settings.teams) && this.team) snapshot.tasks = new TaskBoard(this.team.tasks).list();
+		return snapshot;
 	}
 
 	backendFor(kind: AgentSpec["kind"]): BackendKind {
 		return selectBackend(this.settings.backend, this.backends.herdrAvailable, kind);
 	}
 
-	async spawn(request: SpawnRequest, context: ExtensionContext, signal?: AbortSignal): Promise<SpawnResult> {
+	async spawn(request: SpawnRequest, context: ExtensionContext, signal?: AbortSignal, caller?: Pick<AgentSpec, "id" | "name" | "kind" | "depth" | "tools">): Promise<SpawnResult> {
 		const registry = this.requireRegistry();
+		caller ??= this.origin;
+		if (caller && (!canSpawn(caller.depth, this.settings.maxDepth) || !caller.tools.includes("Agent") || !this.extensionApi.getActiveTools().includes("Agent"))) {
+			throw new Error("Agent delegation is unavailable at this depth or under the caller's active tool policy.");
+		}
+		if (caller && request.kind === "fork") throw new Error("A child cannot fork another conversation.");
 		const definition = this.resolveDefinition(request.definitionName, context);
-		if (registry.runningCount() >= this.settings.maxConcurrentAgents) {
+		if (registry.runningCount() + this.pendingLaunches >= this.settings.maxConcurrentAgents) {
 			throw new Error(`Concurrent subagent limit reached (${this.settings.maxConcurrentAgents}). Do not retry now; continue once a running agent has finished.`);
 		}
-		if (request.name) registry.assertNameFree(request.name);
-		const cwd = resolve(context.cwd, definition.cwd ?? ".");
-		if (!existsSync(cwd) || !statSync(cwd).isDirectory()) throw new Error(`Agent working directory does not exist: ${cwd}`);
-		const backend = this.backendFor("subagent");
-		const executor = this.requireExecutor(backend);
-		const spec: AgentSpec = {
-			id: registry.newId(), name: request.name ?? definition.name, kind: "subagent", definitionName: definition.name,
-			description: request.description, prompt: request.prompt, instructions: definition.body || undefined,
-			model: resolveModel(context, request.model ?? definition.model, this.settings.modelAliases),
-			thinkingLevel: resolveThinkingLevel(request.effort ?? definition.thinking, this.extensionApi.getThinkingLevel()),
-			tools: resolveToolSet(inheritableTools(this.extensionApi), definition),
-			cwd, depth: 1, maxTurns: definition.maxTurns, color: definition.color,
-			projectTrusted: context.isProjectTrusted() && realpathSync(context.cwd) === realpathSync(cwd),
-			directory: join(context.sessionManager.getSessionDir(), "subagents", context.sessionManager.getSessionId()),
-		};
-		// Without a UI the session ends with its turn, so nothing could receive a later result.
-		const foreground = definition.background === true ? false : request.background === false || !context.hasUI;
-		const record = registry.create(spec, backend, foreground);
-		let handle;
-		try { handle = await executor.start(spec, context); }
-		catch (error) {
-			registry.remove(record.id);
-			throw error;
-		}
-		registry.attach(record, handle);
-		if (!foreground) return { launched: true, record };
-		const stopOnAbort = (): void => { void handle.stop(); };
-		signal?.addEventListener("abort", stopOnAbort, { once: true });
-		try { return { launched: false, record, outcome: await handle.settled }; }
-		finally { signal?.removeEventListener("abort", stopOnAbort); }
+		this.pendingLaunches++;
+		let preparing = true;
+		try {
+			if (request.name) registry.assertNameFree(request.name);
+			const cwd = resolve(context.cwd, definition.cwd ?? ".");
+			if (!existsSync(cwd) || !statSync(cwd).isDirectory()) throw new Error(`Agent working directory does not exist: ${cwd}`);
+			const teamMember = !caller && this.settings.teams && context.mode === "tui" && Boolean(request.name) && !(request.isolation ?? definition.isolation) && (request.kind ?? "subagent") === "subagent";
+			const kind = teamMember ? "teammate" : request.kind ?? "subagent";
+			const backend = caller ? "in-process" : this.backendFor(kind);
+			const executor = this.requireExecutor(backend);
+			const spec: AgentSpec = {
+				id: registry.newId(), name: request.name ?? definition.name, kind, definitionName: definition.name,
+				description: request.description, prompt: request.prompt, instructions: definition.body || undefined,
+				model: resolveModel(context, request.model ?? definition.model, this.settings.modelAliases),
+				thinkingLevel: resolveThinkingLevel(request.effort ?? definition.thinking, this.extensionApi.getThinkingLevel()),
+				tools: resolveToolSet(inheritableTools(this.extensionApi).filter((name) => !caller || caller.tools.includes(name)), definition),
+				cwd, depth: (caller?.depth ?? 0) + 1, maxDepth: this.settings.maxDepth, parentId: caller?.id, maxTurns: definition.maxTurns, color: definition.color,
+				omitContextFiles: definition.omitContextFiles, skills: definition.skills, team: teamMember ? this.team : undefined,
+				forkContext: kind === "fork" ? { entries: structuredClone(context.sessionManager.getBranch()), systemPrompt: context.getSystemPrompt(), parentSession: context.sessionManager.getSessionFile() } : undefined,
+				projectTrusted: context.isProjectTrusted() && realpathSync(context.cwd) === realpathSync(cwd),
+				directory: join(context.sessionManager.getSessionDir(), "subagents", context.sessionManager.getSessionId()),
+			};
+			if ((request.isolation ?? definition.isolation) === "worktree") {
+				spec.worktree = await createWorktree(cwd, spec.name);
+				spec.cwd = spec.worktree.path;
+				// The worktree is a different project path; Pi supplies its own trust decision there.
+				spec.projectTrusted = false;
+			}
+			if (kind === "fork") spec.tools = [...inheritableTools(this.extensionApi)];
+			if (!teamMember && kind !== "fork" && canSpawn(spec.depth, this.settings.maxDepth) && this.extensionApi.getActiveTools().includes("Agent")
+				&& (!definition.tools || definition.tools.some((name) => name.toLowerCase() === "agent"))
+				&& !definition.disallowedTools?.some((name) => name.toLowerCase() === "agent")) spec.tools.push("Agent");
+			if (spec.tools.includes("Agent")) spec.childBinding = this.childBindingFor(spec);
+			if (teamMember) {
+				const active = new Set(this.extensionApi.getActiveTools());
+				spec.tools = [...new Set([...spec.tools, ...["SendMessage", ...BOARD_TOOLS].filter((name) => active.has(name))])];
+			}
+			if (spec.team) addTeammate(spec.team, { agentId: spec.id, name: spec.name, agentType: definition.name, backend });
+			// Without a UI the session ends with its turn, so nothing could receive a later result.
+			const foreground = teamMember || definition.background === true ? false : request.background === false || !context.hasUI;
+			const record = registry.create(spec, backend, foreground);
+			this.pendingLaunches--;
+			preparing = false;
+			let handle;
+			try { handle = await executor.start(spec, context); }
+			catch (error) {
+				if (spec.team) removeTeammate(spec.team, spec.id);
+				if (spec.worktree) await finishWorktree(spec.worktree);
+				registry.remove(record.id);
+				throw error;
+			}
+			registry.attach(record, handle);
+			this.extensionApi.events.emit("cockpit:subagent-start", { id: record.id, name: record.name, kind, parentId: record.parentId });
+			if (!foreground) return { launched: true, record };
+			const stopOnAbort = (): void => { void handle.stop(); };
+			signal?.addEventListener("abort", stopOnAbort, { once: true });
+			try {
+				const outcome = await handle.settled;
+				await this.finishWorkspace(record);
+				return { launched: false, record, outcome };
+			}
+			finally { signal?.removeEventListener("abort", stopOnAbort); }
+		} finally { if (preparing) this.pendingLaunches--; }
 	}
 
 	/** A running agent is steered. A finished one starts a new background run with its earlier conversation. */
-	async sendMessage(target: string, text: string, summary: string | undefined, context: ExtensionContext, from = MAIN_SENDER): Promise<{ record: AgentRecord; resumed: boolean }> {
+	async sendMessage(target: string, text: TeamContent, summary: string | undefined, context: ExtensionContext, from = MAIN_SENDER): Promise<{ record: AgentRecord; resumed: boolean }> {
 		const registry = this.requireRegistry();
 		const record = registry.find(target);
+		if (record.team && !isTerminal(record.state)) {
+			sendTeamMessage(record.team, from === MAIN_SENDER || from === "user" ? TEAM_LEAD : from, record.id, text, summary);
+			return { record, resumed: false };
+		}
+		if (typeof text !== "string") throw new Error("Shutdown messages require a live teammate.");
 		const message: AgentMessage = { from, text, summary };
 		const live = registry.handle(record.id);
 		if (live && !isTerminal(record.state)) {
@@ -166,6 +228,11 @@ export class AgentSuite implements SuiteActions {
 			}
 		}
 		if (record.stoppedByUser && from !== "user") throw new Error(`Agent "${record.name}" (${record.id}) was cancelled by the user. A message does not resume it.`);
+		if (record.worktree?.state === "removed") {
+			record.worktree = await createWorktree(record.worktree.repository, record.name);
+			record.cwd = record.worktree.path;
+		}
+		this.worktreeFinalizers.delete(record.id);
 		const previous = { state: record.state, endedAt: record.endedAt, foreground: record.foreground, delivered: record.delivered, error: record.error };
 		registry.update(record, { state: "starting", endedAt: undefined, foreground: false, delivered: false, error: undefined, stoppedByUser: undefined });
 		try { registry.attach(record, await this.requireExecutor(record.backend).resume(record, message, context)); }
@@ -231,6 +298,7 @@ export class AgentSuite implements SuiteActions {
 			...types,
 			"Agents run in the background by default: the tool returns at once and the result arrives later as a message. Do not poll, wait in a loop or guess a result. Set run_in_background to false only when you need the result before you can continue.",
 			"SendMessage steers a running agent or continues a finished one by its id or name. TaskStop stops one. ListAgents shows them.",
+			...(this.settings.teams && !this.origin ? ["In an interactive team, Agent with a name creates a persistent teammate. Teammates keep their conversation when idle. Use TaskCreate/TaskUpdate/TaskGet/TaskList for shared work and dependencies. SendMessage may send a shutdown_request; only the teammate's matching shutdown_response approves its exit."] : []),
 		].join("\n");
 	}
 
@@ -243,10 +311,53 @@ export class AgentSuite implements SuiteActions {
 		return definition;
 	}
 
-	private settle(agentId: string, outcome: AgentOutcome): void {
+	private childBindingFor(spec: Pick<AgentSpec, "id" | "name" | "kind" | "depth" | "tools">): ChildAgentBinding {
+		return {
+			id: spec.id, name: spec.name, kind: spec.kind, depth: spec.depth,
+			canDelegate: () => canSpawn(spec.depth, this.settings.maxDepth) && this.extensionApi.getActiveTools().includes("Agent"),
+			spawn: (request, context, signal) => this.spawn({ ...request, background: false }, context, signal, spec),
+		};
+	}
+
+	private async pumpTeam(): Promise<void> {
+		if (this.teamPumping || !this.team || !this.context || !this.registry) return;
+		this.teamPumping = true;
+		try {
+			this.scheduleUpdate();
+			const team = this.team;
+			for (const message of takeInbox(teamInbox(team, TEAM_LEAD))) {
+				if (message.shutdownResponse?.approved && approvedShutdown(team, message.from, message.shutdownResponse.id)) {
+					await this.stopAgent(message.from, false);
+				}
+				this.extensionApi.sendMessage({ customType: AGENT_MESSAGE_TYPE, content: formatAgentMessage(message), display: true }, { triggerTurn: true, deliverAs: "followUp" });
+			}
+			for (const record of this.registry.list().filter((record) => record.team && record.backend === "in-process" && !isTerminal(record.state))) {
+				const handle = this.registry.handle(record.id);
+				if (!handle) continue;
+				const inbox = teamInbox(team, record.name);
+				for (const message of takeInbox(inbox)) {
+					try { await handle.deliver(message); }
+					catch { appendInbox(inbox, message); }
+				}
+			}
+		} catch (error) { this.context?.ui.notify(`Team mailbox: ${error instanceof Error ? error.message : String(error)}`, "error"); }
+		finally { this.teamPumping = false; }
+	}
+
+	private teammateIdle(record: AgentRecord, text: string): void {
+		this.extensionApi.events.emit("cockpit:teammate-idle", { id: record.id, name: record.name, text });
+		this.extensionApi.sendMessage({ customType: "pi-cockpit:teammate-idle", content: `${record.name} is idle.\n\n${text}`, display: true, details: { agentId: record.id } }, { triggerTurn: true, deliverAs: "followUp" });
+		if (record.team) {
+			const next = new TaskBoard(record.team.tasks).claimNext(record.name);
+			if (next) sendTeamMessage(record.team, TEAM_LEAD, record.id, `Task ${next.id} assigned: ${next.subject}\n\n${next.description}\n\nUse TaskUpdate to mark it completed when finished.`);
+		}
+	}
+
+	private async settle(agentId: string, outcome: AgentOutcome): Promise<void> {
 		const registry = this.registry;
 		const record = registry?.get(agentId);
 		if (!registry || !record) return;
+		this.extensionApi.events.emit("cockpit:subagent-stop", { id: record.id, name: record.name, kind: record.kind, status: outcome.status });
 		registry.update(record, { state: outcome.status, endedAt: Date.now(), error: outcome.error, activity: undefined });
 		writeOutputFile(record, outcome);
 		const context = this.context;
@@ -256,7 +367,23 @@ export class AgentSuite implements SuiteActions {
 			this.sendMessage(record.id, text, undefined, context, outcome.unreadMessages[0].from).catch(() => this.report(record, outcome));
 			return;
 		}
+		await this.finishWorkspace(record);
+		if (record.team) removeTeammate(record.team, record.id);
 		this.report(record, outcome);
+	}
+
+	private finishWorkspace(record: AgentRecord): Promise<void> {
+		if (!record.worktree) return Promise.resolve();
+		let finishing = this.worktreeFinalizers.get(record.id);
+		if (!finishing) {
+			const worktree = record.worktree;
+			finishing = finishWorktree(worktree).then((result) => {
+				record.worktree = result;
+				this.registry?.persist(record);
+			});
+			this.worktreeFinalizers.set(record.id, finishing);
+		}
+		return finishing;
 	}
 
 	/** Tells the parent conversation, unless its own tool call is waiting for the result or it was told already. */
@@ -278,8 +405,14 @@ export class AgentSuite implements SuiteActions {
 			if (!context) return;
 			const snapshot = this.snapshot();
 			// Pi invalidates a context when its session is replaced or disposed; a view of a gone session is not an error.
-			try { for (const presenter of this.backends.presenters) presenter.update(snapshot, context); }
-			catch { this.context = undefined; }
+			for (const presenter of this.backends.presenters) {
+				try { presenter.update(snapshot, context); }
+				catch (error) {
+					// A view failure cannot detach the mailbox or lifecycle of the live session.
+					try { context.ui.notify(`Agent view: ${error instanceof Error ? error.message : String(error)}`, "error"); }
+					catch { /* Pi may have invalidated the old UI during a session switch. */ }
+				}
+			}
 		}, PRESENTER_UPDATE_DELAY_MS);
 		this.updateTimer.unref();
 	}
@@ -307,13 +440,14 @@ export function registerAgents(extensionApi: ExtensionAPI): void {
 	registerAgentSuite(extensionApi, readAgentSettings(process.env));
 }
 
-export function registerAgentSuite(extensionApi: ExtensionAPI, settings: AgentSettings): void {
+export function registerAgentSuite(extensionApi: ExtensionAPI, settings: AgentSettings, origin?: Pick<AgentSpec, "id" | "name" | "kind" | "depth" | "tools">): void {
+	if (!origin) extensionApi.registerFlag("teammate-mode", { description: "Team execution: auto, in-process or split-pane", type: "string" });
 	const herdrAvailable = isHerdrAvailable(process.env, process.platform);
 	const suite: AgentSuite = new AgentSuite(extensionApi, settings, {
 		herdrAvailable,
 		executors: { "in-process": createInProcessExecutor(), ...(herdrAvailable ? { herdr: createHerdrExecutor(createHerdrHost(extensionApi)) } : {}) },
 		presenters: [createInProcessPresenter((): SuiteActions => suite), ...(herdrAvailable ? [createHerdrPresenter()] : [])],
-	});
+	}, origin);
 	extensionApi.on("session_start", (_event, context) => { suite.bind(context); });
 	extensionApi.on("session_shutdown", async (event) => { await suite.unbind(event.reason); });
 	extensionApi.on("before_agent_start", (event, context) => {
@@ -325,4 +459,5 @@ export function registerAgentSuite(extensionApi: ExtensionAPI, settings: AgentSe
 	registerTaskStopTool(extensionApi, suite);
 	registerListAgentsTool(extensionApi, suite);
 	registerAgentCommands(extensionApi, suite);
+	if (!origin) registerWorktreeTools(extensionApi);
 }

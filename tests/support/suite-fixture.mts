@@ -30,6 +30,14 @@ export async function waitFor(condition: () => boolean, description: string, tim
 	}
 }
 
+export interface FixtureAgentRequest {
+	userTexts: string[];
+	toolResultTexts: string[];
+	systemPrompt: string;
+	tools: string[];
+}
+export type FixtureAgentResponse = string | Array<{ name: string; parameters: ToolCall["arguments"] }>;
+
 export interface SuiteFixtureOptions {
 	environment?: Record<string, string>;
 	/** The UI host the session is bound to. A terminal UI is the default; "rpc" takes plain text only. */
@@ -51,8 +59,9 @@ export async function createSuiteFixture(testContext: TestContext, options: Suit
 	const extensionPath = fileURLToPath(harness.copyExtension("agents.ts", "agents.ts"));
 	let nextCalls: Array<{ name: string; parameters: ToolCall["arguments"] }> = [];
 	/** What each agent request saw: the user texts and tool results of its conversation. */
-	const agentRequests: Array<{ userTexts: string[]; toolResultTexts: string[] }> = [];
+	const agentRequests: FixtureAgentRequest[] = [];
 	const parentSystemPrompts: string[] = [];
+	let agentResponder: ((request: FixtureAgentRequest) => FixtureAgentResponse | undefined) | undefined;
 	let releaseWaiting: () => void = () => {};
 	const waiting = new Promise<void>((resolve) => { releaseWaiting = resolve; });
 	const usage = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
@@ -82,10 +91,19 @@ export async function createSuiteFixture(testContext: TestContext, options: Suit
 					}
 					const userTexts = context.messages.filter((message) => message.role === "user").map((message) => textOf(message.content));
 					const toolResultTexts = context.messages.filter((message) => message.role === "toolResult").map((message) => textOf(message.content));
-					agentRequests.push({ userTexts, toolResultTexts });
+					const declarations = new Map<string, unknown>();
+					for (const message of context.messages) if (message.role === "system") {
+						for (const removed of message.toolsRemoved ?? []) declarations.delete(removed.name);
+						for (const tool of message.toolsAdded ?? []) declarations.set(tool.name, tool);
+					}
+					const agentRequest = { userTexts, toolResultTexts, systemPrompt, tools: [...declarations.keys()] };
+					agentRequests.push(agentRequest);
 					const answer = (): void => reply([{ type: "text", text: `AGENT_REPLY ${agentRequests.length}: ${userTexts.at(-1)?.slice(-40)}` }], "stop");
+					const scripted = agentResponder?.(agentRequest);
+					if (typeof scripted === "string") reply([{ type: "text", text: scripted }], "stop");
+					else if (scripted?.length) reply(scripted.map((call, index) => ({ type: "toolCall", id: `agent-${agentRequests.length}-${index}`, name: call.name, arguments: call.parameters })), "toolUse");
 					// An agent told to delegate tries the Agent tool once, then reports what happened.
-					if (userTexts.at(-1)?.includes("DELEGATE") && !toolResultTexts.length) reply([{ type: "toolCall", id: "nested-agent", name: "Agent", arguments: { description: "nested", prompt: "nested" } }], "toolUse");
+					else if (userTexts.at(-1)?.includes("DELEGATE") && !toolResultTexts.length) reply([{ type: "toolCall", id: "nested-agent", name: "Agent", arguments: { description: "nested", prompt: "nested" } }], "toolUse");
 					else if (!userTexts.at(-1)?.includes("WAIT")) answer();
 					else {
 						let ended = false;
@@ -105,19 +123,22 @@ export async function createSuiteFixture(testContext: TestContext, options: Suit
 	const model = services.modelRuntime.getModel("suite-fixture", "fixture");
 	assert.ok(model);
 	const { session } = await sdk.createAgentSessionFromServices({ services, model, thinkingLevel: "off", ...(options.tools ? { tools: options.tools } : {}), sessionManager: sdk.SessionManager.create(harness.directory, join(harness.directory, "parents")) });
+	const runtime = new sdk.AgentSessionRuntime(session, services, async () => { throw new Error("This fixture does not replace sessions."); });
 	const notifications: string[] = [];
 	/** Widget content by key, as the UI host last received it. */
 	const widgets = new Map<string, unknown>();
 	const uiContext = new Proxy({
+		onTerminalInput: () => () => {},
+		getEditorText: () => "",
 		notify(message: string) { notifications.push(message); },
 		setWidget(key: string, content: unknown) { if (content === undefined) widgets.delete(key); else widgets.set(key, content); },
-	} as ExtensionUIContext, { get: (target, key) => Reflect.get(target, key) ?? (() => {}) });
+	} as unknown as ExtensionUIContext, { get: (target, key) => Reflect.get(target, key) ?? (() => {}) });
 	const extensionErrors: string[] = [];
 	await session.bindExtensions({ mode: options.mode ?? "tui", uiContext, onError: (error) => { extensionErrors.push(error.error); } });
 	testContext.after(async () => {
 		releaseWaiting();
 		await session.abort().catch(() => {});
-		session.dispose();
+		await runtime.dispose();
 		for (const name of Object.keys(process.env)) if (!(name in previousEnvironment)) delete process.env[name];
 		Object.assign(process.env, previousEnvironment);
 		harness.dispose();
@@ -132,7 +153,8 @@ export async function createSuiteFixture(testContext: TestContext, options: Suit
 		await session.prompt("go");
 	};
 	return {
-		harness, session, call, toolResults, resultMessages, agentRequests, parentSystemPrompts, extensionErrors, notifications, widgets, releaseWaiting,
+		harness, session, runtime, call, toolResults, resultMessages, agentRequests, parentSystemPrompts, extensionErrors, notifications, widgets, releaseWaiting,
+		setAgentResponder(responder: (request: FixtureAgentRequest) => FixtureAgentResponse | undefined) { agentResponder = responder; },
 		activeTools: () => session.getActiveToolNames(),
 		/** Runs a slash command and returns what it told the user. */
 		async command(text: string): Promise<string> {

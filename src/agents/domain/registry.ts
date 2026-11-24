@@ -17,6 +17,8 @@ export interface SuiteState {
 	/** Bound by the suite currently loaded. Handles attached before a reload report through these. */
 	onSettled?: (agentId: string, outcome: AgentOutcome) => void;
 	onChange?: () => void;
+	onIdle?: (record: AgentRecord, text: string) => void;
+	pendingIdle?: Array<[AgentRecord, string]>;
 	/** Outcomes that arrived while no suite was bound, such as during /reload. */
 	unsettled: Array<[agentId: string, outcome: AgentOutcome]>;
 }
@@ -55,15 +57,18 @@ export class AgentRegistry {
 	}
 
 	/** Makes this suite the receiver of outcomes and changes, and hands it what arrived in between. */
-	bind(onSettled: (agentId: string, outcome: AgentOutcome) => void, onChange: () => void): void {
+	bind(onSettled: (agentId: string, outcome: AgentOutcome) => void, onChange: () => void, onIdle?: (record: AgentRecord, text: string) => void): void {
 		this.state.onSettled = onSettled;
 		this.state.onChange = onChange;
+		this.state.onIdle = onIdle;
+		if (onIdle) for (const [record, text] of this.state.pendingIdle?.splice(0) ?? []) onIdle(record, text);
 		for (const [agentId, outcome] of this.state.unsettled.splice(0)) onSettled(agentId, outcome);
 	}
 
 	unbind(): void {
 		this.state.onSettled = undefined;
 		this.state.onChange = undefined;
+		this.state.onIdle = undefined;
 	}
 
 	newId(): string {
@@ -82,8 +87,9 @@ export class AgentRegistry {
 	create(spec: AgentSpec, backend: BackendKind, foreground: boolean): AgentRecord {
 		const record: AgentRecord = {
 			version: 1, id: spec.id, name: spec.name, kind: spec.kind, backend, definitionName: spec.definitionName, description: spec.description,
-			model: spec.model, thinkingLevel: spec.thinkingLevel, tools: spec.tools, cwd: spec.cwd, depth: spec.depth, parentId: spec.parentId,
-			maxTurns: spec.maxTurns, instructions: spec.instructions, projectTrusted: spec.projectTrusted, color: spec.color, directory: spec.directory,
+			model: spec.model, thinkingLevel: spec.thinkingLevel, tools: spec.tools, cwd: spec.cwd, depth: spec.depth, maxDepth: spec.maxDepth, parentId: spec.parentId,
+			maxTurns: spec.maxTurns, omitContextFiles: spec.omitContextFiles, skills: spec.skills, worktree: spec.worktree, team: spec.team,
+			forkSystemPrompt: spec.forkContext?.systemPrompt, instructions: spec.instructions, projectTrusted: spec.projectTrusted, color: spec.color, directory: spec.directory,
 			outputFile: join(spec.directory, `agent-${spec.id}.output.md`), state: "starting", startedAt: Date.now(), foreground, toolCount: 0, tokenCount: 0,
 		};
 		this.state.records.set(record.id, record);
@@ -97,11 +103,18 @@ export class AgentRegistry {
 		const state = this.state;
 		state.handles.set(record.id, handle);
 		handle.onEvent((event) => {
+			if (state.handles.get(record.id) !== handle) return;
 			applyEvent(record, event);
+			if (event.type === "idle") {
+				if (state.onIdle) state.onIdle(record, event.text);
+				else (state.pendingIdle ??= []).push([record, event.text]);
+			}
+			this.persist(record);
 			state.onChange?.();
 		});
 		const settle = (outcome: AgentOutcome): void => {
-			if (state.handles.get(record.id) === handle) state.handles.delete(record.id);
+			if (state.handles.get(record.id) !== handle) return;
+			state.handles.delete(record.id);
 			if (state.onSettled) state.onSettled(record.id, outcome);
 			else state.unsettled.push([record.id, outcome]);
 		};
@@ -160,6 +173,11 @@ export class AgentRegistry {
 function applyEvent(record: AgentRecord, event: AgentEvent): void {
 	if (event.type === "state") {
 		if (!isTerminal(record.state)) record.state = event.state;
+		if (event.state !== "idle") record.idleSince = undefined;
+	} else if (event.type === "idle") {
+		record.state = "idle";
+		record.idleSince = Date.now();
+		record.activity = undefined;
 	} else if (event.type === "activity") {
 		record.activity = event.activity || undefined;
 	} else if (event.type === "tool") {

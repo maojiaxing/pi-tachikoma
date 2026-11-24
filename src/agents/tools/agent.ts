@@ -10,17 +10,18 @@ const AGENT_INPUT_SCHEMA = Type.Object({
 	model: Type.Optional(Type.String({ description: "\"inherit\", an exact provider/model-id, or a configured alias. Defaults to the agent type's model, then this conversation's." })),
 	effort: Type.Optional(Type.String({ description: "Reasoning effort: off, minimal, low, medium, high, xhigh or max. Defaults to the agent type's, then this conversation's." })),
 	run_in_background: Type.Optional(Type.Boolean({ description: "Defaults to true: return at once and receive the result later as a message. Set false to wait for the result." })),
+	isolation: Type.Optional(Type.Literal("worktree", { description: "Run in a Git worktree. Changed worktrees are retained and returned in the result." })),
 	name: Type.Optional(Type.String({ minLength: 1, description: "A name to address the agent by in SendMessage and TaskStop." })),
 }, { additionalProperties: false });
 
-export function registerAgentTool(extensionApi: ExtensionAPI, suite: AgentSuite): void {
+export function registerAgentTool(extensionApi: ExtensionAPI, suite: Pick<AgentSuite, "spawn">): void {
 	extensionApi.registerTool({
 		name: "Agent", label: "Agent", parameters: AGENT_INPUT_SCHEMA,
 		description: "Launch an agent to handle a task in its own context. It works autonomously and returns one result; you do not see its intermediate steps. The available agent types are listed in the system prompt. Launch several agents in one response to run them in parallel.",
 		async execute(_toolCallId, parameters, signal, _onUpdate, context) {
 			const result = await suite.spawn({
 				description: parameters.description, prompt: parameters.prompt, definitionName: parameters.subagent_type,
-				model: parameters.model, effort: parameters.effort, background: parameters.run_in_background, name: parameters.name,
+				model: parameters.model, effort: parameters.effort, background: parameters.run_in_background, name: parameters.name, isolation: parameters.isolation,
 			}, context, signal);
 			const { record } = result;
 			if (result.launched) {
@@ -30,7 +31,8 @@ export function registerAgentTool(extensionApi: ExtensionAPI, suite: AgentSuite)
 				};
 			}
 			const { outcome } = result;
-			const body = [outcome.text, outcome.error].filter(Boolean).join("\n\n");
+			const workspace = record.worktree?.state === "retained" ? `\n\nWorktree retained: ${record.worktree.path}\nBranch: ${record.worktree.branch}` : "";
+			const body = [outcome.text, outcome.error].filter(Boolean).join("\n\n") + workspace;
 			const note = outcome.partial ? "\n\n[The agent stopped at its turn limit. Send it a message with SendMessage to continue.]"
 				: outcome.status === "completed" ? "" : `\n\n[The agent ${outcome.status}.]`;
 			return {
@@ -39,7 +41,7 @@ export function registerAgentTool(extensionApi: ExtensionAPI, suite: AgentSuite)
 					status: outcome.status, agentId: record.id, name: record.name, agentType: record.definitionName, partial: outcome.partial === true,
 					resolvedModel: record.model, totalToolUseCount: record.toolCount, totalTokens: record.tokenCount,
 					totalDurationMs: (record.endedAt ?? Date.now()) - record.startedAt, outputFile: record.outputFile, backend: record.backend,
-					exitConfirmed: outcome.exitConfirmed, exitCode: outcome.exitCode,
+					exitConfirmed: outcome.exitConfirmed, exitCode: outcome.exitCode, worktree: record.worktree,
 				},
 			};
 		},

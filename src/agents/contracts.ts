@@ -1,11 +1,39 @@
 /** The two abstractions every backend implements, and the data they exchange with the domain layer. Types only. */
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 
 export type BackendKind = "in-process" | "herdr";
 export type AgentKind = "subagent" | "fork" | "teammate" | "workflow-agent";
 export type AgentState = "starting" | "running" | "idle" | "interrupted" | "completed" | "failed" | "stopped";
 export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 export type DefinitionSource = "builtin" | "user" | "project";
+
+export interface SpawnRequest {
+	description: string; prompt: string; definitionName?: string; model?: string; effort?: string; background?: boolean; name?: string;
+	kind?: "subagent" | "fork"; isolation?: "worktree";
+}
+export type SpawnResult = { launched: true; record: AgentRecord } | { launched: false; record: AgentRecord; outcome: AgentOutcome };
+export interface ChildAgentBinding {
+	id: string; name: string; kind: AgentKind; depth: number;
+	canDelegate(): boolean;
+	spawn(request: SpawnRequest, context: ExtensionContext, signal?: AbortSignal): Promise<SpawnResult>;
+}
+
+export interface TeamContext { name: string; sessionId: string; directory: string; tasks: string; }
+export type TeamContent = string | { type: "shutdown_request"; reason?: string } | { type: "shutdown_response"; requestId: string; approve: boolean; reason?: string };
+
+export interface WorktreeRecord {
+	path: string;
+	branch: string;
+	repository: string;
+	baseCommit: string;
+	state: "active" | "retained" | "removed";
+}
+
+export interface ForkContext {
+	entries: SessionEntry[];
+	systemPrompt: string;
+	parentSession?: string;
+}
 
 /** Everything a backend needs to start one agent. Policy has already been applied; backends decide nothing. */
 export interface AgentSpec {
@@ -24,12 +52,20 @@ export interface AgentSpec {
 	cwd: string;
 	/** Layers below the main conversation; the main conversation's own agents are at 1. */
 	depth: number;
+	maxDepth?: number;
 	parentId?: string;
 	maxTurns?: number;
+	omitContextFiles?: boolean;
+	skills?: string[];
+	worktree?: WorktreeRecord;
+	team?: TeamContext;
+	forkContext?: ForkContext;
 	projectTrusted: boolean;
 	color?: string;
 	/** Where the agent's transcript and artifacts are kept. */
 	directory: string;
+	/** Live caller binding. Never serialized with the agent's metadata. */
+	childBinding?: ChildAgentBinding;
 }
 
 /** Persisted state of one agent. One record covers every run of the agent, including resumed ones. */
@@ -46,8 +82,15 @@ export interface AgentRecord {
 	tools: string[];
 	cwd: string;
 	depth: number;
+	maxDepth?: number;
 	parentId?: string;
 	maxTurns?: number;
+	omitContextFiles?: boolean;
+	skills?: string[];
+	worktree?: WorktreeRecord;
+	team?: TeamContext;
+	/** The inherited system prompt, retained when a fork is resumed. */
+	forkSystemPrompt?: string;
 	instructions?: string;
 	projectTrusted: boolean;
 	color?: string;
@@ -63,6 +106,7 @@ export interface AgentRecord {
 	stoppedByUser?: boolean;
 	/** The latest outcome has reached the parent conversation. */
 	delivered?: boolean;
+	idleSince?: number;
 	activity?: string;
 	toolCount: number;
 	tokenCount: number;
@@ -83,6 +127,7 @@ export interface AgentOutcome {
 }
 
 export type AgentEvent =
+	| { type: "idle"; text: string }
 	| { type: "state"; state: AgentState }
 	| { type: "activity"; activity: string }
 	| { type: "tool"; toolName: string }
@@ -93,6 +138,7 @@ export interface AgentMessage {
 	/** Display name of the sender: `main`, or an agent's name. */
 	from: string;
 	text: string;
+	shutdownResponse?: { id: string; approved: boolean };
 	summary?: string;
 }
 
@@ -132,6 +178,7 @@ export interface AgentView {
 	parentId?: string;
 	depth: number;
 	descendantCount: number;
+	idleSince?: number;
 	state: AgentState;
 	partial?: boolean;
 	activity?: string;
@@ -146,9 +193,10 @@ export interface AgentView {
 /** Everything a presenter draws, produced by the domain layer. Presenters add nothing to it. */
 export interface SuiteSnapshot {
 	agents: AgentView[];
+	tasks?: Array<{ id: string; subject: string; description: string; activeForm?: string; status: "pending" | "in_progress" | "completed"; owner?: string; blockedBy: string[] }>;
 }
 
-export type ViewTarget = { agent: string } | { list: "background" | "agents" };
+export type ViewTarget = { agent: string } | { list: "background" | "agents" | "tasks" };
 
 /** What a user can do from any view. Presenters call these; they never reach an executor. */
 export interface SuiteActions {

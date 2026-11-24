@@ -9,6 +9,7 @@ export interface AgentDefinition {
 	name: string; description: string; body: string; hidden: boolean; source: DefinitionSource;
 	model?: string; thinking?: string; tools?: string[]; disallowedTools?: string[]; cwd?: string;
 	maxTurns?: number; background?: boolean; color?: string;
+	isolation?: "worktree"; skills?: string[]; omitContextFiles?: boolean;
 }
 
 const COLORS = ["red", "blue", "green", "yellow", "purple", "orange", "pink", "cyan"];
@@ -40,6 +41,9 @@ export function discoverDefinitions(context: ExtensionContext): AgentDefinition[
 				disallowedTools: nameList(frontmatter.disallowedTools),
 				cwd: typeof frontmatter.cwd === "string" ? frontmatter.cwd : undefined,
 				maxTurns: typeof frontmatter.maxTurns === "number" && Number.isInteger(frontmatter.maxTurns) && frontmatter.maxTurns > 0 ? frontmatter.maxTurns : undefined,
+				isolation: frontmatter.isolation === "worktree" ? "worktree" : undefined,
+				skills: nameList(frontmatter.skills),
+				omitContextFiles: frontmatter.omitClaudeMd === true || undefined,
 				background: frontmatter.background === true ? true : undefined,
 				color: typeof frontmatter.color === "string" && COLORS.includes(frontmatter.color) ? frontmatter.color : undefined,
 			});

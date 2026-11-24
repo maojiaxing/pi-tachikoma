@@ -1,6 +1,10 @@
 /** Panel navigation for cloned Herdr mods; commands never create tabs or terminate agents. */
 import { focused, panes, run, terminals } from "herdr";
 
+export function isTeamTerminal(terminal) {
+  return Boolean(terminal.parent && terminal.labels?.cockpit_kind === "teammate" && terminal.labels.pi_context_meter_owner);
+}
+
 export function openAgentPanel(terminalAddress, paneIdentifier) {
   const terminalSnapshots = terminals();
   const paneSnapshots = panes();
@@ -11,6 +15,12 @@ export function openAgentPanel(terminalAddress, paneIdentifier) {
     ? paneSnapshots.find((candidate) => candidate.pane === (paneIdentifier ?? focus?.pane) && candidate.terminal) : undefined;
   if (paneIdentifier && !currentPane) return false;
   const ownPane = paneSnapshots.find((candidate) => candidate.terminal === terminalAddress);
+  const inTeam = isTeamTerminal(terminal) || terminalSnapshots.some((t) => t.parent === terminalAddress && t.state === "live" && isTeamTerminal(t));
+  if (ownPane && inTeam && (!paneIdentifier || paneIdentifier === ownPane.pane)) {
+    if (focus?.pane === ownPane.pane && focus.shown) run("terminal.show", { pane: ownPane.pane });
+    else run("pane.focus", { pane: ownPane.pane });
+    return true;
+  }
   // Child sidebar selections replace the current terminal panel, even if the child owns another one.
   // Root agents keep their own panels; headers target their own panel explicitly.
   const focusedPane = terminal.parent && paneSnapshots.find((candidate) => candidate.focused && candidate.terminal);

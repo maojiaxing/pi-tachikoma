@@ -36,9 +36,13 @@ export class InProcessHandle implements AgentHandle {
 	private stopRequested = false;
 	private interruptRequested = false;
 	private settledAlready = false;
+	private activeTurn = false;
+	private readonly queuedMessages: string[] = [];
+	private readonly teammate: boolean;
 
-	constructor(id: string) {
+	constructor(id: string, teammate = false) {
 		this.id = id;
+		this.teammate = teammate;
 		this.settled = new Promise((resolve) => { this.resolveSettled = resolve; });
 	}
 
@@ -62,8 +66,10 @@ export class InProcessHandle implements AgentHandle {
 		const session = this.session;
 		if (!session || this.settledAlready) throw new Error("The agent has already finished.");
 		const text = formatAgentMessage(message);
-		if (session.isStreaming) await session.steer(text);
-		else void this.turn(text);
+		if (this.activeTurn) {
+			if (session.isStreaming) await session.steer(text);
+			else this.queuedMessages.push(text);
+		} else void this.turn(text);
 	}
 
 	async interrupt(): Promise<void> {
@@ -97,12 +103,20 @@ export class InProcessHandle implements AgentHandle {
 
 	private async turn(text: string): Promise<void> {
 		const session = this.session;
-		if (!session) return;
+		if (!session || this.settledAlready) return;
+		if (this.activeTurn) { this.queuedMessages.push(text); return; }
+		this.activeTurn = true;
 		this.interruptRequested = false;
 		this.emit({ type: "state", state: "running" });
 		let rejection: string | undefined;
-		try { await session.prompt(text); }
-		catch (error) { rejection = error instanceof Error ? error.message : String(error); }
+		try {
+			// Pi may still be finalizing the prior turn although its provider stream ended.
+			await session.waitForIdle();
+			await session.prompt(text, { expandPromptTemplates: false });
+			await session.waitForIdle();
+		} catch (error) { rejection = error instanceof Error ? error.message : String(error); }
+		this.activeTurn = false;
+		if (this.settledAlready) return;
 		const output = session.getLastAssistantText() ?? "";
 		if (this.stopRequested) return this.settle({ status: "stopped", text: output });
 		const partial = this.child?.turnLimitReached() === true;
@@ -112,12 +126,21 @@ export class InProcessHandle implements AgentHandle {
 			return;
 		}
 		const failure = rejection ?? (partial ? undefined : failureOf(session));
+		if (!failure && !partial && this.queuedMessages.length) {
+			void this.turn(this.queuedMessages.splice(0).join("\n\n"));
+			return;
+		}
+		if (this.teammate && !failure && !partial) {
+			this.emit({ type: "idle", text: output });
+			return;
+		}
 		this.settle(failure ? { status: "failed", text: output, error: failure } : { status: "completed", text: output, partial: partial || undefined });
 	}
 
 	private settle(outcome: AgentOutcome): void {
 		if (this.settledAlready) return;
 		this.settledAlready = true;
+		this.queuedMessages.length = 0;
 		this.unsubscribe?.();
 		this.session?.dispose();
 		this.session = undefined;
@@ -128,19 +151,24 @@ export class InProcessHandle implements AgentHandle {
 export function createInProcessExecutor(): AgentExecutor {
 	const open = (source: AgentSpec | AgentRecord, context: ExtensionContext): Promise<ChildSession> => createChildSession({
 		context, cwd: source.cwd, model: source.model, thinkingLevel: source.thinkingLevel, tools: source.tools, instructions: source.instructions,
+		childBinding: "childBinding" in source ? source.childBinding : undefined,
 		maxTurns: source.maxTurns, projectTrusted: source.projectTrusted, directory: source.directory,
+		omitContextFiles: source.omitContextFiles, skills: source.skills,
+		team: "team" in source ? source.team : undefined, teamMemberName: source.name,
+		forkContext: "forkContext" in source ? source.forkContext : undefined,
+		forkSystemPrompt: "forkSystemPrompt" in source ? source.forkSystemPrompt : undefined,
 		sessionFile: "sessionFile" in source ? source.sessionFile : undefined,
 	});
 	return {
 		backend: "in-process",
 		async start(spec, context) {
-			const handle = new InProcessHandle(spec.id);
+			const handle = new InProcessHandle(spec.id, spec.kind === "teammate");
 			await handle.begin(() => open(spec, context), spec.prompt);
 			return handle;
 		},
 		async resume(record, message, context) {
 			if (!record.sessionFile) throw new Error(`Agent ${record.id} has no saved conversation to resume.`);
-			const handle = new InProcessHandle(record.id);
+			const handle = new InProcessHandle(record.id, record.kind === "teammate");
 			await handle.begin(() => open(record, context), formatAgentMessage(message));
 			return handle;
 		},

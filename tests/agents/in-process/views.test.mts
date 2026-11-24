@@ -27,8 +27,9 @@ async function loadViews(testContext: TestContext) {
 	const list: typeof import("../../../src/agents/backends/in-process/ui/background-list.ts") = await import(pathToFileURL(join(ui, "background-list.ts")).href);
 	const viewer: typeof import("../../../src/agents/backends/in-process/ui/transcript-viewer.ts") = await import(pathToFileURL(join(ui, "transcript-viewer.ts")).href);
 	const glyphs: typeof import("../../../src/agents/backends/in-process/ui/glyphs.ts") = await import(pathToFileURL(join(ui, "glyphs.ts")).href);
+	const tasks: typeof import("../../../src/agents/backends/in-process/ui/task-list.ts") = await import(pathToFileURL(join(ui, "task-list.ts")).href);
 	const tui: typeof import("@earendil-works/pi-tui") = await import(harness.moduleUrl("@earendil-works/pi-tui"));
-	return { panel, list, viewer, glyphs, visibleWidth: tui.visibleWidth };
+	return { panel, list, viewer, glyphs, tasks, visibleWidth: tui.visibleWidth };
 }
 
 test("the panel shows in-process agents as a tree, with activity, counts and elapsed time", async (testContext) => {
@@ -66,7 +67,7 @@ test("the panel cuts long lists and never exceeds the terminal width", async (te
 	const many: SuiteSnapshot = { agents: Array.from({ length: 11 }, (_unused, index) => agent({ id: `a${index}`, name: `agent-${index}`, activity: "一段很长的中文活动描述".repeat(6) })) };
 	const lines = panel.renderAgentPanel({ snapshot: many, now: NOW, frame: 3, focused: false }, plainTheme, 40);
 	assert.equal(lines.length, 1 + panel.PANEL_ROW_LIMIT + 2);
-	assert.equal(lines.at(-2), "  … 还有 3 个，/tasks 查看全部");
+	assert.equal(lines.at(-2), "  … 还有 3 个，/list-agents 查看全部");
 	for (const line of lines) assert.ok(visibleWidth(line) <= 40, `line fits 40 columns: ${line}`);
 });
 
@@ -99,4 +100,26 @@ test("the transcript shows the task, the agent's text, its tool calls and failur
 	assert.deepEqual(lines, ["▸ 审查 src/auth 下的鉴权逻辑", "● 先看 token 的校验入口。", "  ⎿ read src/auth/token.ts", "  ✗ read 失败", "✗ provider unavailable"]);
 	const wrapped = viewer.transcriptLines([{ role: "assistant", content: [{ type: "text", text: "一二三四五六七八九十" }] }], plainTheme, 12);
 	assert.deepEqual(wrapped, ["● 一二三四五", "  六七八九十"]);
+});
+
+test("three idle teammates fold together and disappear after thirty idle seconds", async (t) => {
+	const { panel } = await loadViews(t);
+	const snapshot = { agents: [1, 2, 3].map((index) => agent({ id: String(index), name: 'peer-' + index, kind: 'teammate', state: 'idle', idleSince: NOW })) };
+	assert.ok(panel.renderAgentPanel({ snapshot, now: NOW, frame: 0, focused: false }, plainTheme, 80).some((line) => line.includes('3 个成员空闲')));
+	assert.equal(panel.renderAgentPanel({ snapshot, now: NOW + 30000, frame: 0, focused: false }, plainTheme, 80).length, 0);
+	assert.equal(panel.panelRows(snapshot, NOW + 30000, true).length, 3);
+});
+
+test("the task viewer shows owners, dependencies and details at narrow widths", async (t) => {
+	const { tasks, visibleWidth } = await loadViews(t);
+	const snapshot = { agents: [], tasks: [{ id: '1', subject: '验证依赖', description: 'First line\nSecond line', status: 'pending' as const, owner: 'reviewer', blockedBy: ['2'] }] };
+	assert.match(tasks.taskLines(snapshot, 100, '1')[0], /reviewer.*等待 #2/);
+	let closed = false;
+	const view = new tasks.TaskList({ theme: plainTheme, snapshot: () => snapshot, onClose: () => { closed = true; } });
+	view.handleInput('\r');
+	assert.ok(view.render(80).includes('First line'));
+	for (const width of [1, 12, 50, 80]) assert.ok(view.render(width).every((line) => visibleWidth(line) <= width));
+	view.handleInput('\u001b');
+	view.handleInput('\u001b');
+	assert.equal(closed, true);
 });

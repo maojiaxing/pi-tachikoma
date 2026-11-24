@@ -9,7 +9,7 @@
 | 决定 | 内容 |
 | --- | --- |
 | 抽象 | 功能（`AgentExecutor`）和展示（`AgentPresenter`）同时抽象，两个后端各自实现 |
-| Herdr 后端 | 调 `hc` 命令开终端进程。普通子 agent 用侧栏和 panel 切换；Agent Teams 默认主会话在左、所有团队子 agent 在右侧同一列纵向拆分，进程内后端不采用此布局 |
+| Herdr 后端 | 调 `hc` 命令开终端进程。普通子 agent 用侧栏和 panel 切换；Agent Teams 默认主会话在左、所有团队子 agent 在右侧同一列等高纵向拆分，进程内后端不采用此布局 |
 | 进程内后端 | 新做，含 agent 面板、转录查看器、workflow 视图 |
 | 顺序 | 重构 → 子 agent → fork/嵌套/worktree → Team → Workflow → 收尾 |
 | Workflow | 按 Claude Code 实现，不做 Herdr 侧视图 |
@@ -417,6 +417,31 @@ R4 到 R7 每一步是一个或几个纯搬移、纯改名的提交。合回线�
 
 已确认的差异：Pi 未公开父模型 runtime accessor，目前使用 ModelRegistry 的非公开 runtime 并提供正常凭据构造回退；命令集中在 agent-commands.ts。父进程完整重启后的 agent 记录/监控恢复尚未实现。
 
+### 5.1 期 2 / 3 已验证增量（2026-11-24）
+
+以下是当前增量的证据，不替代上面 `210ce5c` 的历史结果。
+
+- `/subtask` 从当前分支创建独立会话并继承父提示词，不改动主会话 ID。
+- 嵌套 `Agent` 共用主 suite 的登记、权限和并发预算；默认最多三层，最深层移除 `Agent`。teammate 不创建 team 或嵌套 suite。
+- worktree 子 agent 自动清理干净目录，修改文件或新提交始终保留；`/enter-worktree`、`/exit-worktree` 通过 Pi 原生 session switching 更换 cwd。普通工具上下文无法切换当前会话时明确提示使用命令。
+- Teams 支持成员表、带发送者身份的邮箱、共享任务与依赖、OS 文件锁下的单一认领、保留空闲会话、复用消息、带 request ID 的关闭同意/拒绝，以及退出时删除 team 配置并保留任务历史。
+- Herdr Teams 使用现有终端的左 lead / 右列布局；仅精确成员列的 relative weights 被均分，成员增减不触碰无关 pane。普通 subagent 仍使用侧栏 fullscreen 切换。
+- 进程内 Tasks viewer、空闲成员折叠、生命周期/任务事件和 `--teammate-mode auto|in-process|split-pane` 已补上。
+
+| 检查 | 当前结果 |
+| --- | --- |
+| `npm test` | 150/150；两个 HUD standalone PASS；`phase23-bounded-all.log`，EXIT 0 |
+| 新增定向回归 | 23/23；`phase23-final-unit.log`，EXIT 0 |
+| `npm run typecheck` | TypeScript 5.9.3，EXIT 0；`phase23-verification.log` |
+| `git diff --check` | 通过 |
+| `npm pack --dry-run --json` | 112 files；EXIT 0 |
+| 当前真实 Herdr GUI | `phase23-diagnostic-gui.log`，EXIT 0；证据 `pi-cockpit-gui-evidence-msFwsh` |
+| 三成员 / 移除中间 / 新增底部 | 行高 `[9,9,9]` → `[15,15]` → `[9,9,9]`；侧栏、reload、resume、确认退出和无关 pane 保持均通过 |
+
+此前默认全并发回归有一次认证用例超时（149 pass / 1 cancelled），认证单测随后通过；将默认测试文件并发限制为 4 后完整回归通过。此前 GUI 探针曾超过外部超时（EXIT null）；增加阶段诊断后的当前检查完整通过。两次不完整检查不计作通过证据。
+
+尚未宣称完成：当前期 2 / 3 的隔离 Core 全生命周期重跑、两后端各三个 teammate 的完整消息/任务系统检查、操作系统窗口 resize、完整父进程重启恢复、单份参数化 executor 合约和进程内真实终端交互。期 4 Workflow 目前只有依赖准备，运行器尚未实现。
+
 ### 期 2：fork、嵌套、worktree
 
 依赖：期 1。
@@ -445,10 +470,10 @@ R4 到 R7 每一步是一个或几个纯搬移、纯改名的提交。合回线�
 | 3.5 | teammate 的形成：team 启用、交互模式、主会话调用带 `name` 的 `Agent`、不是 fork、调用上没有 `isolation` 时启动 teammate。工具集加 `SendMessage` 和 Task 工具；不能再建 teammate | `tools/agent.ts`、`domain/policy.ts` |
 | 3.6 | teammate 生命周期：进程内的会话在空闲时保留，收到消息继续；Herdr 的终端保持打开。空闲时自动通知 lead 并附最终回答，出错时通知失败原因；做完后自动认领下一个未分配且未阻塞的任务 | 两个执行器、`domain/team.ts` |
 | 3.7 | 关闭协议：请求、同意或拒绝并说明。消息字段自行定义，写进 `contracts.ts` | `domain/team.ts`、`tools/send-message.ts` |
-| 3.8 | 展示：进程内面板里的 teammate 行、3 个以上空闲时折叠、全部空闲 30 秒后隐藏；任务列表视图。Herdr Teams 默认主会话左侧，团队内所有子 agent 在右侧一列纵向拆分 panel；新增/结束成员同步维护右列，侧栏仍显示父子树 | `ui/agent-panel.ts`、`ui/task-list.ts`、`backends/herdr/presenter.ts`、`herdr/mods/cockpit-agents/` |
+| 3.8 | 展示：进程内面板里的 teammate 行、3 个以上空闲时折叠、全部空闲 30 秒后隐藏；任务列表视图。Herdr Teams 默认主会话左侧，团队内所有子 agent 在右侧一列等高 panel；新增/结束成员同步维护右列，侧栏仍显示父子树 | `ui/agent-panel.ts`、`ui/task-list.ts`、`backends/herdr/presenter.ts`、`herdr/mods/cockpit-agents/` |
 | 3.9 | 在 `pi.events` 上发 `cockpit:subagent-start`、`subagent-stop`、`teammate-idle`、`task-created`、`task-completed`。`--teammate-mode` 参数 | `domain/team.ts`、`suite.ts` |
 
-验收：两个后端下各起三个 teammate；Herdr 默认形成“左侧主会话 + 右侧三个纵向 panel”，新增和关闭仅调整团队自有 panel，进程内展示不变。能互发消息、认领任务、依赖任务按序解锁；一个 teammate 空闲时 lead 被唤醒并拿到它的回答；请求关闭后 teammate 退出；会话结束后配置目录消失、任务目录还在。并发认领同一任务只有一个成功。
+验收：两个后端下各起三个 teammate；Herdr 默认形成“左侧主会话 + 右侧三个等高 panel”，新增或关闭成员后，右列重新均分全部高度，主会话与其他 panel 的尺寸保留，进程内展示不变。能互发消息、认领任务、依赖任务按序解锁；一个 teammate 空闲时 lead 被唤醒并拿到它的回答；请求关闭后 teammate 退出；会话结束后配置目录消失、任务目录还在。并发认领同一任务只有一个成功。
 
 ### 期 4：Workflow
 

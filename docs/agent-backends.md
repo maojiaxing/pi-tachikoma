@@ -13,6 +13,8 @@ pi-cockpit 自带 agent 运行时。所有环境使用 `Agent`、`SendMessage`�
 
 设置 `PI_COCKPIT_AGENT_BACKEND=in-process` 可以在 Herdr 内使用进程内执行器。`herdr` 显式选择要求完整的 Windows Core 绑定；缺少绑定时报错，不自动换后端。`auto` 是默认值。也可在 Pi 设置的 `cockpit.agents.backend` 中配置。改变实际 Core 绑定后需重启 Pi；普通代码更新用 `/reload`。
 
+在 Herdr 交互会话中，`PI_COCKPIT_AGENT_TEAMS=1` 或 `cockpit.agents.teams: true` 启用 Teams。通过 `Agent` 的 `name` 创建的 teammate 在主会话右侧等高排列，新增或退出成员后自动均分右列。进程内会话通过 `/tasks` 查看成员。
+
 ## 工具与命令
 
 | 入口 | 行为 |

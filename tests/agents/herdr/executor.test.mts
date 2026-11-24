@@ -255,7 +255,10 @@ test("a Core agent runs in an owned terminal under its parent, and its confirmed
 	const [launch] = host.launches;
 	assert.ok(launch.inboxFile, "the child is given an inbox");
 	assert.equal(launch.name, "surveyor");
-	assert.ok(!launch.tools.some((name) => ["Agent", "SendMessage", "TaskStop", "ListAgents"].includes(name)), "delegation tools are not passed down");
+	assert.ok(launch.tools.includes("Agent"), "a general-purpose child can nest below the depth limit");
+	assert.ok(!launch.tools.some((name) => ["SendMessage", "TaskStop", "ListAgents"].includes(name)), "ungranted coordination tools are not passed down");
+	assert.equal(launch.maxDepth, 3);
+	assert.match(launch.agentId ?? "", /^[a-f0-9]{8}$/);
 	const run = host.commands.find((command) => command.argumentsList[0] === "run")!.argumentsList;
 	assert.ok(run.includes(`pi_context_meter_owner=${launch.id}`), "the terminal carries the ownership label");
 	const child = [...host.terminals.values()][0];

@@ -10,7 +10,7 @@ export function buildSnapshot(records: AgentRecord[]): SuiteSnapshot {
 	const agents: AgentView[] = [...records].sort((left, right) => left.startedAt - right.startedAt).map((record) => ({
 		id: record.id, name: record.name, backend: record.backend, kind: record.kind, definitionName: record.definitionName,
 		description: record.description, color: record.color, model: record.model, parentId: record.parentId, depth: record.depth,
-		descendantCount: countDescendants(record, records), state: record.state, activity: record.activity,
+		descendantCount: countDescendants(record, records), state: record.state, idleSince: record.idleSince, activity: record.activity,
 		toolCount: record.toolCount, tokenCount: record.tokenCount, startedAt: record.startedAt, endedAt: record.endedAt,
 		error: record.error, sessionFile: record.sessionFile,
 	}));

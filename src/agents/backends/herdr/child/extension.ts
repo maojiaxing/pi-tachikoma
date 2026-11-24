@@ -1,9 +1,13 @@
 /** Completion is a settled Pi run plus a nonce-bound artifact, never terminal status alone. */
+import { applyAgentPrompt } from "../../../domain/prompt-policy.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { isRecord, readLaunch, readOutcome, redactDiagnostic, writeArtifact, type HerdrOutcome, type HerdrChildPhase } from "../protocol.ts";
 import { AGENT_NOTICE } from "../../../domain/agent-notice.ts";
-import { AGENT_MESSAGE_TYPE, formatAgentMessage, takeInbox } from "../../../domain/mailbox.ts";
+import { registerAgentSuite } from "../../../suite.ts";
+import { readAgentSettings } from "../../../settings.ts";
+import { registerTeammateTools } from "../../../tools/send-message.ts";
+import { AGENT_MESSAGE_TYPE, appendInbox, formatAgentMessage, takeInbox } from "../../../domain/mailbox.ts";
 import { CHILD_HEADERS_GLOBAL_KEY, CHILD_LAUNCH_ENV, CHILD_RUNTIME_AUTH_ENV } from "../../../../shared/legacy-names.ts";
 
 const INBOX_POLL_INTERVAL_MS = 500;
@@ -18,6 +22,12 @@ export default async function herdrChildExtension(extensionApi: ExtensionAPI): P
 	const metadataPath = process.env[CHILD_LAUNCH_ENV];
 	if (!metadataPath) throw new Error("Core child controls require an owned launch artifact");
 	const launch = readLaunch(metadataPath);
+	if (launch.team) registerTeammateTools(extensionApi, launch.team, launch.teamMemberName ?? launch.name);
+	else if (launch.tools.includes("Agent") && launch.agentId) {
+		const settings = readAgentSettings(process.env);
+		registerAgentSuite(extensionApi, { ...settings, backend: "in-process", teams: false, tasks: false, maxDepth: launch.maxDepth ?? settings.maxDepth },
+			{ id: launch.agentId, name: launch.name, kind: launch.kind ?? "subagent", depth: launch.depth ?? 1, tools: launch.tools });
+	}
 	const runtimeAuthText = process.env[CHILD_RUNTIME_AUTH_ENV];
 	delete process.env[CHILD_RUNTIME_AUTH_ENV];
 	if (runtimeAuthText) {
@@ -41,8 +51,8 @@ export default async function herdrChildExtension(extensionApi: ExtensionAPI): P
 	let tokenCount = 0;
 	let turnLimitReached = false;
 	let currentActivity = "";
-	const activity = (phase: HerdrChildPhase): void => {
-		writeArtifact(launch.activityFile, { version: 1, id: launch.id, phase, updatedAt: Date.now(), toolCount, tokenCount, activity: currentActivity });
+	const activity = (phase: HerdrChildPhase, reply?: string): void => {
+		writeArtifact(launch.activityFile, { version: 1, id: launch.id, phase, updatedAt: Date.now(), toolCount, tokenCount, activity: currentActivity, reply });
 	};
 	const publish = (status: HerdrOutcome["status"], summary: string, context: ExtensionContext, partial?: boolean): void => {
 		if (published) return;
@@ -54,12 +64,18 @@ export default async function herdrChildExtension(extensionApi: ExtensionAPI): P
 	extensionApi.on("session_start", () => { activity("starting"); });
 	if (launch.inboxFile) {
 		const inboxFile = launch.inboxFile;
-		// Other agents leave messages in this file; this process is its only reader.
-		const inboxTimer = setInterval(() => {
-			for (const message of takeInbox(inboxFile)) {
-				extensionApi.sendMessage({ customType: AGENT_MESSAGE_TYPE, content: formatAgentMessage(message), display: true, details: { from: message.from, summary: message.summary } },
-					{ triggerTurn: true, deliverAs: "steer" });
-			}
+		let receiving = false;
+		// The child is the only reader; a failed injection returns messages to the same inbox.
+		const inboxTimer = setInterval(async () => {
+			if (receiving || published) return;
+			receiving = true;
+			try {
+				for (const message of takeInbox(inboxFile)) {
+					try { extensionApi.sendMessage({ customType: AGENT_MESSAGE_TYPE, content: formatAgentMessage(message), display: true, details: { from: message.from, summary: message.summary } }, { triggerTurn: true, deliverAs: "steer" }); }
+					catch { appendInbox(inboxFile, message); }
+				}
+			} catch { /* Leave the inbox untouched when its lock is temporarily unavailable. */ }
+			finally { receiving = false; }
 		}, INBOX_POLL_INTERVAL_MS);
 		inboxTimer.unref();
 		extensionApi.on("session_shutdown", () => { clearInterval(inboxTimer); });
@@ -72,7 +88,8 @@ export default async function herdrChildExtension(extensionApi: ExtensionAPI): P
 	extensionApi.on("session_start", () => { restrictTools(); });
 	extensionApi.on("before_agent_start", (event) => {
 		event.systemPromptOptions.selectedTools = restrictTools();
-		event.systemPromptOptions.sections[AGENT_PROMPT_SECTION] = launch.autoExit ? AGENT_NOTICE
+		applyAgentPrompt(event.systemPromptOptions, launch);
+		event.systemPromptOptions.sections[AGENT_PROMPT_SECTION] = launch.kind === "teammate" ? `${AGENT_NOTICE} After you answer, you stay available for team messages.` : launch.autoExit ? AGENT_NOTICE
 			: `${AGENT_NOTICE} This session stays open after you answer; call core_subagent_done with your report to end it.`;
 	});
 	extensionApi.on("turn_start", () => { restrictTools(); });
@@ -109,7 +126,7 @@ export default async function herdrChildExtension(extensionApi: ExtensionAPI): P
 		} else if (launch.autoExit && message.stopReason === "stop") {
 			publish("completed", message.content.filter((block) => block.type === "text").map((block) => block.text).join("\n"), context);
 		} else {
-			activity("waiting");
+			activity("waiting", launch.kind === "teammate" ? message.content.filter((block) => block.type === "text").map((block) => block.text).join("\n") : undefined);
 		}
 	});
 	extensionApi.registerTool({

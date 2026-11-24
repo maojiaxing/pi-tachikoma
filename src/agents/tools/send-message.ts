@@ -1,13 +1,28 @@
 /** The SendMessage tool: steer a running agent, or continue a finished one. */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { TaskBoard } from "../domain/task-board.ts";
+import { sendTeamMessage } from "../domain/team.ts";
+import type { TeamContext } from "../contracts.ts";
+import { registerBoardTools } from "./task-board.ts";
 import type { AgentSuite } from "../suite.ts";
 
 const SEND_MESSAGE_INPUT_SCHEMA = Type.Object({
 	to: Type.String({ minLength: 1, description: "The agent's id or name." }),
-	message: Type.String({ minLength: 1, description: "The message text." }),
+	message: Type.Union([Type.String({ minLength: 1 }), Type.Object({ type: Type.Literal("shutdown_request"), reason: Type.Optional(Type.String()) }),
+		Type.Object({ type: Type.Literal("shutdown_response"), requestId: Type.String(), approve: Type.Boolean(), reason: Type.Optional(Type.String()) })]),
 	summary: Type.Optional(Type.String({ description: "A 5-10 word preview of the message." })),
 }, { additionalProperties: false });
+
+export function registerTeammateTools(api: ExtensionAPI, team: TeamContext, name: string): void {
+	registerBoardTools(api, () => new TaskBoard(team.tasks));
+	api.registerTool({ name: "SendMessage", label: "Send team message", description: "Message a teammate or team-lead by name. Reply to a shutdown_request with a shutdown_response.",
+		parameters: SEND_MESSAGE_INPUT_SCHEMA, executionMode: "sequential",
+		async execute(_id, { to, message, summary }) {
+			const member = sendTeamMessage(team, name, to, message, summary);
+			return { content: [{ type: "text", text: `Delivered to ${member.name}.` }], details: { agentId: member.agentId } };
+		} });
+}
 
 export function registerSendMessageTool(extensionApi: ExtensionAPI, suite: AgentSuite): void {
 	extensionApi.registerTool({

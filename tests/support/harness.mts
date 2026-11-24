@@ -74,6 +74,7 @@ export function createTestHarness() {
 			// A name other than the entry's own asks for a second, independent instance of it.
 			const bundle = name === sourceName ? directory : join(directory, name.replace(/\.ts$/, ""));
 			for (const part of ["extensions", "src"]) cpSync(join(pluginRoot, part), join(bundle, part), { recursive: true });
+			cpSync(join(pluginRoot, "package.json"), join(bundle, "package.json"));
 			return pathToFileURL(join(bundle, "extensions", sourceName)).href;
 		};
 		return {

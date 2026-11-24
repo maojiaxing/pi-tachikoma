@@ -79,6 +79,6 @@ assert.equal(finalStatus.layout, layoutName);
 assert.deepEqual(finalStatus.errors, [], "The installed modules and layout must render without errors");
 writeFileSync(join(backup, "activation.json"), JSON.stringify({ previousLayout: status.layout, activeLayout: layoutName,
 	mods: ["cockpit-agents", "cockpit-pane"], appHome, checked: true }, null, 2));
-console.log(`PASS: ${layoutName} uses fullscreen panel selection from the Agents tree; no automatic child panels or new tabs.`);
+console.log(`PASS: ${layoutName} uses sidebar navigation for subagents and split panels for teammates.`);
 console.log(`Herdr layout/mod backup: ${backup}`);
 console.log(`Restore the previous layout: herdr-app do layout.switch --name ${status.layout}`);

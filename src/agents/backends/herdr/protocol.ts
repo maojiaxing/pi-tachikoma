@@ -2,7 +2,7 @@
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
-import type { AgentKind, ThinkingLevel } from "../../contracts.ts";
+import type { AgentKind, TeamContext, ThinkingLevel } from "../../contracts.ts";
 import { THINKING_LEVELS } from "../../domain/policy.ts";
 
 export type HerdrChildPhase = "starting" | "active" | "waiting" | "interrupted" | "finalizing";
@@ -11,7 +11,13 @@ export interface HerdrLaunch {
 	/** Version 2 describes the suite agent; version 1 remains resumable. */
 	kind?: AgentKind;
 	depth?: number;
+	maxDepth?: number;
+	agentId?: string;
 	maxTurns?: number;
+	team?: TeamContext;
+	teamMemberName?: string;
+	omitContextFiles?: boolean;
+	skills?: string[];
 	id: string;
 	name: string;
 	cwd: string;
@@ -53,6 +59,11 @@ export interface HerdrActivity {
 	toolCount?: number;
 	tokenCount?: number;
 	activity?: string;
+	reply?: string;
+}
+
+function isTeamContext(value: unknown): value is TeamContext {
+	return isRecord(value) && ["name", "sessionId", "directory", "tasks"].every((key) => typeof value[key] === "string");
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -69,6 +80,10 @@ export function readLaunch(path: string): HerdrLaunch {
 	const value = readJson(path);
 	if (!isRecord(value) || (value.version !== 1 && value.version !== 2) || typeof value.id !== "string" || !/^[a-f0-9-]{36}$/.test(value.id)
 		|| (value.version === 2 && (!AGENT_KINDS.includes(value.kind as AgentKind) || !Number.isInteger(value.depth) || Number(value.depth) < 1))
+		|| (value.maxDepth !== undefined && (!Number.isInteger(value.maxDepth) || Number(value.maxDepth) < 1))
+		|| (value.agentId !== undefined && (typeof value.agentId !== "string" || !/^[a-f0-9]{8}$/.test(value.agentId)))
+		|| (value.omitContextFiles !== undefined && typeof value.omitContextFiles !== "boolean")
+		|| (value.skills !== undefined && (!Array.isArray(value.skills) || !value.skills.every((skill) => typeof skill === "string")))
 		|| (value.maxTurns !== undefined && (!Number.isInteger(value.maxTurns) || Number(value.maxTurns) < 1))
 		|| typeof value.name !== "string" || !value.name.trim()
 		|| typeof value.model !== "string" || !value.model.includes("/")
@@ -79,6 +94,7 @@ export function readLaunch(path: string): HerdrLaunch {
 			typeof value[key] === "string" && isAbsolute(value[key]))
 		|| (value.bootstrapSocket !== undefined && (typeof value.bootstrapSocket !== "string" || !value.bootstrapSocket))
 		|| ["ownerSessionId", "binding", "resourceName"].some((key) => value[key] !== undefined && (typeof value[key] !== "string" || !value[key]))
+		|| (value.team !== undefined && !isTeamContext(value.team))
 		|| ["systemPromptFile", "inboxFile"].some((key) => value[key] !== undefined && (typeof value[key] !== "string" || !isAbsolute(value[key])))) {
 		throw new Error("Invalid pi-cockpit Core launch artifact");
 	}

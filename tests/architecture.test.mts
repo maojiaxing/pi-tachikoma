@@ -32,7 +32,8 @@ const SETTINGS = /^src\/agents\/settings\.ts$/;
 const DOMAIN = /^src\/agents\/domain\//;
 const IN_PROCESS = /^src\/agents\/backends\/in-process\//;
 const HERDR = /^src\/agents\/backends\/herdr\//;
-const SUITE = /^src\/agents\/suite\.ts$/;
+const SUITE = /^src\/agents\/(?:suite|child-suite)\.ts$/;
+const TOOLS = /^src\/agents\/tools\//;
 
 /** First matching rule wins. A file may import only what its rule lists. */
 const LAYER_RULES: LayerRule[] = [
@@ -45,10 +46,10 @@ const LAYER_RULES: LayerRule[] = [
 	{ layer: "suite", matches: SUITE, mayImport: [/^src\//] },
 	{ layer: "domain", matches: DOMAIN, mayImport: [DOMAIN, CONTRACTS, SETTINGS, SHARED] },
 	{ layer: "in-process ui", matches: /^src\/agents\/backends\/in-process\/ui\//, mayImport: [IN_PROCESS, CONTRACTS, SHARED] },
-	{ layer: "in-process backend", matches: IN_PROCESS, mayImport: [IN_PROCESS, DOMAIN, CONTRACTS, SETTINGS, SHARED] },
-	{ layer: "herdr backend", matches: HERDR, mayImport: [HERDR, DOMAIN, CONTRACTS, SETTINGS, SHARED] },
+	{ layer: "in-process backend", matches: IN_PROCESS, mayImport: [IN_PROCESS, DOMAIN, CONTRACTS, SETTINGS, SHARED, TOOLS] },
+	{ layer: "herdr backend", matches: HERDR, mayImport: [HERDR, DOMAIN, CONTRACTS, SETTINGS, SHARED, TOOLS, SUITE] },
 	{ layer: "backend selection", matches: /^src\/agents\/backends\/[^/]+\.ts$/, mayImport: [CONTRACTS, SETTINGS, SHARED] },
-	{ layer: "tools", matches: /^src\/agents\/tools\//, mayImport: [/^src\/agents\/tools\//, SUITE, CONTRACTS, SHARED] },
+	{ layer: "tools", matches: /^src\/agents\/tools\//, mayImport: [TOOLS, DOMAIN, SUITE, CONTRACTS, SHARED] },
 	{ layer: "agent commands", matches: /^src\/agents\/commands\//, mayImport: [/^src\/agents\/commands\//, SUITE, CONTRACTS, SHARED] },
 	{ layer: "routing", matches: /^src\/agents\/routing\//, mayImport: [/^src\/agents\/routing\//, DOMAIN, CONTRACTS, SETTINGS, SHARED] },
 ];

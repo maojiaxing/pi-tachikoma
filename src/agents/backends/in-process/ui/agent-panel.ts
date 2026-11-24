@@ -11,6 +11,7 @@ const NAME_COLUMN_WIDTH = 14;
 
 export interface PanelView {
 	snapshot: SuiteSnapshot;
+	showIdle?: boolean;
 	now: number;
 	frame: number;
 	focused: boolean;
@@ -25,8 +26,11 @@ function isShown(agent: AgentView, now: number): boolean {
 }
 
 /** Rows in display order: each agent is followed by its own agents. Running rows are kept when the list is cut. */
-export function panelRows(snapshot: SuiteSnapshot, now: number): AgentView[] {
-	const shown = snapshot.agents.filter((agent) => isShown(agent, now));
+export function panelRows(snapshot: SuiteSnapshot, now: number, showIdle = false): AgentView[] {
+	const candidates = snapshot.agents.filter((agent) => isShown(agent, now));
+	const teammates = candidates.filter((agent) => agent.kind === "teammate");
+	const hideIdle = !showIdle && teammates.length > 0 && teammates.every((agent) => agent.state === "idle" && agent.idleSince !== undefined && now - agent.idleSince >= PANEL_LINGER_MS);
+	const shown = candidates.filter((agent) => !hideIdle || agent.kind !== "teammate");
 	const ids = new Set(shown.map((agent) => agent.id));
 	const ordered: AgentView[] = [];
 	const visit = (parentId: string | undefined): void => {
@@ -49,9 +53,12 @@ function describe(agent: AgentView, now: number): string {
 }
 
 export function renderAgentPanel(view: PanelView, theme: Theme, width: number): string[] {
-	const rows = panelRows(view.snapshot, view.now);
+	const rows = panelRows(view.snapshot, view.now, view.showIdle);
 	if (!rows.length) return [];
-	const visible = rows.slice(0, PANEL_ROW_LIMIT);
+	const idle = rows.filter((agent) => agent.kind === "teammate" && agent.state === "idle");
+	const folded = !view.showIdle && idle.length >= 3;
+	const shown = folded ? rows.filter((agent) => !idle.includes(agent)) : rows;
+	const visible = shown.slice(0, PANEL_ROW_LIMIT);
 	const lines = [`  ${theme.fg("accent", "●")} main`];
 	for (const agent of visible) {
 		const cursor = view.focused && agent.id === view.selectedId ? theme.fg("accent", "❯ ") : "  ";
@@ -60,7 +67,8 @@ export function renderAgentPanel(view: PanelView, theme: Theme, width: number): 
 		const name = padToWidth(`${indent}${agent.name}`, NAME_COLUMN_WIDTH);
 		lines.push(`${cursor}${stateGlyph(agent.state, view.frame, theme)} ${name} ${theme.fg("dim", describe(agent, view.now))}${hidden}`);
 	}
-	if (rows.length > visible.length) lines.push(theme.fg("dim", `  … 还有 ${rows.length - visible.length} 个，/tasks 查看全部`));
+	if (folded) lines.push(theme.fg("muted", `  ◌ ${idle.length} 个成员空闲 · ↓ 展开`));
+	if (shown.length > visible.length) lines.push(theme.fg("dim", `  … 还有 ${shown.length - visible.length} 个，/list-agents 查看全部`));
 	lines.push(theme.fg("dim", view.focused ? "  ↑↓ 选择 · ⏎ 打开 · x 停止 · esc 返回" : "  ↓ 选择"));
 	return lines.map((line) => truncateToWidth(line, width));
 }

@@ -4,6 +4,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, nextCommand, checking, notify, writeTextFile } from "herdr";
 import { openAgentPanel, restoreAgentPanel } from "./panel.js";
+import { teamPanels } from "./team-panels.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -90,6 +91,7 @@ export default class Agents extends View {
     if (!Array.isArray(this.pendingPins)) this.pendingPins = [];
     if (!this.pendingPins.length) localStorage.removeItem("pins");
     this.migratingPins = new Set();
+    if (!checking()) cx.timer.every(400, teamPanels());
     cx.timer.every(30000, (cx) => cx.notify());
     if (!checking()) cx.spawn(async (cx) => {
       for (;;) {

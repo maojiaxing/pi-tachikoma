@@ -3,19 +3,45 @@
   "version": "1.0.0",
   "type": "module",
   "description": "Context HUD, minimal footer, agent delegation and command aliases for Pi",
-  "keywords": ["pi-package", "pi-extension", "context", "tui", "agents", "herdr"],
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "context",
+    "tui",
+    "agents",
+    "herdr"
+  ],
   "license": "MIT",
-  "files": ["extensions", "src", "compat", "herdr", "README.md", "docs", "scripts", "tests", "tsconfig.json"],
+  "files": [
+    "extensions",
+    "src",
+    "compat",
+    "herdr",
+    "README.md",
+    "docs",
+    "scripts",
+    "tests",
+    "tsconfig.json"
+  ],
   "scripts": {
-    "test": "node --experimental-strip-types tests/hud/stale-timer.standalone.mts && node --experimental-strip-types tests/hud/top-border.standalone.mts && node --experimental-strip-types --test --test-reporter=tap \"tests/**/*.test.mts\"",
+    "test": "node --experimental-strip-types tests/hud/stale-timer.standalone.mts && node --experimental-strip-types tests/hud/top-border.standalone.mts && node --experimental-strip-types --test --test-concurrency=4 --test-reporter=tap \"tests/**/*.test.mts\"",
     "typecheck": "node --experimental-strip-types scripts/typecheck.mts"
   },
   "pi": {
-    "extensions": ["./extensions/context-meter.ts", "./extensions/footer.ts", "./extensions/agents.ts", "./extensions/command-aliases.ts"]
+    "extensions": [
+      "./extensions/context-meter.ts",
+      "./extensions/footer.ts",
+      "./extensions/agents.ts",
+      "./extensions/command-aliases.ts"
+    ]
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",
     "@earendil-works/pi-tui": "*",
     "typebox": "*"
+  },
+  "dependencies": {
+    "acorn": "8.19.0",
+    "ajv": "8.17.1"
   }
 }
