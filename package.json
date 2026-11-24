@@ -17,6 +17,8 @@
     "src",
     "compat",
     "herdr",
+    "skills",
+    "workflows",
     "README.md",
     "docs",
     "scripts",
@@ -24,7 +26,7 @@
     "tsconfig.json"
   ],
   "scripts": {
-    "test": "node --experimental-strip-types tests/hud/stale-timer.standalone.mts && node --experimental-strip-types tests/hud/top-border.standalone.mts && node --experimental-strip-types --test --test-concurrency=4 --test-reporter=tap \"tests/**/*.test.mts\"",
+    "test": "node --experimental-strip-types tests/hud/stale-timer.standalone.mts && node --experimental-strip-types tests/hud/top-border.standalone.mts && node --experimental-strip-types --test --test-concurrency=2 --test-reporter=tap \"tests/**/*.test.mts\"",
     "typecheck": "node --experimental-strip-types scripts/typecheck.mts"
   },
   "pi": {

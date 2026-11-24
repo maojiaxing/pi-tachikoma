@@ -37,6 +37,7 @@ export class InProcessHandle implements AgentHandle {
 	private interruptRequested = false;
 	private settledAlready = false;
 	private activeTurn = false;
+	private activeTools = 0;
 	private readonly queuedMessages: string[] = [];
 	private readonly teammate: boolean;
 
@@ -93,7 +94,11 @@ export class InProcessHandle implements AgentHandle {
 	}
 
 	private translate(event: AgentSessionEvent): void {
+		if (event.type === "message_update" || event.type === "message_end") this.emit({ type: "progress", waitingOnTool: this.activeTools > 0 });
+		if (event.type === "tool_execution_end") { this.activeTools = Math.max(0, this.activeTools - 1); this.emit({ type: "progress", waitingOnTool: this.activeTools > 0 }); }
 		if (event.type === "tool_execution_start") {
+			this.activeTools++;
+			this.emit({ type: "progress", waitingOnTool: true });
 			this.emit({ type: "tool", toolName: event.toolName });
 			this.emit({ type: "activity", activity: describeToolCall(event.toolName, event.args) });
 		} else if (event.type === "turn_end" && this.session) {
@@ -144,7 +149,7 @@ export class InProcessHandle implements AgentHandle {
 		this.unsubscribe?.();
 		this.session?.dispose();
 		this.session = undefined;
-		this.resolveSettled(outcome);
+		this.resolveSettled({ ...outcome, structuredOutput: this.child?.structuredOutput() });
 	}
 }
 
@@ -152,6 +157,7 @@ export function createInProcessExecutor(): AgentExecutor {
 	const open = (source: AgentSpec | AgentRecord, context: ExtensionContext): Promise<ChildSession> => createChildSession({
 		context, cwd: source.cwd, model: source.model, thinkingLevel: source.thinkingLevel, tools: source.tools, instructions: source.instructions,
 		childBinding: "childBinding" in source ? source.childBinding : undefined,
+		outputSchema: "outputSchema" in source ? source.outputSchema : undefined,
 		maxTurns: source.maxTurns, projectTrusted: source.projectTrusted, directory: source.directory,
 		omitContextFiles: source.omitContextFiles, skills: source.skills,
 		team: "team" in source ? source.team : undefined, teamMemberName: source.name,

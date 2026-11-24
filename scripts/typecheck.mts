@@ -1,4 +1,4 @@
-/** Strict type check against the installed Pi. TypeScript itself comes from npx; the repo keeps no node_modules. */
+/** Strict type check against installed Pi peers and the package runtime dependencies. TypeScript comes from npx. */
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";

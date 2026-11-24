@@ -407,21 +407,7 @@ audit-routes › Audit › src/routes/admin.ts            运行中 · attempt 2
 | `r` | 重启选中的运行中 agent |
 | `s` | 保存脚本为命令，对话框里 Tab 切换项目级和用户级 |
 
-**启动审批 [设计]**：
-
-```text
-运行 workflow：audit-routes
-审计路由处理器的鉴权检查
-阶段：Discover → Audit → Verify
-规模建议：medium（少于 10 个 agent）
-
-❯ 运行
-  运行，且本项目内不再询问 audit-routes
-  查看脚本
-  取消
-```
-
-"不再询问"只对已保存的和内置的 workflow 提供，模型临时写的脚本每次都问 **[CC]**。
+**权限适配（用户已确认）**：沿用 Pi 活动工具、项目可信状态及模型范围，不新增 cockpit 审批弹窗、许可缓存或非交互授权设置。Workflow 调用本身接受与其他工具相同的 Pi 策略；查看脚本是可选操作，不是第二套批准流程。
 
 ### 5.6 对话流里的卡片
 
@@ -437,9 +423,9 @@ audit-routes › Audit › src/routes/admin.ts            运行中 · attempt 2
 
 | 模式 | 面板 | 详情视图 | 审批 |
 | --- | --- | --- | --- |
-| TUI | 完整 | 完整 | 弹窗 |
-| RPC | `setWidget` 的纯文本行（组件工厂在 RPC 下被忽略） | `/tasks`、`/workflows` 输出文本列表，用 `select` 对话框选条目 | `select` 对话框 |
-| `-p`、JSON | 无 | 无，结果只进输出 | 必须在设置里预先允许 |
+| TUI | 完整 | 完整 | Pi 现有工具策略 |
+| RPC | 纯文本列表 | `/tasks`、`/workflows` 文本命令 | Pi 现有工具策略 |
+| `-p`、JSON | 无 | 结果进入日志/输出 | Pi 现有工具策略 |
 
 ### 5.8 Herdr 后端的展示
 
@@ -587,11 +573,11 @@ audit-routes › Audit › src/routes/admin.ts            运行中 · attempt 2
 - **续跑 [CC]**：`resumeFromRunId` 只在同一会话内有效。按 agent 启动顺序重放，已完成的返回缓存结果；第一个提示词变了的 agent 及其之后全部重跑；失败的 agent 及其之后全部重跑。找不到缓存时报 `nothing to resume`，不自动从头开始。旧运行的 agent 还没退出时拒绝重新启动。
 - **停滞重启 [CC]**：输出停滞超过窗口就用同一提示词重来，最多 5 次，第 6 次仍停滞则该调用失败。
 - **保存 [CC]**：项目级 `.pi/workflows/`、用户级 `~/.pi/agent/workflows/`，同名时项目优先。写入前检查符号链接。
-- **审批 [设计]**：交互模式弹窗，选项为运行、对这个已保存的 workflow 不再询问、查看脚本、取消。非交互模式下必须在设置里预先允许，否则拒绝。
+- **权限 [Pi 适配]**：Workflow 由 Pi 活动工具白名单决定；scriptPath 要求现有 read；项目发现/保存沿用 Pi trust。不增加独立审批或许可缓存。
 - **触发 [CC]**：提示里写 `ultracode` 或直接说"用 workflow"。关键词只对用户亲手输入的提示生效，放在反引号里不触发。用 Pi 的 `input` 事件实现，只认 `source === "interactive"`。
 - **规模提示 [CC]**：`small` 少于 5 个，`medium` 少于 10 个，`large` 少于 50 个，`unrestricted` 不限。只是给模型的建议。超过 25 个 agent 时在进度行显示 `Large workflow` 警告。
 - **关闭 [设计]**：`PI_COCKPIT_DISABLE_WORKFLOWS=1` 或设置。关闭后工具、命令、skill 都不提供，已在跑的继续。
-- **运行时 [设计]**：脚本放在 worker 线程里，唯一能做的事是通过消息向主线程请求启动 agent，所以并发和总数上限绕不过去。这能防住写错的脚本，不是安全沙箱；真正的控制点是启动前的审批和脚本查看。
+- **运行时 [设计]**：脚本放在 worker 线程里，唯一能做的事是通过消息向主线程请求启动 agent，所以并发和总数上限绕不过去。这能防住写错的脚本，不是安全沙箱；它不承诺抵抗恶意脚本；权限控制仍由 Pi 的活动工具、项目 trust 和模型范围决定。
 - **不做**：共享提示缓存前缀的错峰启动、用量上限暂停。
 
 `agent()` 除 `schema`、`label`、`stallMs` 之外的选项名（指定模型、agent 类型、隔离）在公开页面上没有列出，定义在上游的 `/workflow-authoring` skill 里。**[待验证]** 需要拿到那份 skill 原文再定，不能照抄 tintinweb 的同名 skill 当依据。
@@ -649,3 +635,5 @@ team 排在 workflow 前面（已确认）。期 1 的最小邮箱在期 3 扩�
 Claude Code 官方文档（`https://code.claude.com/docs/en/` 下）：`agents`、`sub-agents`、`agent-teams`、`workflows`、`agent-view`、`cross-session-messaging`、`tools-reference`、`commands`、`agent-sdk/typescript`（工具入参和返回类型）。
 
 本机：Pi 1.6.0 的 `docs/sdk.md`、`docs/extensions.md`、`docs/slash-commands.md`、`docs/security.md`；`@tintinweb/pi-subagents@0.26.2` 的 `package.json` 和 `src/`；pi-cockpit 的 `extensions/agents*` 和 `docs/agent-backends.md`。
+
+Workflow 一手来源与未验证选项边界详见 [workflow-api-evidence.md](workflow-api-evidence.md)。

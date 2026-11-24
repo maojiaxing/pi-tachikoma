@@ -1,5 +1,6 @@
 /** Composition root of the agent suite: picks backends, applies policy, and is the one interface tools and commands use. */
 import { existsSync, realpathSync, statSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { join, resolve } from "node:path";
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createHerdrExecutor, createHerdrHost } from "./backends/herdr/executor.ts";
@@ -30,6 +31,10 @@ import { registerListAgentsTool } from "./tools/list-agents.ts";
 import { registerSendMessageTool } from "./tools/send-message.ts";
 import { registerTaskStopTool } from "./tools/task-stop.ts";
 import { registerWorktreeTools } from "./tools/worktree.ts";
+import { WorkflowSuite } from "./workflow-suite.ts";
+import { registerWorkflowTool } from "./tools/workflow.ts";
+import { registerWorkflowCommands } from "./commands/workflow-commands.ts";
+import { readWorkflowSettings } from "./domain/workflow/settings.ts";
 import { isChildSessionContext } from "../shared/child-session-context.ts";
 import { CHILD_LAUNCH_ENV } from "../shared/legacy-names.ts";
 
@@ -122,7 +127,7 @@ export class AgentSuite implements SuiteActions {
 	}
 
 	snapshot(): SuiteSnapshot {
-		const snapshot = buildSnapshot(this.registry?.list() ?? []);
+		const snapshot = buildSnapshot((this.registry?.list() ?? []).filter((record) => record.kind !== "workflow-agent"));
 		if ((this.settings.tasks || this.settings.teams) && this.team) snapshot.tasks = new TaskBoard(this.team.tasks).list();
 		return snapshot;
 	}
@@ -133,13 +138,15 @@ export class AgentSuite implements SuiteActions {
 
 	async spawn(request: SpawnRequest, context: ExtensionContext, signal?: AbortSignal, caller?: Pick<AgentSpec, "id" | "name" | "kind" | "depth" | "tools">): Promise<SpawnResult> {
 		const registry = this.requireRegistry();
+		if (signal?.aborted) throw new Error("Agent launch was cancelled.");
 		caller ??= this.origin;
 		if (caller && (!canSpawn(caller.depth, this.settings.maxDepth) || !caller.tools.includes("Agent") || !this.extensionApi.getActiveTools().includes("Agent"))) {
 			throw new Error("Agent delegation is unavailable at this depth or under the caller's active tool policy.");
 		}
 		if (caller && request.kind === "fork") throw new Error("A child cannot fork another conversation.");
 		const definition = this.resolveDefinition(request.definitionName, context);
-		if (registry.runningCount() + this.pendingLaunches >= this.settings.maxConcurrentAgents) {
+		const activeOrdinary = registry.list().filter((record) => record.kind !== "workflow-agent" && !isTerminal(record.state)).length;
+		if (!request.workflow && activeOrdinary + this.pendingLaunches >= this.settings.maxConcurrentAgents) {
 			throw new Error(`Concurrent subagent limit reached (${this.settings.maxConcurrentAgents}). Do not retry now; continue once a running agent has finished.`);
 		}
 		this.pendingLaunches++;
@@ -162,7 +169,8 @@ export class AgentSuite implements SuiteActions {
 				omitContextFiles: definition.omitContextFiles, skills: definition.skills, team: teamMember ? this.team : undefined,
 				forkContext: kind === "fork" ? { entries: structuredClone(context.sessionManager.getBranch()), systemPrompt: context.getSystemPrompt(), parentSession: context.sessionManager.getSessionFile() } : undefined,
 				projectTrusted: context.isProjectTrusted() && realpathSync(context.cwd) === realpathSync(cwd),
-				directory: join(context.sessionManager.getSessionDir(), "subagents", context.sessionManager.getSessionId()),
+				directory: request.workflow?.directory ?? join(context.sessionManager.getSessionDir(), "subagents", context.sessionManager.getSessionId()),
+				outputSchema: request.workflow?.schema,
 			};
 			if ((request.isolation ?? definition.isolation) === "worktree") {
 				spec.worktree = await createWorktree(cwd, spec.name);
@@ -179,9 +187,10 @@ export class AgentSuite implements SuiteActions {
 				const active = new Set(this.extensionApi.getActiveTools());
 				spec.tools = [...new Set([...spec.tools, ...["SendMessage", ...BOARD_TOOLS].filter((name) => active.has(name))])];
 			}
+			if (spec.outputSchema) spec.tools = [...new Set([...spec.tools, "StructuredOutput"])];
 			if (spec.team) addTeammate(spec.team, { agentId: spec.id, name: spec.name, agentType: definition.name, backend });
 			// Without a UI the session ends with its turn, so nothing could receive a later result.
-			const foreground = teamMember || definition.background === true ? false : request.background === false || !context.hasUI;
+			const foreground = request.workflow ? true : teamMember || definition.background === true ? false : request.background === false || !context.hasUI;
 			const record = registry.create(spec, backend, foreground);
 			this.pendingLaunches--;
 			preparing = false;
@@ -194,16 +203,25 @@ export class AgentSuite implements SuiteActions {
 				throw error;
 			}
 			registry.attach(record, handle);
+			request.workflow?.onProgress({ agentId: record.id, transcriptFile: record.sessionFile });
+			let workflowTools = 0;
+			const detachProgress = request.workflow ? handle.onEvent((event) => {
+				if (event.type === "progress") request.workflow!.onProgress({ activity: true, waitingOnTool: event.waitingOnTool });
+				else if (event.type === "tool") request.workflow!.onProgress({ toolCount: ++workflowTools });
+				else if (event.type === "usage") request.workflow!.onProgress({ tokenCount: event.tokenCount, activity: true });
+				else if (event.type === "session") request.workflow!.onProgress({ transcriptFile: event.sessionFile });
+			}) : undefined;
 			this.extensionApi.events.emit("cockpit:subagent-start", { id: record.id, name: record.name, kind, parentId: record.parentId });
 			if (!foreground) return { launched: true, record };
 			const stopOnAbort = (): void => { void handle.stop(); };
 			signal?.addEventListener("abort", stopOnAbort, { once: true });
+			if (signal?.aborted) stopOnAbort();
 			try {
 				const outcome = await handle.settled;
 				await this.finishWorkspace(record);
 				return { launched: false, record, outcome };
 			}
-			finally { signal?.removeEventListener("abort", stopOnAbort); }
+			finally { signal?.removeEventListener("abort", stopOnAbort); detachProgress?.(); }
 		} finally { if (preparing) this.pendingLaunches--; }
 	}
 
@@ -449,14 +467,36 @@ export function registerAgentSuite(extensionApi: ExtensionAPI, settings: AgentSe
 		presenters: [createInProcessPresenter((): SuiteActions => suite), ...(herdrAvailable ? [createHerdrPresenter()] : [])],
 	}, origin);
 	extensionApi.on("session_start", (_event, context) => { suite.bind(context); });
-	extensionApi.on("session_shutdown", async (event) => { await suite.unbind(event.reason); });
+	extensionApi.on("session_shutdown", async (event) => {
+		await workflows?.unbind(event.reason);
+		await suite.unbind(event.reason);
+	});
 	extensionApi.on("before_agent_start", (event, context) => {
 		event.systemPromptOptions.sections[AGENT_PROMPT_SECTION] = suite.promptSection(context);
 	});
 	registerAgentResultRenderer(extensionApi);
 	registerAgentTool(extensionApi, suite);
 	registerSendMessageTool(extensionApi, suite);
-	registerTaskStopTool(extensionApi, suite);
+	// Even when new workflows are disabled, reload must rebind existing runs so they can finish or stop.
+	const workflows = !origin ? new WorkflowSuite(extensionApi, suite) : undefined;
+	if (workflows) {
+		extensionApi.on("resources_discover", () => readWorkflowSettings(extensionApi.getSettings()).enabled
+			? { skillPaths: [fileURLToPath(new URL("../../skills/workflow-authoring", import.meta.url))] } : undefined);
+		extensionApi.on("session_start", (_event, context) => {
+			workflows.bind(context);
+			if (!readWorkflowSettings(extensionApi.getSettings()).enabled) extensionApi.setActiveTools(extensionApi.getActiveTools().filter((name) => name !== "Workflow"));
+		});
+
+		extensionApi.on("before_agent_start", (event) => {
+			if (!readWorkflowSettings(extensionApi.getSettings()).enabled) {
+				extensionApi.setActiveTools(extensionApi.getActiveTools().filter((name) => name !== "Workflow"));
+				event.systemPromptOptions.selectedTools = extensionApi.getActiveTools();
+			}
+		});
+		if (readWorkflowSettings(undefined).enabled) registerWorkflowTool(extensionApi, workflows);
+		registerWorkflowCommands(extensionApi, workflows);
+	}
+	registerTaskStopTool(extensionApi, suite, workflows);
 	registerListAgentsTool(extensionApi, suite);
 	registerAgentCommands(extensionApi, suite);
 	if (!origin) registerWorktreeTools(extensionApi);

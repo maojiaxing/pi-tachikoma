@@ -67,13 +67,17 @@ export function createTestHarness() {
 		symlinkSync(tuiRoot, join(modules, "pi-tui"), linkType);
 		symlinkSync(aiRoot, join(modules, "pi-ai"), linkType);
 		symlinkSync(typeboxRoot, join(directory, "node_modules", "typebox"), linkType);
+		for (const dependency of ["acorn", "ajv"]) {
+			const root = join(pluginRoot, "node_modules", dependency);
+			if (existsSync(root)) symlinkSync(root, join(directory, "node_modules", dependency), linkType);
+		}
 		writeFileSync(join(directory, "package.json"), JSON.stringify({ type: "module" }));
 		const peerRoots = new Map([[packageName, piRoot], ["@earendil-works/pi-tui", tuiRoot], ["@earendil-works/pi-ai", aiRoot]]);
 		// Each bundle is a full copy of the package code, so its modules keep their own state.
 		const copyExtension = (name: string, sourceName = "context-meter.ts"): string => {
 			// A name other than the entry's own asks for a second, independent instance of it.
 			const bundle = name === sourceName ? directory : join(directory, name.replace(/\.ts$/, ""));
-			for (const part of ["extensions", "src"]) cpSync(join(pluginRoot, part), join(bundle, part), { recursive: true });
+			for (const part of ["extensions", "src", "skills", "workflows"]) if (existsSync(join(pluginRoot, part))) cpSync(join(pluginRoot, part), join(bundle, part), { recursive: true });
 			cpSync(join(pluginRoot, "package.json"), join(bundle, "package.json"));
 			return pathToFileURL(join(bundle, "extensions", sourceName)).href;
 		};

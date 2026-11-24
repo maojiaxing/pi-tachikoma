@@ -40,6 +40,7 @@ export type FixtureAgentResponse = string | Array<{ name: string; parameters: To
 
 export interface SuiteFixtureOptions {
 	environment?: Record<string, string>;
+	settings?: Record<string, unknown>;
 	/** The UI host the session is bound to. A terminal UI is the default; "rpc" takes plain text only. */
 	mode?: "tui" | "rpc";
 	/** Tools the session starts with, as with `--tools`. */
@@ -65,7 +66,7 @@ export async function createSuiteFixture(testContext: TestContext, options: Suit
 	let releaseWaiting: () => void = () => {};
 	const waiting = new Promise<void>((resolve) => { releaseWaiting = resolve; });
 	const usage = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
-	const settingsManager = sdk.SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false }, cacheWarming: "off", defaultProjectTrust: "never" },
+	const settingsManager = sdk.SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false }, cacheWarming: "off", defaultProjectTrust: "never", ...options.settings },
 		options.projectTrusted === undefined ? undefined : { projectTrusted: options.projectTrusted });
 	const services = await sdk.createAgentSessionServices({ cwd: harness.directory, agentDir: process.env.PI_CODING_AGENT_DIR, settingsManager, resourceLoaderOptions: {
 		additionalExtensionPaths: [extensionPath],
@@ -149,6 +150,7 @@ export async function createSuiteFixture(testContext: TestContext, options: Suit
 		session.messages.filter((message): message is Extract<SessionMessage, { role: "custom" }> => message.role === "custom" && message.customType === "pi-cockpit:agent-result");
 	/** Has the parent model call the given tools in one turn. */
 	const call = async (...calls: Array<{ name: string; parameters: ToolCall["arguments"] }>): Promise<void> => {
+		await session.waitForIdle();
 		nextCalls = calls;
 		await session.prompt("go");
 	};

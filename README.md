@@ -102,11 +102,25 @@ That removal has already been performed on this machine, with a settings and npm
 
 在 Herdr 交互会话中，`PI_COCKPIT_AGENT_TEAMS=1` 或 `cockpit.agents.teams: true` 启用 Teams。通过 `Agent` 的 `name` 创建的 teammate 在主会话右侧等高排列，新增或退出成员后自动均分右列。进程内会话通过 `/tasks` 查看成员。
 
+### Workflows
+
+`Workflow` runs deterministic JavaScript orchestration in a worker and executes its agents in process, including under Herdr. Use `script`, a saved `name`, or `scriptPath` (requires the active `read` tool). The first statement is literal `export const meta = { name, description, phases? }`; runtime globals are `agent`, `parallel`, `pipeline`, `phase`, `log`, and JSON `args`. Imports, filesystem/shell/network access and nondeterministic time/randomness are unavailable. The worker/VM is not a security sandbox; Pi tools, model scope and project trust remain the permission boundary.
+
+- `/workflows`: runs → phases → agents/results; pause, stop, restart and save controls.
+- `/workflow-authoring`: load the bundled script reference. Saved scripts live in trusted `.pi/workflows/` or `~/.pi/agent/workflows/` and become `/<name>` commands.
+- `/deep-research <question>`: bundled multi-angle research; requires an active web-search/fetch tool.
+- `ultracode` outside backticks opts a typed user prompt into orchestration; `/effort ultracode on|off` sets the session preference. `/effort <level>` delegates to Pi thinking.
+- Structured results use validated `StructuredOutput`; invalid or stalled attempts restart at most five times.
+- `resumeFromRunId` reuses only the unchanged successful call prefix in this session; stop waits for live agents before resume.
+- Defaults: up to 16 concurrent agents (CPU-aware), 4096 items per fan-out, 1000 calls per run. `cockpit.workflows.concurrency` / `PI_COCKPIT_WORKFLOW_CONCURRENCY` accept 1–256. `PI_COCKPIT_DISABLE_WORKFLOWS=1` disables new runs; existing runs continue.
+
+For development from a checkout, install runtime dependencies with `npm ci --omit=peer --ignore-scripts`. `acorn` and `ajv` are loaded only when script parsing/schema validation is needed.
+
 ## Tests
 
 Validation includes the Node test suite, two standalone HUD scripts, strict TypeScript checking, package-content inspection and opt-in real Pi/Core checks. Current results are recorded in the [implementation plan](docs/agent-suite-implementation-plan.md).
 
-Run `npm test` with Node.js supporting `--experimental-strip-types`, and `npm run typecheck` for the strict TypeScript check (TypeScript comes from `npx`; the package keeps no `node_modules`). Tests live in `tests/`, grouped like `src/`; `tests/architecture.test.mts` enforces file naming and the dependency direction between layers. `scripts/` holds only the manually run checks below. Managed Pi installations are detected automatically; for other layouts, set `PI_PKG_ROOT` to your installed `@earendil-works/pi-coding-agent` directory. Both flat and nested peer dependencies are supported.
+Run `npm test` with Node.js supporting `--experimental-strip-types`, and `npm run typecheck` for the strict TypeScript check (TypeScript comes from `npx`; `acorn`/`ajv` are runtime dependencies). Tests live in `tests/`, grouped like `src/`; `tests/architecture.test.mts` enforces file naming and the dependency direction between layers. `scripts/` holds only the manually run checks below. Managed Pi installations are detected automatically; for other layouts, set `PI_PKG_ROOT` to your installed `@earendil-works/pi-coding-agent` directory. Both flat and nested peer dependencies are supported.
 
 The tests use the real installed Editor/CustomEditor with deterministic timers and temporary imports. They cover stale-session cleanup, transient read/repaint recovery, 25 consecutive turns, percentages above 100, ANSI/Chinese/emoji working labels, widths 1–160, scrolling, unknown/zero usage, diagnostics redaction, RPC mode, hot reload and shutdown. Footer tests cover explicit `HERDR_ENV` priority, automatic Herdr Core detection, missing/empty markers, empty rendering at widths 1–160, and cleanup when the footer is recreated.
 

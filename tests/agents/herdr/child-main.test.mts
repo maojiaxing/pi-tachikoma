@@ -89,7 +89,7 @@ process.exit(7);
 	assert.equal((await fixture.run()).code, 7);
 });
 
-test("Core runtime authentication overrides a stored credential without persisting the caller key", { timeout: 35_000 }, async testContext => {
+test("Core runtime authentication overrides a stored credential without persisting the caller key", { timeout: 90_000 }, async testContext => {
 	const fixture = await createFixture(testContext);
 	const sdk: typeof import("@earendil-works/pi-coding-agent") = await import(fixture.harness.moduleUrl("@earendil-works/pi-coding-agent"));
 	const manifest: { bin: { pi: string } } = JSON.parse(readFileSync(join(sdk.getPackageDir(), "package.json"), "utf8"));

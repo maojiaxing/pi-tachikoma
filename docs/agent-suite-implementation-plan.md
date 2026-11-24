@@ -488,12 +488,35 @@ R4 到 R7 每一步是一个或几个纯搬移、纯改名的提交。合回线�
 | 4.4 | 结构化输出：启动前检查自相矛盾的模式，校验失败最多重试 5 次。新增依赖 `ajv` | `domain/workflow/output-schema.ts`、`package.json` |
 | 4.5 | 停滞检测和重启，最多 5 次；等待自己的工具调用不计入窗口 | `domain/workflow/engine.ts` |
 | 4.6 | 日志和续跑：按启动顺序重放，第一个提示词变化或失败的 agent 及其之后全部重跑；找不到记录报 `nothing to resume`；旧运行的 agent 未退出时拒绝重启 | `domain/workflow/journal.ts` |
-| 4.7 | `Workflow` 工具：三种来源、脚本写入会话目录、`scriptPath` 要求会话有读取工具、返回 `async_launched`；启动审批（交互弹窗，非交互要求预先允许） | `tools/workflow.ts`、`ui/workflow-approval.ts` |
+| 4.7 | `Workflow` 工具：三种来源、脚本写入会话目录、`scriptPath` 要求会话有读取工具、返回 `async_launched`；沿用 Pi 活动工具、读取工具与项目 trust，不加独立审批 | `tools/workflow.ts` |
 | 4.8 | 展示：面板汇总行、三层视图和全部按键、`Large workflow` 警告、`/workflows` | `ui/workflow-view.ts`、`commands/workflows.ts` |
 | 4.9 | 保存和加载：项目级与用户级目录、同名时项目优先、写入前检查符号链接、保存对话框、保存后成为 `/<name>` | `domain/workflow/saved-workflows.ts` |
 | 4.10 | `/deep-research`、`workflow-authoring` skill、`ultracode` 关键词（只认用户亲手输入、反引号内不触发）、`/effort`、规模建议、关闭开关 | `workflows/`、`skills/`、`src/commands/aliases.ts` |
 
 验收：40 个文件的审计 workflow 跑完并返回一个汇总结果；中途停止后续跑，已完成的 agent 不重跑；改动第 N 个 agent 的提示词后，第 N 个及之后重跑；超过上限的 `parallel()` 报错而不是悄悄截断；Herdr 下视图显示在发起终端里。
+
+### 5.2 Workflow 已实现增量（验证记录）
+
+- 已补脚本纯字面量检查、worker/VM 受限运行时、并发队列、4096/1000 上限、parallel/pipeline、schema 与 stall 五次重试、journal 成功前缀重放、暂停/继续/停止。
+- Workflow 通过共享 suite 固定使用进程内后端；结果及转录按 run 保存。StructuredOutput 提交经 Ajv 校验的 JSON。
+- 三种脚本来源、TaskStop、/workflows 三层视图与文本控制、保存命令、/workflow-authoring、/deep-research、ultracode 与 /effort、关闭开关已接入。
+- reload 不重复启动已有 agent；后续阶段绑定新 suite。关闭新 workflows 后既有 run 仍继续。保存项目命令沿用 Pi trust，Windows junction/符号链接路径拒绝。
+- 撤销早期的独立 workflow 审批设计，统一遵循 Pi 当前工具、项目 trust 和模型范围。
+- 一手 API 与未公开选项边界详见 [workflow-api-evidence.md](workflow-api-evidence.md)。第三方镜像 skill 不是官方验证依据。
+
+已取得的阶段证据：
+
+| 检查 | 结果 |
+| --- | --- |
+| 完整回归，后续细节修正前 | 171/171、HUD 两个 PASS；workflow-final-all.log（总 TAP 通过，无 wrapper EXIT 行） |
+| 最新 Workflow SDK | 8/8，EXIT 0；workflow-latest-sdk.log |
+| 快速引擎定向 | 9/9，EXIT 0；workflow-fast-engine.log，含 40 项审计+报告 |
+| 保存 / UI / 架构 | 11/11；workflow-boundary-final.log；Windows junction 回归修复后通过 |
+| 类型、diff、打包快照 | TYPECHECK 0 / DIFF 0 / PACK 0；workflow-check-final.log，133 files |
+
+最新冻结快照完整回归 **172/172**、两个 HUD PASS、EXIT 0（workflow-snapshot-final.log）；类型 / diff / 打包通过（workflow-snapshot-package.log，133 files）；最新真实 CLI 共存检查通过（workflow-coexistence.log，EXIT 0）。隔离真实 Core 生命周期重跑通过（workflow-real-lifecycle-2.log，EXIT 0），覆盖统一工具、消息/停止/恢复/reload/认证和中文路径；证据 pi-cockpit-test-uT3kzO/Windows space 中文，原 Core PID 9336 保持不变。当前 Herdr App 窗口不在线（公共 ls 在启动前报 connection refused），因此 Workflow 后的 GUI 重跑没有启动，不把它记为行为失败或通过；不自动打开/替换用户窗口。前一增量 GUI 通过证据仍为 pi-cockpit-gui-evidence-msFwsh。
+
+剩余未宣称完成：真实 Herdr 下的 workflow 视图键盘系统检查、两后端各三个 teammate 的完整任务/关闭系统检查、主会话 worktree native switching 全系统验收、单份参数化 executor 合约、跨平台 Herdr 和期 5。
 
 ### 期 5：收尾
 
@@ -569,7 +592,7 @@ R4 到 R7 每一步是一个或几个纯搬移、纯改名的提交。合回线�
 | 进程内子会话拖垮父进程（没有崩溃隔离） | 并发上限；子会话的异常在执行器边界捕获并转成 failed；Herdr 下默认仍用终端 |
 | 取不到父会话的模型运行时 | 1.8 先验证；退路是现有的 `getApiKeyAndHeaders` |
 | 面板按键与编辑器冲突 | 1.10 先做最小面板验证按键，再做其余界面 |
-| workflow 的 worker 被当成安全边界 | 文档和审批弹窗写明它不是沙箱；控制点是启动前审批 |
+| workflow 的 worker 被当成安全边界 | 文档写明 VM 不是安全沙箱；控制点是 Pi 活动工具策略和可信资源 |
 | Herdr 子进程带 `--single-threaded` 启动，worker 线程在其中的行为未知 | 不给子 agent `Workflow` 工具，workflow 只在发起会话的进程里跑 |
 | 两个后端行为逐渐分叉 | 合约测试；视图模型只在核心层生成 |
 
@@ -590,4 +613,4 @@ R4 到 R7 每一步是一个或几个纯搬移、纯改名的提交。合回线�
 | 是否有公开方式取得父会话的模型运行时 | 1.8 |
 | Herdr 子进程是否有不加载上下文文件的启动参数 | 2.6 |
 | `agent()` 的其余选项名 | 4.0 |
-| worker 线程在 `--single-threaded` 下的行为 | 不解决，按风险表规避 |
+| worker 线程在 `--single-threaded` 下的行为 | Node 24.16.0 最小探针通过；正式 worker 不继承该参数，子 agent 不获得 Workflow |

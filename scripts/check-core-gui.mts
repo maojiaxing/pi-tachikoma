@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, symlinkSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir, homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
@@ -94,8 +94,9 @@ const originallyZoomed = originalPanel.zoomed === true;
 const agentDirectory = join(harness.directory, "agent config 中文");
 const copiedPlugin = join(harness.directory, "pi-cockpit");
 mkdirSync(agentDirectory);
-for (const part of ["extensions", "src"]) cpSync(join(pluginRoot, part), join(copiedPlugin, part), { recursive: true });
+for (const part of ["extensions", "src", "skills", "workflows"]) cpSync(join(pluginRoot, part), join(copiedPlugin, part), { recursive: true });
 cpSync(join(pluginRoot, "package.json"), join(copiedPlugin, "package.json"));
+for (const dependency of ["acorn", "ajv"]) { const source = join(pluginRoot, "node_modules", dependency); if (existsSync(source)) { const target = join(harness.directory, "node_modules", dependency); if (!existsSync(target)) symlinkSync(source, target, "junction"); } }
 const launches: HerdrLaunch[] = [];
 let runtime: import("@earendil-works/pi-coding-agent").AgentSessionRuntime | undefined;
 let parent: AgentSession | undefined;

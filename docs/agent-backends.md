@@ -81,6 +81,12 @@ pi remove npm:@tintinweb/pi-subagents
 
 本机保留的 `pi-herdr-agents@3.12.1` 原始扩展在 Windows Core 内会抛错，导致 Pi CLI 退出 1。因此其设置继续使用 `{ "source": "npm:pi-herdr-agents", "extensions": [] }`，并加载可选的 `compat/herdr` 条目；这保留包的 skills。兼容条目在 Windows Core 跳过旧 factory，其他环境继续调用原 factory，后者的委派工具会被 suite 撤下。外部包不是 cockpit 的运行时依赖。[旧配置补丁](windows-core-activation.patch.json) 仅为历史记录，不能直接重放到已修改的数组。
 
+## Workflow 边界
+
+Workflow 固定在发起 Pi 进程内编排，即使普通 agents 选择 Herdr，也不会为 workflow 的每个 agent 建 Core 终端或右侧 pane。`workflow-suite.ts` 组合共享 suite 与 domain worker/engine/journal；结构化输出使用同一进程内 session factory。`/workflows` 的三层视图和汇总 widget 都在发起终端内。
+
+worker 以 `node:vm` 隐藏 Node 能力、禁止动态代码生成与不确定性；这不是安全沙箱。运行与 scriptPath 读取沿用 Pi 的工具白名单、项目信任和模型范围，不另建 cockpit 审批。最新 API 依据及未公开选项边界见 [workflow-api-evidence.md](workflow-api-evidence.md)。
+
 ## 验证
 
 ```bash

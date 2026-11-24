@@ -6,7 +6,9 @@ import {
 	createAgentSession, createCodemodeExtension, createMcpExtension, createToolSearchExtension, DefaultResourceLoader, getAgentDir,
 	SessionManager, SettingsManager, type AgentSession, type ExtensionContext, type ExtensionFactory,
 } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
 import { applyAgentPrompt } from "../../domain/prompt-policy.ts";
+import { compileOutputSchema } from "../../domain/workflow/output-schema.ts";
 import { runInChildSessionContext } from "../../../shared/child-session-context.ts";
 import { registerTeammateTools } from "../../tools/send-message.ts";
 import { TEAM_LEAD } from "../../domain/team.ts";
@@ -22,6 +24,7 @@ export interface ChildSessionOptions {
 	thinkingLevel: ThinkingLevel;
 	tools: string[];
 	childBinding?: ChildAgentBinding;
+	outputSchema?: Record<string, unknown>;
 	instructions?: string;
 	maxTurns?: number;
 	omitContextFiles?: boolean;
@@ -41,6 +44,7 @@ export interface ChildSession {
 	session: AgentSession;
 	/** The run was cut off at the definition's turn limit. */
 	turnLimitReached(): boolean;
+	structuredOutput(): unknown;
 }
 
 /** Keeps the session inside its tool set, including tools reached indirectly, and counts turns against the limit. */
@@ -102,9 +106,25 @@ export async function createChildSession(options: ChildSessionOptions): Promise<
 			registerAgentTool(api, { spawn: binding.spawn });
 		} });
 	}
+	let structuredOutput: unknown;
+	if (options.outputSchema) {
+		const schema = compileOutputSchema(options.outputSchema);
+		extensionFactories.push({ name: "pi-cockpit-structured-output", factory: (api) => {
+			api.registerTool({ name: "StructuredOutput", label: "Structured output", description: "Return the final JSON value matching this schema: " + JSON.stringify(schema.source),
+				parameters: Type.Object({ value: Type.Unknown() }, { additionalProperties: false }),
+				async execute(_id, { value }) {
+					if (value === undefined) throw new Error("StructuredOutput requires a JSON value.");
+					const error = schema.check(value);
+					if (error) throw new Error("Structured output does not match schema: " + error);
+					structuredOutput = JSON.parse(JSON.stringify(value));
+					return { content: [{ type: "text", text: "Structured result recorded. Finish this turn." }], details: { value } };
+				},
+			});
+		} });
+	}
 	const loader = new DefaultResourceLoader({
 		cwd, agentDir, settingsManager, noContextFiles: options.omitContextFiles,
-		appendSystemPrompt: [AGENT_NOTICE, options.instructions].filter((text): text is string => Boolean(text)),
+		appendSystemPrompt: [AGENT_NOTICE, options.instructions, options.outputSchema ? "You must return your final result using StructuredOutput with a JSON value that satisfies its schema. After a successful call, finish your turn." : undefined].filter((text): text is string => Boolean(text)),
 		extensionFactories,
 	});
 	mkdirSync(options.directory, { recursive: true });
@@ -128,5 +148,5 @@ export async function createChildSession(options: ChildSessionOptions): Promise<
 	});
 	// session_start handlers run here; without it extensions never initialise.
 	await runInChildSessionContext(() => session.bindExtensions({}));
-	return { session, turnLimitReached: () => limit.reached };
+	return { session, turnLimitReached: () => limit.reached, structuredOutput: () => structuredOutput };
 }

@@ -88,7 +88,7 @@ export class AgentRegistry {
 		const record: AgentRecord = {
 			version: 1, id: spec.id, name: spec.name, kind: spec.kind, backend, definitionName: spec.definitionName, description: spec.description,
 			model: spec.model, thinkingLevel: spec.thinkingLevel, tools: spec.tools, cwd: spec.cwd, depth: spec.depth, maxDepth: spec.maxDepth, parentId: spec.parentId,
-			maxTurns: spec.maxTurns, omitContextFiles: spec.omitContextFiles, skills: spec.skills, worktree: spec.worktree, team: spec.team,
+			maxTurns: spec.maxTurns, omitContextFiles: spec.omitContextFiles, skills: spec.skills, worktree: spec.worktree, team: spec.team, outputSchema: spec.outputSchema,
 			forkSystemPrompt: spec.forkContext?.systemPrompt, instructions: spec.instructions, projectTrusted: spec.projectTrusted, color: spec.color, directory: spec.directory,
 			outputFile: join(spec.directory, `agent-${spec.id}.output.md`), state: "starting", startedAt: Date.now(), foreground, toolCount: 0, tokenCount: 0,
 		};
@@ -103,7 +103,7 @@ export class AgentRegistry {
 		const state = this.state;
 		state.handles.set(record.id, handle);
 		handle.onEvent((event) => {
-			if (state.handles.get(record.id) !== handle) return;
+			if (state.handles.get(record.id) !== handle || event.type === "progress") return;
 			applyEvent(record, event);
 			if (event.type === "idle") {
 				if (state.onIdle) state.onIdle(record, event.text);
@@ -185,7 +185,7 @@ function applyEvent(record: AgentRecord, event: AgentEvent): void {
 	} else if (event.type === "usage") {
 		record.tokenCount = event.tokenCount;
 		if (event.toolCount !== undefined) record.toolCount = event.toolCount;
-	} else {
+	} else if (event.type === "session") {
 		record.sessionFile = event.sessionFile;
 	}
 }

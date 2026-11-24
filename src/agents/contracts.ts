@@ -9,9 +9,13 @@ export type DefinitionSource = "builtin" | "user" | "project";
 
 export interface SpawnRequest {
 	description: string; prompt: string; definitionName?: string; model?: string; effort?: string; background?: boolean; name?: string;
-	kind?: "subagent" | "fork"; isolation?: "worktree";
+	kind?: "subagent" | "fork" | "workflow-agent"; isolation?: "worktree";
+	workflow?: { directory: string; schema?: Record<string, unknown>; onProgress(progress: AgentProgress): void };
 }
 export type SpawnResult = { launched: true; record: AgentRecord } | { launched: false; record: AgentRecord; outcome: AgentOutcome };
+export interface AgentProgress {
+	agentId?: string; transcriptFile?: string; toolCount?: number; tokenCount?: number; activity?: boolean; waitingOnTool?: boolean;
+}
 export interface ChildAgentBinding {
 	id: string; name: string; kind: AgentKind; depth: number;
 	canDelegate(): boolean;
@@ -66,6 +70,7 @@ export interface AgentSpec {
 	directory: string;
 	/** Live caller binding. Never serialized with the agent's metadata. */
 	childBinding?: ChildAgentBinding;
+	outputSchema?: Record<string, unknown>;
 }
 
 /** Persisted state of one agent. One record covers every run of the agent, including resumed ones. */
@@ -89,6 +94,7 @@ export interface AgentRecord {
 	skills?: string[];
 	worktree?: WorktreeRecord;
 	team?: TeamContext;
+	outputSchema?: Record<string, unknown>;
 	/** The inherited system prompt, retained when a fork is resumed. */
 	forkSystemPrompt?: string;
 	instructions?: string;
@@ -119,6 +125,7 @@ export interface AgentOutcome {
 	/** The agent stopped at its turn limit; its work can be continued by resuming it. */
 	partial?: boolean;
 	error?: string;
+	structuredOutput?: unknown;
 	/** Messages that were accepted for the agent but had not been read when it ended. */
 	unreadMessages?: AgentMessage[];
 	/** Set by a backend that runs the agent as a process: whether its exit was observed, and with which code. */
@@ -127,6 +134,7 @@ export interface AgentOutcome {
 }
 
 export type AgentEvent =
+	| { type: "progress"; waitingOnTool?: boolean }
 	| { type: "idle"; text: string }
 	| { type: "state"; state: AgentState }
 	| { type: "activity"; activity: string }

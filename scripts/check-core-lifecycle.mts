@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, symlinkSync } from "node:fs";
 import { createServer } from "node:http";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -172,8 +172,10 @@ const port = httpServer.address();
 assert.ok(port && typeof port === "object");
 const provider = { api: "openai-completions", apiKey: "$" + keyVariable, baseUrl: `http://127.0.0.1:${port.port}/v1`, models: [{ id: "fixture", name: "Fixture", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 65536, maxTokens: 512 }] };
 const pluginPath = join(directory, "pi-cockpit");
-for (const part of ["extensions", "src"]) cpSync(fileURLToPath(new URL(`../${part}`, import.meta.url)), join(pluginPath, part), { recursive: true });
+for (const part of ["extensions", "src", "skills", "workflows"]) cpSync(fileURLToPath(new URL(`../${part}`, import.meta.url)), join(pluginPath, part), { recursive: true });
 cpSync(fileURLToPath(new URL("../package.json", import.meta.url)), join(pluginPath, "package.json"));
+mkdirSync(join(workspace, "node_modules"), { recursive: true });
+for (const dependency of ["acorn", "ajv"]) { const source = fileURLToPath(new URL("../node_modules/" + dependency, import.meta.url)); if (existsSync(source)) symlinkSync(source, join(workspace, "node_modules", dependency), "junction"); }
 cpSync(fileURLToPath(new URL("../compat", import.meta.url)), join(pluginPath, "compat"), { recursive: true });
 const herdrPackage = join(homedir(), ".pi", "agent", "npm", "node_modules", "pi-herdr-agents");
 assert.ok(existsSync(join(herdrPackage, "package.json")), "the external Herdr package must already be installed");
