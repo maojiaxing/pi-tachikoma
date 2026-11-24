@@ -14,10 +14,6 @@ export function stateGlyph(state: AgentState, frame: number, theme: Theme): stri
 	return theme.fg("muted", "■");
 }
 
-export function stateLabel(state: AgentState): string {
-	return { starting: "启动中", running: "运行中", idle: "空闲", interrupted: "已中断", completed: "已完成", failed: "失败", stopped: "已停止" }[state];
-}
-
 export function formatDuration(durationMs: number): string {
 	const seconds = Math.max(0, Math.floor(durationMs / 1000));
 	if (seconds < 60) return `${seconds}s`;

@@ -52,7 +52,7 @@ test("/list-agents and /peers name each agent with the id, type, state and backe
 	await fixture.call({ name: "Agent", parameters: { description: "long task", prompt: "WAIT for release", name: "waiter" } });
 	await waitFor(() => fixture.agentRequests.length === 1, "the agent's first request");
 	for (const name of ["/list-agents", "/peers"]) {
-		assert.match(await fixture.command(name), /^可以用 id 或名字发消息的 agent：\nwaiter（[0-9a-f]{8}）· general-purpose · 运行中 · 进程内 · long task$/);
+		assert.match(await fixture.command(name), /^可以用 id 或名字发消息的 agent：\nwaiter（[0-9a-f]{8}）· general-purpose · running · 进程内 · long task$/);
 	}
 });
 
@@ -61,13 +61,13 @@ test("/tasks prints the background entries when the UI host cannot show the inte
 	assert.equal(await fixture.command("/tasks"), "本会话没有后台任务。");
 	await fixture.call({ name: "Agent", parameters: { description: "long task", prompt: "WAIT for release", name: "waiter" } });
 	await waitFor(() => fixture.agentRequests.length === 1, "the agent's first request");
-	assert.match(await fixture.command("/tasks"), /^后台任务：\nwaiter（[0-9a-f]{8}）· general-purpose · 运行中 · 进程内 · long task$/);
+	assert.match(await fixture.command("/tasks"), /^后台任务：\nwaiter（[0-9a-f]{8}）· general-purpose · running · 进程内 · long task$/);
 	await waitFor(() => Array.isArray(fixture.widgets.get("pi-cockpit:agent-panel")), "the panel's plain-text lines");
-	assert.deepEqual(fixture.widgets.get("pi-cockpit:agent-panel"), ["运行中 waiter · long task"], "a host without components gets the panel as plain lines");
+	assert.deepEqual(fixture.widgets.get("pi-cockpit:agent-panel"), ["running waiter · long task"], "a host without components gets the panel as plain lines");
 	fixture.releaseWaiting();
 	await waitFor(() => fixture.resultMessages().length === 1, "the agent's result");
 	await waitFor(() => !fixture.widgets.has("pi-cockpit:agent-panel"), "the panel to clear once nothing is running");
-	assert.match(await fixture.command("/tasks"), /waiter（[0-9a-f]{8}）· general-purpose · 已完成 · 进程内/);
+	assert.match(await fixture.command("/tasks"), /waiter（[0-9a-f]{8}）· general-purpose · completed · 进程内/);
 });
 
 test("/agent-backend reports where agents run and whether the Agent tool is enabled", async (testContext) => {

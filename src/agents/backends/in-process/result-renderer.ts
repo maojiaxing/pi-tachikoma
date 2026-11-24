@@ -2,13 +2,13 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Box, Text } from "@earendil-works/pi-tui";
 import { AGENT_RESULT_MESSAGE_TYPE, type AgentResultDetails } from "../../domain/notifications.ts";
-import { formatDuration, formatTokens, stateGlyph, stateLabel } from "./ui/glyphs.ts";
+import { formatDuration, formatTokens, stateGlyph } from "./ui/glyphs.ts";
 
 export function registerAgentResultRenderer(extensionApi: ExtensionAPI): void {
 	extensionApi.registerMessageRenderer<AgentResultDetails>(AGENT_RESULT_MESSAGE_TYPE, (message, { expanded, outputPad }, theme) => {
 		const details = message.details;
 		if (!details) return undefined;
-		const label = details.partial ? "部分完成" : stateLabel(details.status);
+		const label = details.partial ? "partial" : details.status;
 		const title = `${stateGlyph(details.status, 0, theme)} ${theme.bold(details.name)} · ${label}`;
 		const metrics = `${details.definitionName} · ${details.toolCount} 工具 · ${formatTokens(details.tokenCount)} tokens · ${formatDuration(details.durationMs)}`;
 		const content = typeof message.content === "string" ? message.content : message.content.filter((block) => block.type === "text").map((block) => block.text).join("\n");

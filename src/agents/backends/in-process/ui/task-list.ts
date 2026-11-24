@@ -4,11 +4,10 @@ import { matchesKey, truncateToWidth } from "@earendil-works/pi-tui";
 import type { SuiteSnapshot } from "../../../contracts.ts";
 import { wrapText } from "./glyphs.ts";
 
-const STATUS_LABEL = { pending: "待认领", in_progress: "进行中", completed: "已完成" };
 export function taskLines(snapshot: SuiteSnapshot, width: number, selectedId?: string): string[] {
 	const tasks = snapshot.tasks ?? [];
 	if (!tasks.length) return ["暂无共享任务。"];
-	return tasks.map((task) => truncateToWidth(`${task.id === selectedId ? "❯" : " "} #${task.id} ${STATUS_LABEL[task.status]} · ${task.subject}${task.owner ? ` · ${task.owner}` : ""}${task.blockedBy.length ? ` · 等待 #${task.blockedBy.join(", #")}` : ""}`, width));
+	return tasks.map((task) => truncateToWidth(`${task.id === selectedId ? "❯" : " "} #${task.id} ${task.status} · ${task.subject}${task.owner ? ` · ${task.owner}` : ""}${task.blockedBy.length ? ` · 等待 #${task.blockedBy.join(", #")}` : ""}`, width));
 }
 
 export class TaskList {

@@ -2,7 +2,7 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import type { AgentView, SuiteSnapshot } from "../../../contracts.ts";
-import { agentMetrics, padToWidth, stateGlyph, stateLabel } from "./glyphs.ts";
+import { agentMetrics, padToWidth, stateGlyph } from "./glyphs.ts";
 
 export const PANEL_ROW_LIMIT = 8;
 /** A failed or stopped agent keeps its row this long; a completed one leaves at once. */
@@ -46,9 +46,9 @@ export function panelRows(snapshot: SuiteSnapshot, now: number, showIdle = false
 
 function describe(agent: AgentView, now: number): string {
 	const parts = [agent.definitionName === agent.name ? "" : agent.definitionName];
-	if (agent.state === "failed") parts.push(`失败${agent.error ? `：${agent.error.split("\n")[0]}` : ""}`);
+	if (agent.state === "failed") parts.push(`failed${agent.error ? `: ${agent.error.split("\n")[0]}` : ""}`);
 	else if (agent.state === "starting" || agent.state === "running") parts.push(agent.activity ?? agent.description);
-	else parts.push(stateLabel(agent.state));
+	else parts.push(agent.state);
 	return [...parts.filter(Boolean), ...agentMetrics(agent, now)].join(" · ");
 }
 

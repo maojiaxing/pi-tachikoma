@@ -5,7 +5,6 @@ import type { AgentPresenter, AgentView, SuiteActions, SuiteSnapshot, ViewTarget
 import { suiteStateFor } from "../../domain/registry.ts";
 import { panelRows, renderAgentPanel } from "./ui/agent-panel.ts";
 import { BackgroundList, type BackgroundListResult } from "./ui/background-list.ts";
-import { stateLabel } from "./ui/glyphs.ts";
 import { TranscriptViewer } from "./ui/transcript-viewer.ts";
 import { TaskList } from "./ui/task-list.ts";
 
@@ -170,7 +169,7 @@ export function createInProcessPresenter(actions: () => SuiteActions): AgentPres
 			if (!current.hasUI) return;
 			if (current.mode !== "tui") {
 				// Other UI hosts take plain lines; component factories are ignored there.
-				const lines = rows().map((agent) => `${stateLabel(agent.state)} ${agent.name} · ${agent.activity ?? agent.description}`);
+				const lines = rows().map((agent) => `${agent.state} ${agent.name} · ${agent.activity ?? agent.description}`);
 				current.ui.setWidget(PANEL_WIDGET_KEY, lines.length ? lines : undefined, { placement: "belowEditor" });
 				return;
 			}

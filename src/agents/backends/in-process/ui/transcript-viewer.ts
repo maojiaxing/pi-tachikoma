@@ -2,7 +2,7 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { Input, matchesKey, truncateToWidth, type Component } from "@earendil-works/pi-tui";
 import type { AgentView } from "../../../contracts.ts";
-import { agentMetrics, stateLabel, wrapText } from "./glyphs.ts";
+import { agentMetrics, wrapText } from "./glyphs.ts";
 
 const MINIMUM_BODY_ROWS = 5;
 /** Rows taken by the header, the rules, the input and the key hints. */
@@ -85,7 +85,7 @@ export class TranscriptViewer implements Component {
 		const agent = this.options.agent();
 		const rule = theme.fg("borderMuted", "─".repeat(width));
 		const title = agent
-			? [agent.name, agent.definitionName === agent.name ? "" : agent.definitionName, agent.model, stateLabel(agent.state), ...agentMetrics(agent, Date.now())].filter(Boolean).join(" · ")
+			? [agent.name, agent.definitionName === agent.name ? "" : agent.definitionName, agent.model, agent.state, ...agentMetrics(agent, Date.now())].filter(Boolean).join(" · ")
 			: "该 agent 已不在列表中";
 		const bodyRows = Math.max(MINIMUM_BODY_ROWS, this.options.terminalRows() - CHROME_ROWS);
 		const all = transcriptLines(this.options.messages(), theme, width);

@@ -2,7 +2,7 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { matchesKey, truncateToWidth, type Component } from "@earendil-works/pi-tui";
 import type { AgentView, SuiteSnapshot } from "../../../contracts.ts";
-import { agentMetrics, padToWidth, stateGlyph, stateLabel } from "./glyphs.ts";
+import { agentMetrics, padToWidth, stateGlyph } from "./glyphs.ts";
 
 const NAME_COLUMN_WIDTH = 16;
 const FINISHED_STATES = ["completed", "failed", "stopped"];
@@ -29,7 +29,7 @@ export function backgroundEntries(snapshot: SuiteSnapshot): AgentView[] {
 function describe(agent: AgentView): string {
 	const kind = { subagent: "子 agent", fork: "fork", teammate: "teammate", "workflow-agent": "workflow agent" }[agent.kind];
 	const where = agent.backend === "herdr" ? "Herdr 终端" : agent.definitionName;
-	const state = agent.state === "running" || agent.state === "starting" ? agent.activity : stateLabel(agent.state);
+	const state = agent.state === "running" || agent.state === "starting" ? agent.activity : agent.state;
 	return [kind, where, state].filter(Boolean).join(" · ");
 }
 

@@ -5,10 +5,9 @@ import { matchesKey, truncateToWidth } from "@earendil-works/pi-tui";
 import type { WorkflowRecord } from "../../../domain/workflow/run-record.ts";
 import { wrapText } from "./glyphs.ts";
 
-const STATE_LABEL = { running: "运行中", paused: "已暂停", stopping: "停止中", completed: "已完成", failed: "失败", stopped: "已停止" };
 export function workflowSummary(run: WorkflowRecord, width: number): string {
 	const completed = run.agents.filter((call) => ["completed", "replayed"].includes(call.state)).length;
-	return truncateToWidth(`${run.meta.name} · ${STATE_LABEL[run.state]} · ${completed}/${run.agents.length}${run.agents.length > 25 ? " · Large workflow" : ""}`, width);
+	return truncateToWidth(`${run.meta.name} · ${run.state} · ${completed}/${run.agents.length}${run.agents.length > 25 ? " · Large workflow" : ""}`, width);
 }
 export interface WorkflowViewActions {
 	list(): WorkflowRecord[];

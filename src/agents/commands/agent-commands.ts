@@ -3,11 +3,10 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { AgentSuite } from "../suite.ts";
 
 const SOURCE_LABELS = { builtin: "内置", user: "用户（~/.pi/agent/agents）", project: "项目（.pi/agents）", cli: "本次会话（--agents）" };
-const STATE_LABELS = { starting: "启动中", running: "运行中", idle: "空闲", interrupted: "已中断", completed: "已完成", failed: "失败", stopped: "已停止" };
 
 export function registerAgentCommands(extensionApi: ExtensionAPI, suite: AgentSuite): void {
 	const agentLines = (): string[] => suite.records().map((record) =>
-		`${record.name}（${record.id}）· ${record.definitionName} · ${STATE_LABELS[record.state]} · ${record.backend === "herdr" ? "Herdr 终端" : "进程内"} · ${record.description}`);
+		`${record.name}（${record.id}）· ${record.definitionName} · ${record.state} · ${record.backend === "herdr" ? "Herdr 终端" : "进程内"} · ${record.description}`);
 
 	extensionApi.registerCommand("agents", {
 		description: "列出可用的 agent 类型及其来源",

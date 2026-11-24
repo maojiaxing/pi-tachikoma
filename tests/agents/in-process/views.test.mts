@@ -58,7 +58,7 @@ test("the panel is empty without in-process agents, drops completed ones at once
 	] };
 	assert.deepEqual(panel.panelRows(finished, NOW).map((row) => row.name), ["broken"]);
 	const lines = panel.renderAgentPanel({ snapshot: finished, now: NOW, frame: 0, focused: true, selectedId: "bad" }, plainTheme, 100);
-	assert.equal(lines[1], "❯ ✗ broken         code-reviewer · 失败：model has no credentials · 41s");
+	assert.equal(lines[1], "❯ ✗ broken         code-reviewer · failed: model has no credentials · 41s");
 	assert.equal(lines.at(-1), "  ↑↓ 选择 · ⏎ 打开 · x 停止 · esc 返回");
 });
 
@@ -84,7 +84,7 @@ test("the background list groups running and finished entries of both backends",
 	assert.match(lines[2], /^❯ ⠋ reviewer         子 agent · code-reviewer · read a\.ts · \ds$/);
 	assert.match(lines[3], /^  ⠋ worker-3         子 agent · Herdr 终端 · \ds$/);
 	assert.equal(lines[4], "  已结束");
-	assert.match(lines[5], /^  ✔ explore-1        子 agent · Explore · 已完成 · 9\.0k · 1\ds$/);
+	assert.match(lines[5], /^  ✔ explore-1        子 agent · Explore · completed · 9\.0k · 1\ds$/);
 	assert.equal(lines.at(-1), "↑↓ 选择 · ⏎ 打开 · x 停止或移除 · esc 关闭");
 	assert.deepEqual(list.renderBackgroundList({ agents: [] }, undefined, 0, plainTheme, 60).slice(0, 2), ["后台任务", "  本会话没有后台任务"]);
 });
