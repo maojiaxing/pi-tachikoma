@@ -166,6 +166,8 @@ node --experimental-strip-types scripts/check-core-gui.mts --run
 
 `scripts/check-agent-display.mts --run` draws all of the above in the real terminal UI (a pseudo-terminal of a disposable Core, Windows with `hc`) and checks the screens: the cards for a waited-for and a background agent, the result notices, a refused `tools.Agent()` call from a codemode script, and the three levels of `/workflows`. `--screens` prints them.
 
+`scripts/check-agent-panel.mts --run` presses real keys on the in-process agent list in the same kind of pseudo-terminal: Down selects a row, Enter opens the transcript and a typed line steers the running agent, ctrl+c interrupts its turn, `x` stops it and `x` again removes the row.
+
 `scripts/check-session-agent.mts --run` checks `--agents`, `--agent`, `initialPrompt` and `/batch` with the real Pi CLI against a loopback model, in print and RPC mode on any platform. On Windows with `hc` it also starts a disposable Core for a pseudo-terminal and checks the terminal UI: the automatically submitted initial prompt, a command-line prompt, and a refused `--agent`. `--screens` prints the terminal screens.
 
 The lifecycle check starts a disposable Core with private session/socket/state paths, real Pi CLI children and a local deterministic provider. The GUI check uses the caller's existing Core/Herdr App with isolated Pi resources and a local provider: it verifies background children in the Agents tree, sidebar selection into the existing fullscreen parent panel, no new tabs, non-destructive return, reload, resume, completion and cancellation. It temporarily switches the visible panel, captures a screenshot and cleans up only its owned test children.

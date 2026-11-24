@@ -584,7 +584,9 @@ R4 到 R7 每一步是一个或几个纯搬移、纯改名的提交。合回线�
 
 验证（证据在 `%TEMP%\pi-cockpit-r0\`）：完整回归 **219/219**、两个 HUD PASS（display-final-full.log）；`scripts/check-agent-display.mts --run` 4 项 PASS（display-final.log）；`check-session-agent.mts --run` 迁到共用的伪终端辅助模块后 8 项 PASS（session-agent-final.log）；TYPECHECK 0 / DIFF 0 / PACK 0，147 files（display-package.log）；原 Core PID 9336 未变。运行中的 `/workflows` 画面是在调试时把刷新间隔临时调到 1.5 秒后读到的（display-running-view.log），正式脚本只核对已结束的运行，因为 `hc read` 在 200 ms 重绘的画面上不返回。
 
-期 4 之后列出的剩余项仍未完成：真实 Herdr 下的 workflow 视图键盘系统检查、两后端各三个 teammate 的完整任务/关闭系统检查、主会话 worktree native switching 全系统验收、单份参数化 executor 合约、父进程重启后的监控恢复。
+**进程内列表的真实终端输入。** `scripts/check-agent-panel.mts --run` 4 项 PASS（panel-1.log）：↓ 选中、Enter 打开转录并输入转向、ctrl+c 中断、`x` 停止与移除。`/workflows` 的 Enter 与 Esc 在 `check-agent-display.mts` 里也是真实按键，但那是进程内后端的终端；以 Herdr 终端为父会话时的同一检查没有做。
+
+期 4 之后列出的剩余项里仍未完成的：以 Herdr 终端为父会话的 workflow 视图键盘检查、两后端各三个 teammate 的完整任务/关闭系统检查、主会话 worktree native switching 全系统验收、单份参数化 executor 合约、父进程重启后的监控恢复。
 
 ## 6. 测试
 

@@ -149,6 +149,8 @@ node --experimental-strip-types scripts/check-session-agent.mts --run
 
 `check-agent-display.mts` 在隔离 Core 的伪终端里启动真实的终端界面，用回环模型依次触发等待中的 agent、后台 agent、codemode 脚本里的 `tools.Agent()` 和一个 workflow，核对屏幕上的卡片、结果通知和 `/workflows` 三层视图。`hc read` 要等屏幕静止才返回，所以 `/workflows` 是在运行结束后读取的；运行中的画面见实施计划记录的证据。
 
+`check-agent-panel.mts` 在同样的伪终端里对进程内 agent 列表按真实按键：↓ 选中、Enter 打开转录并输入一行让运行中的 agent 转向、ctrl+c 中断当前轮、`x` 停止、再按 `x` 移除该行，并确认用户停止的 agent 不会唤醒模型。转录视图打开时屏幕按时钟重绘，读不到画面，这几步是从模型端收到的请求确认的。
+
 `check-session-agent.mts` 用真实 Pi CLI 和回环模型检查 `--agents`、`--agent`、`initialPrompt` 与 `/batch`：print 和 rpc 模式在任何平台运行；在装有 `hc` 的 Windows 上另起一个隔离 Core 提供伪终端，检查终端界面里的自动提交、命令行 prompt 和被拒绝的 `--agent`，结束后核对原 Core PID 未变。
 
 准确的已运行检查与阶段进度记录在 [实施计划](agent-suite-implementation-plan.md)。其他操作系统的 Herdr 进程后端、任意第三方 provider 和父进程重启后的监控恢复尚未完成系统验证。
