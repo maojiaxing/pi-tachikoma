@@ -15,6 +15,7 @@ import type {
 } from "./contracts.ts";
 import { DEFAULT_DEFINITION_NAME } from "./domain/builtin-definitions.ts";
 import { resolveDefinitions, type AgentDefinition } from "./domain/definitions.ts";
+import { ParentWake } from "./domain/parent-wake.ts";
 import { AGENT_MESSAGE_TYPE, appendInbox, formatAgentMessage, MAIN_SENDER, takeInbox } from "./domain/mailbox.ts";
 import { TaskBoard } from "./domain/task-board.ts";
 import { addTeammate, approvedShutdown, closeTeam, initializeTeam, removeTeammate, sendTeamMessage, sessionTeam, teamInbox, TEAM_LEAD } from "./domain/team.ts";
@@ -64,12 +65,15 @@ export class AgentSuite implements SuiteActions {
 	private readonly worktreeFinalizers = new Map<string, Promise<void>>();
 	settings: AgentSettings;
 	readonly backends: SuiteBackends;
+	/** Everything that wakes the parent conversation goes through here, so nothing is queued after Pi's last look at its queue. */
+	readonly wake: ParentWake;
 
 	constructor(extensionApi: ExtensionAPI, settings: AgentSettings, backends: SuiteBackends, origin?: Pick<AgentSpec, "id" | "name" | "kind" | "depth" | "tools">) {
 		this.origin = origin;
 		this.extensionApi = extensionApi;
 		this.settings = settings;
 		this.backends = backends;
+		this.wake = new ParentWake(extensionApi);
 	}
 
 	/** Takes over the agents of this conversation, including ones started before a /reload. */
@@ -98,6 +102,7 @@ export class AgentSuite implements SuiteActions {
 	/** A reload keeps agents running for the next load. Anything else ends the ones that live in this process. */
 	async unbind(reason: string): Promise<void> {
 		const registry = this.registry;
+		this.wake.reset();
 		clearInterval(this.teamTimer);
 		this.teamTimer = undefined;
 		if (this.updateTimer) clearTimeout(this.updateTimer);
@@ -347,7 +352,7 @@ export class AgentSuite implements SuiteActions {
 				if (message.shutdownResponse?.approved && approvedShutdown(team, message.from, message.shutdownResponse.id)) {
 					await this.stopAgent(message.from, false);
 				}
-				this.extensionApi.sendMessage({ customType: AGENT_MESSAGE_TYPE, content: formatAgentMessage(message), display: true }, { triggerTurn: true, deliverAs: "followUp" });
+				this.wake.send(() => this.extensionApi.sendMessage({ customType: AGENT_MESSAGE_TYPE, content: formatAgentMessage(message), display: true }, { triggerTurn: true, deliverAs: "followUp" }));
 			}
 			for (const record of this.registry.list().filter((record) => record.team && record.backend === "in-process" && !isTerminal(record.state))) {
 				const handle = this.registry.handle(record.id);
@@ -364,7 +369,7 @@ export class AgentSuite implements SuiteActions {
 
 	private teammateIdle(record: AgentRecord, text: string): void {
 		this.extensionApi.events.emit("cockpit:teammate-idle", { id: record.id, name: record.name, text });
-		this.extensionApi.sendMessage({ customType: "pi-cockpit:teammate-idle", content: `${record.name} is idle.\n\n${text}`, display: true, details: { agentId: record.id } }, { triggerTurn: true, deliverAs: "followUp" });
+		this.wake.send(() => this.extensionApi.sendMessage({ customType: "pi-cockpit:teammate-idle", content: `${record.name} is idle.\n\n${text}`, display: true, details: { agentId: record.id } }, { triggerTurn: true, deliverAs: "followUp" }));
 		if (record.team) {
 			const next = new TaskBoard(record.team.tasks).claimNext(record.name);
 			if (next) sendTeamMessage(record.team, TEAM_LEAD, record.id, `Task ${next.id} assigned: ${next.subject}\n\n${next.description}\n\nUse TaskUpdate to mark it completed when finished.`);
@@ -406,13 +411,15 @@ export class AgentSuite implements SuiteActions {
 
 	/** Tells the parent conversation, unless its own tool call is waiting for the result or it was told already. */
 	private report(record: AgentRecord, outcome: AgentOutcome): void {
-		const registry = this.registry;
-		if (!registry || record.foreground || record.delivered) return;
-		// A session that was disposed without a shutdown event can no longer take messages; the result stays in its output file.
-		try { deliverOutcome(this.extensionApi, record, outcome); }
-		catch { return; }
-		record.delivered = true;
-		registry.persist(record);
+		this.wake.send(() => {
+			const registry = this.registry;
+			if (!registry || record.foreground || record.delivered) return;
+			// A session that was disposed without a shutdown event can no longer take messages; the result stays in its output file.
+			try { deliverOutcome(this.extensionApi, record, outcome); }
+			catch { return; }
+			record.delivered = true;
+			registry.persist(record);
+		});
 	}
 
 	private scheduleUpdate(): void {

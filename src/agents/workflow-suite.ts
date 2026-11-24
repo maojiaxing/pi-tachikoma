@@ -110,10 +110,15 @@ export class WorkflowSuite {
 	}
 	private deliverResult(state: WorkflowSession, record: WorkflowRecord): void {
 		state.api?.events.emit("cockpit:workflow-stop", { id: record.id, state: record.state });
-		try { state.api?.sendMessage({ customType: "pi-cockpit:workflow-result", display: true,
-			content: record.meta.name + " " + record.state + ".\n\n" + (record.error ?? (typeof record.result === "string" ? record.result : JSON.stringify(record.result ?? null))),
-			details: { runId: record.id, taskId: record.taskId, transcriptDir: record.directory, state: record.state } }, { triggerTurn: true, deliverAs: "followUp" }); }
-		catch { /* Durable results remain available if Pi invalidated the initiating conversation. */ }
+		const send = (): void => {
+			try { state.api?.sendMessage({ customType: "pi-cockpit:workflow-result", display: true,
+				content: record.meta.name + " " + record.state + ".\n\n" + (record.error ?? (typeof record.result === "string" ? record.result : JSON.stringify(record.result ?? null))),
+				details: { runId: record.id, taskId: record.taskId, transcriptDir: record.directory, state: record.state } }, { triggerTurn: true, deliverAs: "followUp" }); }
+			catch { /* Durable results remain available if Pi invalidated the initiating conversation. */ }
+		};
+		// The suite bound to this conversation knows whether its run is ending; a workflow that outlived a reload sees the new suite.
+		if (state.agents) state.agents.wake.send(send);
+		else send();
 	}
 	saved(context: ExtensionContext): SavedWorkflow[] { return discoverSavedWorkflows(context); }
 	save(target: string, context: ExtensionContext, source: SavedWorkflow["source"]): SavedWorkflow {

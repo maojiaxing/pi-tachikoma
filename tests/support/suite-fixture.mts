@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { AssistantMessage, AssistantMessageEventStream, Context, ToolCall } from "@earendil-works/pi-ai";
-import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { createTestHarness } from "./harness.mts";
 
 /**
@@ -47,6 +47,8 @@ export interface SuiteFixtureOptions {
 	tools?: string[];
 	/** What Pi reports for the project's trust. Left out, Pi's own default applies. */
 	projectTrusted?: boolean;
+	/** Another extension loaded beside this package, as the user's own extensions are. */
+	otherExtension?(extensionApi: ExtensionAPI): void;
 }
 
 /** A parent session with the agents extension loaded, a scripted local provider, and agents that run in process. */
@@ -72,6 +74,7 @@ export async function createSuiteFixture(testContext: TestContext, options: Suit
 		additionalExtensionPaths: [extensionPath],
 		noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
 		extensionFactories: [(api) => {
+			options.otherExtension?.(api);
 			api.registerProvider("suite-fixture", {
 				apiKey: "disposable-suite-fixture", api: "openai-completions", baseUrl: "https://example.invalid",
 				models: [{ id: "fixture", name: "fixture", reasoning: false, input: ["text" as const], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 65536, maxTokens: 512 }],
