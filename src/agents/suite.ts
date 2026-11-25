@@ -11,10 +11,11 @@ import { createInProcessPresenter } from "./backends/in-process/presenter.ts";
 import { isHerdrAvailable, selectBackend } from "./backends/select-backend.ts";
 import { registerAgentCommands } from "./commands/agent-commands.ts";
 import type {
-	AgentExecutor, AgentMessage, AgentOutcome, AgentPresenter, AgentRecord, AgentSpec, BackendKind, ChildAgentBinding, SpawnRequest, SpawnResult, TeamContent, TeamContext, SuiteActions, SuiteSnapshot, ViewTarget,
+	AgentExecutor, McpAccess, McpSessionSnapshot, AgentMessage, AgentOutcome, AgentPresenter, AgentRecord, AgentSpec, BackendKind, ChildAgentBinding, SpawnRequest, SpawnResult, TeamContent, TeamContext, SuiteActions, SuiteSnapshot, ViewTarget,
 } from "./contracts.ts";
 import { DEFAULT_DEFINITION_NAME } from "./domain/builtin-definitions.ts";
 import { findDefinition, parseSessionDefinitions, resolveDefinitions, type AgentDefinition } from "./domain/definitions.ts";
+import { resolveMcpAccess, snapshotMcpSession, assertResumableMcpAccess, isMcpTool } from "./domain/mcp-access.ts";
 import { ParentWake } from "./domain/parent-wake.ts";
 import { AGENT_MESSAGE_TYPE, appendInbox, formatAgentMessage, MAIN_SENDER, takeInbox } from "./domain/mailbox.ts";
 import { TaskBoard } from "./domain/task-board.ts";
@@ -22,6 +23,7 @@ import { addTeammate, approvedShutdown, closeTeam, initializeTeam, removeTeammat
 import { BOARD_TOOLS, registerBoardTools } from "./tools/task-board.ts";
 import { deliverOutcome, writeOutputFile } from "./domain/notifications.ts";
 import { canSpawn, inheritableTools, resolveModel, resolveThinkingLevel, resolveToolSet } from "./domain/policy.ts";
+import { readAgentRecords } from "./domain/recovery.ts";
 import { AgentRegistry, isTerminal, releaseSuiteState, suiteStateFor } from "./domain/registry.ts";
 import { createWorktree, finishWorktree } from "./domain/worktree.ts";
 import { buildSnapshot } from "./domain/view-model.ts";
@@ -55,11 +57,15 @@ export interface SuiteBackends {
 
 export class AgentSuite implements SuiteActions {
 	private registry: AgentRegistry | undefined;
-	private readonly origin: Pick<AgentSpec, "id" | "name" | "kind" | "depth" | "tools"> | undefined;
+	private readonly origin: Pick<AgentSpec, "id" | "name" | "kind" | "depth" | "tools" | "mcp"> | undefined;
 	private context: ExtensionContext | undefined;
 	private updateTimer: ReturnType<typeof setTimeout> | undefined;
 	private readonly extensionApi: ExtensionAPI;
 	private pendingLaunches = 0;
+	private sessionMcp: McpAccess | undefined;
+	private sessionMcpRestricted = false;
+	/** --agent keeps its MCP boundary even when indirect/deferred tools later become active. */
+	useSessionMcpAccess(access: McpAccess | undefined, restricted = true): void { this.sessionMcp = access; this.sessionMcpRestricted = restricted; }
 	private teamTimer: ReturnType<typeof setInterval> | undefined;
 	private teamPumping = false;
 	private boardRegistered = false;
@@ -73,7 +79,7 @@ export class AgentSuite implements SuiteActions {
 	private sessionDefinitionsJson: string | undefined;
 	private sessionDefinitions: AgentDefinition[] = [];
 
-	constructor(extensionApi: ExtensionAPI, settings: AgentSettings, backends: SuiteBackends, origin?: Pick<AgentSpec, "id" | "name" | "kind" | "depth" | "tools">) {
+	constructor(extensionApi: ExtensionAPI, settings: AgentSettings, backends: SuiteBackends, origin?: Pick<AgentSpec, "id" | "name" | "kind" | "depth" | "tools" | "mcp">) {
 		this.origin = origin;
 		this.extensionApi = extensionApi;
 		this.settings = settings;
@@ -82,7 +88,7 @@ export class AgentSuite implements SuiteActions {
 	}
 
 	/** Takes over the agents of this conversation, including ones started before a /reload. */
-	bind(context: ExtensionContext): void {
+	async bind(context: ExtensionContext): Promise<void> {
 		this.context = context;
 		const stored = readAgentSettings(process.env, this.extensionApi.getSettings());
 		const teammateMode = this.extensionApi.getFlag("teammate-mode");
@@ -101,6 +107,25 @@ export class AgentSuite implements SuiteActions {
 			this.teamTimer.unref();
 		}
 		this.registry.bind((agentId, outcome) => { void this.settle(agentId, outcome); }, () => this.scheduleUpdate(), (record, text) => this.teammateIdle(record, text));
+		for (const record of readAgentRecords(context.sessionManager.getSessionDir(), context.sessionManager.getSessionId())) {
+			if (this.registry.get(record.id)) continue;
+			this.registry.state.records.set(record.id, record);
+			if (isTerminal(record.state)) continue;
+			// The old foreground tool call no longer exists; its recovered result reaches this conversation.
+			record.foreground = false;
+			const executor = this.backends.executors[record.backend];
+			if (record.backend === "in-process") {
+				this.registry.update(record, { state: "stopped", endedAt: Date.now(), activity: undefined,
+					error: "The parent process ended. Send a message to continue the saved conversation." });
+			} else {
+				try {
+					if (!executor?.recover) throw new Error("The saved agent's backend is unavailable in this session.");
+					this.registry.attach(record, await executor.recover(record, context));
+				} catch (error) {
+					this.registry.update(record, { state: "interrupted", activity: "monitor unavailable", error: error instanceof Error ? error.message : String(error) });
+				}
+			}
+		}
 		this.scheduleUpdate();
 	}
 
@@ -120,6 +145,8 @@ export class AgentSuite implements SuiteActions {
 				record.delivered = true;
 				await registry.handle(record.id)?.stop().catch(() => undefined);
 			}
+			// An agent's outcome does not wait for its session to close; the end of the conversation does.
+			await Promise.all(Object.values(this.backends.executors).map((executor) => executor?.closed?.()));
 		}
 		if (reason !== "reload" && this.team) closeTeam(this.team);
 		registry.unbind();
@@ -152,7 +179,7 @@ export class AgentSuite implements SuiteActions {
 		return selectBackend(this.settings.backend, this.backends.herdrAvailable, kind);
 	}
 
-	async spawn(request: SpawnRequest, context: ExtensionContext, signal?: AbortSignal, caller?: Pick<AgentSpec, "id" | "name" | "kind" | "depth" | "tools">): Promise<SpawnResult> {
+	async spawn(request: SpawnRequest, context: ExtensionContext, signal?: AbortSignal, caller?: Pick<AgentSpec, "id" | "name" | "kind" | "depth" | "tools" | "mcp">, mcpSession?: McpSessionSnapshot): Promise<SpawnResult> {
 		const registry = this.requireRegistry();
 		if (signal?.aborted) throw new Error("Agent launch was cancelled.");
 		caller ??= this.origin;
@@ -175,18 +202,22 @@ export class AgentSuite implements SuiteActions {
 			const kind = teamMember ? "teammate" : request.kind ?? "subagent";
 			const backend = caller ? "in-process" : this.backendFor(kind);
 			const executor = this.requireExecutor(backend);
+			// A fork is the conversation itself with its tools; a definition's servers are for agents started as that type.
+			const parentMcp = caller ? caller.mcp : this.sessionMcp;
+			const boundary = parentMcp ?? (caller || this.sessionMcpRestricted ? { servers: {}, allow: [], deny: [], reach: [], resourceTools: [], resourceServers: [], inheritedTools: [], namespaces: [] } : undefined);
+			const mcp = kind === "fork" ? undefined : resolveMcpAccess(definition, mcpSession ?? snapshotMcpSession(this.extensionApi), boundary);
 			const spec: AgentSpec = {
 				id: registry.newId(), name: request.name ?? definition.name, kind, definitionName: definition.name,
 				description: request.description, prompt: request.prompt, instructions: definition.body || undefined,
 				model: resolveModel(context, request.model ?? definition.model, this.settings.modelAliases),
 				thinkingLevel: resolveThinkingLevel(request.effort ?? definition.thinking, this.extensionApi.getThinkingLevel()),
-				tools: resolveToolSet(inheritableTools(this.extensionApi).filter((name) => !caller || caller.tools.includes(name)), definition),
+				tools: resolveToolSet(inheritableTools(this.extensionApi).filter((name) => !caller || caller.tools.includes(name)), definition, Boolean(mcp)),
 				cwd, depth: (caller?.depth ?? 0) + 1, maxDepth: this.settings.maxDepth, parentId: caller?.id, maxTurns: definition.maxTurns, color: definition.color,
 				omitContextFiles: definition.omitContextFiles, skills: definition.skills, team: teamMember ? this.team : undefined,
 				forkContext: kind === "fork" ? { entries: structuredClone(context.sessionManager.getBranch()), systemPrompt: context.getSystemPrompt(), parentSession: context.sessionManager.getSessionFile() } : undefined,
 				projectTrusted: context.isProjectTrusted() && realpathSync(context.cwd) === realpathSync(cwd),
 				directory: request.workflow?.directory ?? join(context.sessionManager.getSessionDir(), "subagents", context.sessionManager.getSessionId()),
-				outputSchema: request.workflow?.schema, sessionDefinitions: this.sessionDefinitionsJson,
+				outputSchema: request.workflow?.schema, sessionDefinitions: this.sessionDefinitionsJson, mcp,
 			};
 			if ((request.isolation ?? definition.isolation) === "worktree") {
 				spec.worktree = await createWorktree(cwd, spec.name);
@@ -266,13 +297,38 @@ export class AgentSuite implements SuiteActions {
 			}
 		}
 		if (record.stoppedByUser && from !== "user") throw new Error(`Agent "${record.name}" (${record.id}) was cancelled by the user. A message does not resume it.`);
+		// A saved MCP snapshot remains an upper bound, not permanent authority to reopen configured tools.
+		const currentMcp = this.origin?.mcp ?? this.sessionMcp;
+		const currentBoundary = currentMcp ?? (this.origin || this.sessionMcpRestricted ? { servers: {}, allow: [], deny: [], reach: [], resourceTools: [], resourceServers: [], inheritedTools: [], namespaces: [] } : undefined);
+		const resumeSnapshot = snapshotMcpSession(this.extensionApi);
+		assertResumableMcpAccess(record.name, record.mcp, resumeSnapshot, currentBoundary);
+		// A nested saved run must also retain every recorded ancestor's MCP upper bound.
+		const currentTools = new Set(inheritableTools(this.extensionApi));
+		const callerLimits: Array<{ tools: string[] }> = this.origin ? [this.origin] : [];
+		const visited = new Set<string>([record.id]);
+		for (let parentId = record.parentId; parentId;) {
+			if (visited.has(parentId)) throw new Error(`Agent "${record.name}": cannot prove the saved MCP caller lineage; currently unavailable.`);
+			visited.add(parentId);
+			const parent = registry.state.records.get(parentId);
+			if (!parent) {
+				if (record.mcp?.inheritedTools?.length || record.mcp && record.mcp.inheritedTools === undefined) throw new Error(`Agent "${record.name}": saved MCP caller is currently unavailable; cannot resume configured authorization.`);
+				break;
+			}
+			callerLimits.push(parent);
+			assertResumableMcpAccess(record.name, record.mcp, resumeSnapshot, parent.mcp ?? { servers: {}, allow: [], deny: [], reach: [], resourceTools: [], resourceServers: [], inheritedTools: [], namespaces: [] });
+			parentId = parent.parentId;
+		}
+		const resumedTools = record.tools.filter((name) => record.mcp && isMcpTool(name) || record.mcp?.reach.includes(name) || record.mcp?.resourceTools.includes(name)
+			|| name === "StructuredOutput" && Boolean(record.outputSchema)
+			|| name === "Agent" && this.extensionApi.getActiveTools().includes(name) && callerLimits.every((caller) => caller.tools.includes(name))
+			|| currentTools.has(name) && callerLimits.every((caller) => caller.tools.includes(name)));
 		if (record.worktree?.state === "removed") {
 			record.worktree = await createWorktree(record.worktree.repository, record.name);
 			record.cwd = record.worktree.path;
 		}
 		this.worktreeFinalizers.delete(record.id);
-		const previous = { state: record.state, endedAt: record.endedAt, foreground: record.foreground, delivered: record.delivered, error: record.error };
-		registry.update(record, { state: "starting", endedAt: undefined, foreground: false, delivered: false, error: undefined, stoppedByUser: undefined });
+		const previous = { state: record.state, endedAt: record.endedAt, foreground: record.foreground, delivered: record.delivered, error: record.error, tools: record.tools, stoppedByUser: record.stoppedByUser };
+		registry.update(record, { tools: resumedTools, state: "starting", endedAt: undefined, foreground: false, delivered: false, error: undefined, stoppedByUser: undefined });
 		try { registry.attach(record, await this.requireExecutor(record.backend).resume(record, message, context)); }
 		catch (error) {
 			registry.update(record, previous);
@@ -286,6 +342,7 @@ export class AgentSuite implements SuiteActions {
 		const registry = this.requireRegistry();
 		const record = registry.find(target);
 		const handle = registry.handle(record.id);
+		if (!handle && !isTerminal(record.state)) throw new Error(`Agent "${record.name}" (${record.id}) has no attached monitor. Reopen its original parent terminal before controlling it.`);
 		if (!handle || isTerminal(record.state)) return { record, stopped: false, confirmed: true };
 		const previous = { delivered: record.delivered, stoppedByUser: record.stoppedByUser };
 		// The caller is told directly; no result message follows a stop.
@@ -349,11 +406,11 @@ export class AgentSuite implements SuiteActions {
 		return definition;
 	}
 
-	private childBindingFor(spec: Pick<AgentSpec, "id" | "name" | "kind" | "depth" | "tools">): ChildAgentBinding {
+	private childBindingFor(spec: Pick<AgentSpec, "id" | "name" | "kind" | "depth" | "tools" | "mcp">): ChildAgentBinding {
 		return {
 			id: spec.id, name: spec.name, kind: spec.kind, depth: spec.depth,
 			canDelegate: () => canSpawn(spec.depth, this.settings.maxDepth) && this.extensionApi.getActiveTools().includes("Agent"),
-			spawn: (request, context, signal) => this.spawn({ ...request, background: false }, context, signal, spec),
+			spawn: (request, context, signal, mcpSession) => this.spawn({ ...request, background: false }, context, signal, spec, mcpSession),
 		};
 	}
 
@@ -480,7 +537,7 @@ export function registerAgents(extensionApi: ExtensionAPI): void {
 	registerAgentSuite(extensionApi, readAgentSettings(process.env));
 }
 
-export function registerAgentSuite(extensionApi: ExtensionAPI, settings: AgentSettings, origin?: Pick<AgentSpec, "id" | "name" | "kind" | "depth" | "tools">): AgentSuite {
+export function registerAgentSuite(extensionApi: ExtensionAPI, settings: AgentSettings, origin?: Pick<AgentSpec, "id" | "name" | "kind" | "depth" | "tools" | "mcp">): AgentSuite {
 	if (!origin) extensionApi.registerFlag("teammate-mode", { description: "Team execution: auto, in-process or split-pane", type: "string" });
 	const herdrAvailable = isHerdrAvailable(process.env, process.platform);
 	const suite: AgentSuite = new AgentSuite(extensionApi, settings, {
@@ -488,7 +545,7 @@ export function registerAgentSuite(extensionApi: ExtensionAPI, settings: AgentSe
 		executors: { "in-process": createInProcessExecutor(), ...(herdrAvailable ? { herdr: createHerdrExecutor(createHerdrHost(extensionApi)) } : {}) },
 		presenters: [createInProcessPresenter((): SuiteActions => suite), ...(herdrAvailable ? [createHerdrPresenter()] : [])],
 	}, origin);
-	extensionApi.on("session_start", (_event, context) => { suite.bind(context); });
+	extensionApi.on("session_start", (_event, context) => suite.bind(context));
 	extensionApi.on("session_shutdown", async (event) => {
 		await workflows?.unbind(event.reason);
 		await suite.unbind(event.reason);

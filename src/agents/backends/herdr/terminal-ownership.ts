@@ -1,7 +1,7 @@
 /** A terminal is controlled only after its launch id and ownership label match the tracked run. */
 import { runHc } from "./hc-cli.ts";
 import { isRecord } from "./protocol.ts";
-import type { HerdrRun, HerdrRuntime, HerdrTerminal } from "./run-state.ts";
+import { persistStartup, type HerdrRun, type HerdrRuntime, type HerdrTerminal } from "./run-state.ts";
 import { TERMINAL_OWNER_LABEL } from "../../../shared/legacy-names.ts";
 
 export async function ownedTerminal(runtime: HerdrRuntime, run: HerdrRun): Promise<HerdrTerminal> {
@@ -13,6 +13,10 @@ export async function ownedTerminal(runtime: HerdrRuntime, run: HerdrRun): Promi
 		throw new Error("Core terminal ownership changed; refusing to control an unrelated terminal");
 	}
 	run.terminal = value.address;
+	if (run.startup && run.startup.ownedMatchAt === undefined) {
+		run.startup.ownedMatchAt = Date.now();
+		persistStartup(run);
+	}
 	return { address: value.address, state: value.state, exitCode: typeof value.exit_code === "number" ? value.exit_code : undefined };
 }
 

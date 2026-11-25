@@ -22,21 +22,55 @@ export function inheritableTools(extensionApi: ExtensionAPI): string[] {
 	return extensionApi.getActiveTools().filter((name) => owners.get(name) === undefined);
 }
 
-/**
- * `tools` selects from the available tools, `disallowedTools` removes from the result, and
- * `disallowedTools` wins when a tool is in both. Names match case-insensitively, so a definition
- * written for Claude Code (`Read, Grep, Bash`) selects Pi's `read`, `grep`, `bash`.
- */
-export function permittedTools(available: string[], definition: Pick<AgentDefinition, "tools" | "disallowedTools">): string[] {
-	const requested = definition.tools?.map((name) => name.toLowerCase());
-	const denied = new Set(definition.disallowedTools?.map((name) => name.toLowerCase()));
-	return available.filter((name) => (!requested || requested.includes(name.toLowerCase())) && !denied.has(name.toLowerCase()));
+/** Pi names an MCP server's tools `mcp__<server>__<tool>`, with every character other than letters, digits and `_` written as `_`. */
+export function mcpToolPrefix(serverName: string): string {
+	return `mcp__${serverName.replace(/[^A-Za-z0-9_]/g, "_")}__`;
 }
 
-/** What a definition permits of the tools the parent can pass down. A `tools` list that selects nothing is refused. */
-export function resolveToolSet(inheritable: string[], definition: Pick<AgentDefinition, "name" | "tools" | "disallowedTools">): string[] {
-	const selected = permittedTools(inheritable, definition);
-	if (definition.tools && !selected.length) {
+/** A `tools` or `disallowedTools` entry in the form tool names are compared in: ordinary names in lower case, case-sensitive MCP namespaces as Pi writes them. */
+export function normalizeToolEntry(entry: string): string {
+	const text = entry.trim();
+	return text.startsWith("mcp__") ? text.replace(/[^A-Za-z0-9_*]/g, "_") : text.toLowerCase();
+}
+
+/**
+ * One entry of `tools` or `disallowedTools` as a test on a normalized tool name. `*` matches any characters,
+ * and an MCP entry may spell the server as it is configured (`mcp__my-docs__*`). In `disallowedTools`
+ * a bare `mcp__server` withholds the whole server, as in Claude Code.
+ */
+function entryMatcher(entry: string, wholeServer: boolean): (name: string) => boolean {
+	const pattern = normalizeToolEntry(entry);
+	if (pattern.includes("*")) {
+		const expression = new RegExp(`^${pattern.split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`);
+		return (name) => expression.test(name);
+	}
+	return wholeServer && pattern.startsWith("mcp__") ? (name) => name === pattern || name.startsWith(`${pattern}__`) : (name) => name === pattern;
+}
+
+/** Whether a tool name matches any entry of a `tools` list, or of a `disallowedTools` list with `wholeServer`. Ordinary names match case-insensitively; MCP names preserve case. */
+export function toolEntriesMatcher(entries: readonly string[], wholeServer: boolean): (name: string) => boolean {
+	const matchers = entries.map((entry) => entryMatcher(entry, wholeServer));
+	return (name) => { const comparable = name.startsWith("mcp__") ? name : name.toLowerCase(); return matchers.some((matches) => matches(comparable)); };
+}
+
+/**
+ * `tools` selects from the available tools, `disallowedTools` removes from the result, and
+ * `disallowedTools` wins when a tool is in both. Ordinary names match case-insensitively (MCP names preserve case), so a definition
+ * written for Claude Code (`Read, Grep, Bash`) selects Pi's `read`, `grep`, `bash`.
+ */
+export function toolPermission(definition: Pick<AgentDefinition, "tools" | "disallowedTools">): (name: string) => boolean {
+	const requested = definition.tools ? toolEntriesMatcher(definition.tools, false) : undefined;
+	const denied = toolEntriesMatcher(definition.disallowedTools ?? [], true);
+	return (name) => (!requested || requested(name)) && !denied(name);
+}
+
+/**
+ * What a definition permits of the tools the parent can pass down. A `tools` list that selects nothing is refused,
+ * unless the definition gives the agent MCP tools of its own.
+ */
+export function resolveToolSet(inheritable: string[], definition: Pick<AgentDefinition, "name" | "tools" | "disallowedTools">, hasMcpAccess = false): string[] {
+	const selected = inheritable.filter(toolPermission(definition));
+	if (definition.tools && !selected.length && !hasMcpAccess) {
 		throw new Error(`Agent type "${definition.name}" would be spawned with zero tools: none of ${definition.tools?.join(", ")} is an active tool of this session.`);
 	}
 	return selected;

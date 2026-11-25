@@ -1,9 +1,11 @@
 /** Completion is a settled Pi run plus a nonce-bound artifact, never terminal status alone. */
 import { applyAgentPrompt } from "../../../domain/prompt-policy.ts";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { isRecord, readLaunch, readOutcome, redactDiagnostic, writeArtifact, type HerdrOutcome, type HerdrChildPhase } from "../protocol.ts";
 import { AGENT_NOTICE } from "../../../domain/agent-notice.ts";
+import { createMcpPolicy, isMcpTool, mcpPromptSection, registerInlineServers } from "../../../domain/mcp-access.ts";
+import { assertInlineMcpNamesAvailable } from "../../../domain/mcp-inline-conflicts.ts";
 import { registerAgentSuite } from "../../../suite.ts";
 import { readAgentSettings } from "../../../settings.ts";
 import { registerTeammateTools } from "../../../tools/send-message.ts";
@@ -14,6 +16,7 @@ const INBOX_POLL_INTERVAL_MS = 500;
 
 /** System prompt section that tells the child what it is. */
 const AGENT_PROMPT_SECTION = "pi_cockpit_agent";
+const MCP_PROMPT_SECTION = "pi_cockpit_mcp";
 
 interface ChildHeaders { id: string; headers?: Record<string, string | null>; }
 const globalState = globalThis as typeof globalThis & { [CHILD_HEADERS_GLOBAL_KEY]?: ChildHeaders };
@@ -26,7 +29,7 @@ export default async function herdrChildExtension(extensionApi: ExtensionAPI): P
 	else if (launch.tools.includes("Agent") && launch.agentId) {
 		const settings = readAgentSettings(process.env);
 		registerAgentSuite(extensionApi, { ...settings, backend: "in-process", teams: false, tasks: false, maxDepth: launch.maxDepth ?? settings.maxDepth },
-			{ id: launch.agentId, name: launch.name, kind: launch.kind ?? "subagent", depth: launch.depth ?? 1, tools: launch.tools }).useSessionDefinitions(launch.sessionDefinitions);
+			{ id: launch.agentId, name: launch.name, kind: launch.kind ?? "subagent", depth: launch.depth ?? 1, tools: launch.tools, mcp: launch.mcp }).useSessionDefinitions(launch.sessionDefinitions);
 	}
 	const runtimeAuthText = process.env[CHILD_RUNTIME_AUTH_ENV];
 	delete process.env[CHILD_RUNTIME_AUTH_ENV];
@@ -62,6 +65,18 @@ export default async function herdrChildExtension(extensionApi: ExtensionAPI): P
 		context.shutdown();
 	};
 	extensionApi.on("session_start", () => { activity("starting"); });
+	const mcp = createMcpPolicy(launch.mcp);
+	// A server of the agent's definition that Pi refuses ends the agent before its first turn.
+	let mcpFailure: string | undefined;
+	try {
+		assertInlineMcpNamesAvailable(launch.mcp, getAgentDir(), launch.cwd, launch.projectTrusted);
+		mcpFailure = registerInlineServers(extensionApi, launch.mcp);
+	} catch (error) { mcpFailure = error instanceof Error ? error.message : String(error); }
+	const namespace = (name: string) => extensionApi.getAllTools().find((tool) => tool.name === name)?.namespace;
+	if (mcpFailure) {
+		extensionApi.on("session_start", (_event, context) => { publish("failed", redactDiagnostic(mcpFailure), context); });
+		extensionApi.on("input", () => ({ action: "handled" as const }));
+	}
 	if (launch.inboxFile) {
 		const inboxFile = launch.inboxFile;
 		let receiving = false;
@@ -81,7 +96,7 @@ export default async function herdrChildExtension(extensionApi: ExtensionAPI): P
 		extensionApi.on("session_shutdown", () => { clearInterval(inboxTimer); });
 	}
 	const restrictTools = (): string[] => {
-		const selected = extensionApi.getActiveTools().filter((name) => launch.tools.includes(name));
+		const selected = extensionApi.getActiveTools().filter((name) => launch.mcp && isMcpTool(name) ? mcp.permitsTool(name, namespace(name)) : launch.tools.includes(name) || mcp.permitsTool(name, namespace(name)));
 		extensionApi.setActiveTools(selected);
 		return selected;
 	};
@@ -89,13 +104,18 @@ export default async function herdrChildExtension(extensionApi: ExtensionAPI): P
 	extensionApi.on("before_agent_start", (event) => {
 		event.systemPromptOptions.selectedTools = restrictTools();
 		applyAgentPrompt(event.systemPromptOptions, launch);
+		if (launch.mcp) event.systemPromptOptions.sections[MCP_PROMPT_SECTION] = mcpPromptSection(launch.mcp);
 		event.systemPromptOptions.sections[AGENT_PROMPT_SECTION] = launch.kind === "teammate" ? `${AGENT_NOTICE} After you answer, you stay available for team messages.` : launch.autoExit ? AGENT_NOTICE
 			: `${AGENT_NOTICE} This session stays open after you answer; call core_subagent_done with your report to end it.`;
 	});
 	extensionApi.on("turn_start", () => { restrictTools(); });
 	extensionApi.on("tool_result", () => { restrictTools(); });
 	extensionApi.on("tool_call", (event) => {
-		if (!launch.tools.includes(event.toolName)) return { block: true, reason: "This tool is outside the delegated Core child's stored tool policy." };
+		const permitted = launch.mcp && isMcpTool(event.toolName) ? mcp.permitsCall(event.toolName, event.input, namespace(event.toolName))
+			: launch.tools.includes(event.toolName) || mcp.permitsCall(event.toolName, event.input, namespace(event.toolName));
+		if (!permitted) {
+			return { block: true, reason: mcp.resourceHint(event.toolName) ?? "This tool is outside the delegated Core child's stored tool policy." };
+		}
 		toolCount++;
 		currentActivity = event.toolName;
 		activity("active");

@@ -276,12 +276,12 @@ tintinweb 的 `fleet-list.ts` 用同样的三个接口（`setWidget` 的 `belowE
 > _
 ────────────────────────────────────────────────────────────
   ● main
-  ⠋ reviewer      code-reviewer · read src/auth/token.ts · 12 工具 · 18.4k · 42s
-  ⠋ ├ verify-1    Explore · grep "verify" · 3 工具 · 9s
-  ✗ └ verify-2    失败：模型未认证
-  ◌ researcher    teammate · 空闲                                      (+2)
+  ⠋ reviewer      code-reviewer · read src/auth/token.ts · 12 tool uses · 18.4k tokens · 42s
+  ⠋ ├ verify-1    Explore · grep "verify" · 3 tool uses · 9s
+  ✗ └ verify-2    failed: model is not authenticated
+  ◌ researcher    teammate · idle                                      (+2)
   ⠋ audit-routes  workflow · Audit 11/38 · 12/40 agents · 210k · 1m12s
-  ↓ 选择
+  ↓ select
 ~/proj (main)                                    sonnet • high
 ```
 
@@ -301,18 +301,18 @@ tintinweb 的 `fleet-list.ts` 用同样的三个接口（`setWidget` 的 `belowE
 全高浮层，实时跟随该 agent 的会话事件。
 
 ```text
-╭ reviewer · code-reviewer · sonnet · 运行中 · 12 工具 · 18.4k · 42s ──────────╮
-│ ▸ 任务                                                                       │
-│   审查 src/auth 下的鉴权逻辑，重点看 token 校验和过期处理                    │
+╭ reviewer · code-reviewer · sonnet · running · 12 tool uses · 18.4k tokens · 42s ─╮
+│ ▸ Task                                                                       │
+│   Review token validation and expiry handling in src/auth.                   │
 │                                                                              │
-│ ● 先看 token 的校验入口。                                                    │
+│ ● First, find where token validation starts.                                 │
 │   ⎿ read src/auth/token.ts                                                   │
-│   ⎿ grep "verify"（14 处）                                                   │
-│ ● verifyToken 没有检查 exp 字段……                                            │
+│   ⎿ grep "verify" (14 matches)                                               │
+│ ● verifyToken does not check exp…                                            │
 │   ⠋ read src/auth/session.ts                                                 │
 ├──────────────────────────────────────────────────────────────────────────────┤
-│ > 给 reviewer 发消息                                                         │
-╰ ⏎ 发送 · ctrl+c 中断当前轮 · pgup/pgdn 滚动 · esc 返回 ──────────────────────╯
+│ > Message reviewer                                                           │
+╰ ⏎ send · ctrl+c interrupt · pgup/pgdn scroll · esc back ──────────────────────╯
 ```
 
 - 底部输入框发出的文字走 `SuiteActions.message()`：agent 在跑就转向，已结束就恢复 **[CC]**。
@@ -323,16 +323,16 @@ tintinweb 的 `fleet-list.ts` 用同样的三个接口（`setWidget` 的 `belowE
 ### 5.4 `/tasks`
 
 ```text
-后台任务
-  运行中
-❯ ⠋ reviewer       子 agent · code-reviewer          42s    18.4k
+Background tasks
+  running
+❯ ⠋ reviewer       subagent · code-reviewer          42s    18.4k
   ⠋ audit-routes   workflow · Audit 11/38           1m12s    210k
-  ◌ researcher     teammate · 空闲                     5m     64k
-  ⠋ worker-3       子 agent · Herdr 终端               2m
-  已结束
-  ✔ explore-1      子 agent · Explore                 18s      9k
-  ■ verify-2       子 agent · 已停止
-↑↓ 选择 · ⏎ 打开 · x 停止 · esc 关闭
+  ◌ researcher     teammate · idle                     5m     64k
+  ⠋ worker-3       subagent · Herdr terminal            2m
+  finished
+  ✔ explore-1      subagent · Explore                  18s      9k
+  ■ verify-2       subagent · stopped
+↑↓ select · ⏎ open · x stop · esc close
 ```
 
 - 这是统一命令，列出两个后端的全部条目。Herdr 终端里的条目标注来源，token 一列留空。
@@ -341,23 +341,23 @@ tintinweb 的 `fleet-list.ts` 用同样的三个接口（`setWidget` 的 `belowE
 
 ### 5.5 workflow 视图
 
-三层：运行 → 阶段 → agent，对应上游 `/workflows` 的进度视图 **[CC]**。已按本节实现；实现里状态和表头用英文状态值（`running`、`done` 等），下面示例中的中文状态仅为设计时的写法。只有一个运行时 `/workflows` 跳过列表直接打开它 **[CC]**。
+三层：运行 → 阶段 → agent，对应上游 `/workflows` 的进度视图 **[CC]**。状态、表头、按键提示和示例输出统一用英文；文档说明保持中文。只有一个运行时 `/workflows` 跳过列表直接打开它 **[CC]**。
 
 **汇总行**在 agent 面板里，一个运行一行（见 5.2）。超过 25 个 agent 时行尾加 `⚠ Large workflow` **[CC]**。
 
 **运行视图**：
 
 ```text
-audit-routes · 审计路由处理器的鉴权检查
-运行中 · 12/40 agents · 210k tokens · 1m12s                    ⚠ Large workflow
-  发现 41 个路由文件
+audit-routes · Audit route authorization
+running · 12/40 agents · 210k tokens · 1m12s                    ⚠ Large workflow
+  Found 41 route files
 
-  阶段              完成   运行   失败
-  ✔ Discover        1/1
-❯ ⠋ Audit         11/38     16      1
-  ◌ Verify         0/1
+  Phase               Done   Running   Failed
+  ✔ Discover          1/1
+❯ ⠋ Audit            11/38      16        1
+  ◌ Verify            0/1
 
-↑↓ 选择 · ⏎/→ 进入 · p 暂停 · x 停止运行 · s 保存为命令 · esc 关闭
+↑↓ select · ⏎/→ open · p pause · x stop run · s save as command · esc close
 ```
 
 `log()` 的输出显示在阶段表上方 **[CC]**。没有在 `meta.phases` 里声明的 `phase()` 标题自成一组 **[CC]**。
@@ -365,13 +365,13 @@ audit-routes · 审计路由处理器的鉴权检查
 **阶段视图**：
 
 ```text
-audit-routes › Audit                                   过滤：全部 · 11/38
-❯ ✔ src/routes/user.ts             Explore · 9 工具 · 14k · 31s
-  ⠋ src/routes/admin.ts (retry 1)  Explore · read admin.ts · 4 工具 · 12s
-  ✗ src/routes/pay.ts              6 次尝试均停滞
-  ◌ src/routes/report.ts           排队
+audit-routes › Audit                                   filter: all · 11/38
+❯ ✔ src/routes/user.ts             Explore · 9 tool uses · 14k tokens · 31s
+  ⠋ src/routes/admin.ts (attempt 2) Explore · 4 tool uses · 12s
+  ✗ src/routes/pay.ts              stalled after 6 attempts
+  ◌ src/routes/report.ts           queued
 
-↑↓ 选择 · ⏎/→ 详情 · f 过滤 · x 停止该 agent · r 重启 · esc/← 返回
+↑↓ select · ⏎/→ details · f filter · x stop agent · r restart · esc/← back
 ```
 
 每行的名字来自 `agent()` 的 `label`。停滞后重启的行加 `(retry N)` **[CC]**。`f` 在全部、运行中、失败、完成之间循环 **[CC]**。
@@ -379,16 +379,16 @@ audit-routes › Audit                                   过滤：全部 · 11/3
 **agent 详情**：
 
 ```text
-audit-routes › Audit › src/routes/admin.ts            运行中 · attempt 2 (stalled)
-提示
-  审计 src/routes/admin.ts 是否缺少鉴权检查。
-最近的工具调用
+audit-routes › Audit › src/routes/admin.ts            running · attempt 2
+Prompt
+  Audit authorization checks in src/routes/admin.ts.
+Recent tool calls
   ✔ read src/routes/admin.ts
   ⠋ grep "requireAuth"
-结果
-  （尚未返回）
+Result
+  (no result yet)
 
-⏎ 展开 · j/k 滚动 · x 停止 · r 重启 · esc/← 返回
+⏎ expand · j/k scroll · x stop · r restart · esc/← back
 ```
 
 按 Enter 展开后提示和结果显示全文，每个工具调用显示入参和结果开头 **[CC]**。agent 自己有任务列表时一并显示 **[CC]**。
@@ -417,7 +417,7 @@ audit-routes › Audit › src/routes/admin.ts            运行中 · attempt 2
 | --- | --- |
 | `Agent` 工具调用（后台） | 一行：`⠋ reviewer（code-reviewer）审查鉴权逻辑 · 后台运行` |
 | `Agent` 工具调用（前台） | 运行时显示当前活动和计数，结束后显示结果前几行 |
-| `Workflow` 工具调用 | 一行：名字、阶段列表、`后台运行，/workflows 查看` |
+| `Workflow` 工具调用 | 一行：名字、阶段列表、`Running in the background (/workflows to view)` |
 | 后台结果通知 | 一行：`✔ reviewer 完成 · 12 工具 · 18.4k · 42s`，可展开看全文 |
 | 收到 agent 消息 | 一行暗色预览：`› 来自 @researcher：迁移已完成`，可展开 **[CC]** |
 
@@ -529,11 +529,18 @@ audit-routes › Audit › src/routes/admin.ts            运行中 · attempt 2
 | `skills` | 期 2：启动时把 skill 全文注入上下文 |
 | `omitClaudeMd` | 期 2：不加载 AGENTS.md 等上下文文件 **[待验证]** Herdr 后端是否有对应的启动参数 |
 | `initialPrompt` | 期 5 已实现，只在 `--agent` 时使用 |
-| `memory`、`mcpServers`、`autoCompactWindow` | 忽略。期 5 的评估见实施计划 5.3 节 |
+| `mcpServers` | 已支持：已有服务器名或当前 agent 专属的内联配置；普通工具边界不变，内联 MCP 是用户确认的例外 |
+| `memory`、`autoCompactWindow` | 继续忽略。期 5 的评估见实施计划 5.5 节 |
 | `permissionMode`、`hooks`、`experimental` | 不适用，忽略 |
 | `cwd`、`disable-model-invocation` | Pi 侧现有字段，保留 |
 
-工具名大小写不敏感匹配，这样 Claude Code 的定义文件（`Read, Grep, Bash`）可以直接拿来用。
+工具名大小写不敏感匹配，这样 Claude Code 的定义文件（`Read, Grep, Bash`）可以直接拿来用。MCP 工具可用 `mcp__server__*` 选择整台服务器；`disallowedTools` 的 `mcp__server` 或通配符优先拒绝。资源调用使用 Pi 的精确服务器名，必须显式写 `server`，不能借通用资源工具访问定义之外的服务器。
+
+`mcpServers` 接受列表中的服务器名及以名字为键的内联配置，也接受逗号分隔名字或配置映射。配置引用以父会话的 namespace/alias/exposure、活动工具和已有 MCP 策略取交集；未就绪、失败或仅提供资源等无法证明可调用的引用报 `currently unavailable`。嵌套和续跑保留授权快照；续跑还会重新验证当前父工具、MCP reach、祖先范围、模型和项目 trust，旧快照不能重新开启已撤销的权限。MCP 名称区分大小写，长工具名通过 namespace 识别。只有新的内联 namespace 可增加权限；注册表及用户/受信项目 `mcp.json` 中的同名或规范化 namespace 冲突会拒绝启动。
+
+Pi 1.6.0 支持 stdio 和 streamable HTTP，不支持旧 SSE。项目定义仍要求项目受信任，项目内联配置不接受 `auth`。内联服务器只注册到运行该定义的会话（含主会话 `--agent`），不增加父会话或 fork 的权限；`codemode` / `tool_search` 的间接调用也执行同一策略。连接配置错误拒绝启动；运行时连接失败保留 Pi 的失败状态，并在 agent 结束时关闭连接。
+
+进程内子会话关闭时只清理它拥有的内建 MCP 连接，再 `dispose()`；不向与父会话共享模块状态的文件扩展广播伪造的 `session_shutdown(quit)`。Herdr 子进程按 Pi 自身生命周期清理。
 
 内置类型：`general-purpose`（全部工具）、`Explore`（只读，禁写入和编辑）、`Plan`（只读）。同名的用户或项目定义覆盖内置 **[CC]**。省略 `subagent_type` 时落到 `general-purpose`。
 
@@ -615,7 +622,7 @@ audit-routes › Audit › src/routes/admin.ts            运行中 · attempt 2
 | 2 | `/subtask` 和 fork；嵌套和并发上限；worktree 隔离；`EnterWorktree`、`ExitWorktree`；`skills`、`omitClaudeMd` | |
 | 3 | 完整邮箱、任务列表和四个 Task 工具、teammate、空闲通知、关闭协议、`--teammate-mode`；面板里的空闲折叠和任务列表显示 | 两个后端下 teammate 能互发消息并认领任务 |
 | 4 | workflow 引擎、`Workflow`、workflow 视图和 `/workflows`、保存和加载、`/deep-research`、`workflow-authoring` skill、`ultracode` | 中断后能按 9.3 的规则续跑 |
-| 5 | `--agents`、`--agent`、`/batch`；非 Windows 的 Herdr 后端；评估退役 `pi-herdr-agents` | |
+| 5 | `--agents`、`--agent`、`/batch`、`mcpServers`；非 Windows 的 Herdr 后端未实现；旧包已按用户决定退役 | |
 
 team 排在 workflow 前面（已确认）。期 1 的最小邮箱在期 3 扩成完整邮箱；期 4 的 workflow 只依赖进程内后端，不受 team 影响。
 

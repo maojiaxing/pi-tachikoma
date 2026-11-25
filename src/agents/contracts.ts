@@ -21,7 +21,7 @@ export interface AgentProgress {
 export interface ChildAgentBinding {
 	id: string; name: string; kind: AgentKind; depth: number;
 	canDelegate(): boolean;
-	spawn(request: SpawnRequest, context: ExtensionContext, signal?: AbortSignal): Promise<SpawnResult>;
+	spawn(request: SpawnRequest, context: ExtensionContext, signal?: AbortSignal, mcpSession?: McpSessionSnapshot): Promise<SpawnResult>;
 }
 
 export interface TeamContext { name: string; sessionId: string; directory: string; tasks: string; }
@@ -33,6 +33,37 @@ export interface WorktreeRecord {
 	repository: string;
 	baseCommit: string;
 	state: "active" | "retained" | "removed";
+}
+
+/**
+ * The MCP scope of an agent: configured references stay inside its caller's authority. Only an
+ * explicitly new inline server may go past the caller's tools. Plain data, so a backend can hand it to another process.
+ */
+/** Public Pi registry captured at the actual caller; never inferred from a prompt. */
+export interface McpSessionSnapshot {
+	tools: Array<{ name: string; exposure: string; namespace?: { name: string; aliases?: readonly string[] } }>;
+	activeTools: string[];
+	registeredServers: string[];
+}
+
+export interface McpAccess {
+	/** Servers the definition defines inline, by name, as it wrote them. They exist only in the agent's own session. */
+	servers: Record<string, Record<string, unknown>>;
+	/** Entries, as in a `tools` list, for the MCP tools the agent may call. */
+	allow: string[];
+	/** The definition's `disallowedTools`, which win over `allow`. */
+	deny: string[];
+	/** Tools through which Pi reaches MCP tools that are not declared to the model. */
+	reach: string[];
+	/** Resource tools the agent may use, and the only servers it may name in them. */
+	resourceTools: string[];
+	resourceServers: string[];
+	/** Exact parent-authorized registered tools; configured references cannot exceed this set. */
+	inheritedTools?: string[];
+	/** Authoritative namespaces, including tools with truncated/hashed names. */
+	namespaces?: string[];
+	/** Only explicitly new inline namespaces may exceed inheritedTools. Other servers can reconnect inherited configs. */
+	introducedNamespaces?: string[];
 }
 
 export interface ForkContext {
@@ -75,6 +106,7 @@ export interface AgentSpec {
 	outputSchema?: Record<string, unknown>;
 	/** The session's `--agents` value. An agent that delegates from another process resolves the same agent types from it. */
 	sessionDefinitions?: string;
+	mcp?: McpAccess;
 }
 
 /** Persisted state of one agent. One record covers every run of the agent, including resumed ones. */
@@ -99,6 +131,7 @@ export interface AgentRecord {
 	worktree?: WorktreeRecord;
 	team?: TeamContext;
 	outputSchema?: Record<string, unknown>;
+	mcp?: McpAccess;
 	/** The inherited system prompt, retained when a fork is resumed. */
 	forkSystemPrompt?: string;
 	instructions?: string;
@@ -176,6 +209,10 @@ export interface AgentExecutor {
 	start(spec: AgentSpec, context: ExtensionContext): Promise<AgentHandle>;
 	/** Starts a new run of a settled agent with its earlier conversation, under the same id. */
 	resume(record: AgentRecord, message: AgentMessage, context: ExtensionContext): Promise<AgentHandle>;
+	/** Reattaches to an already dispatched process after the parent restarted; must never launch a replacement. */
+	recover?(record: AgentRecord, context: ExtensionContext): Promise<AgentHandle>;
+	/** Resolves once the sessions of the agents that have ended are closed, with what they started. */
+	closed?(): Promise<void>;
 }
 
 export interface AgentView {

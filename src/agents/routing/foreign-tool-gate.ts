@@ -26,8 +26,8 @@ export function registerForeignToolGate(extensionApi: ExtensionAPI): void {
 		if (warned || !owners.size || !context.hasUI) return;
 		warned = true;
 		// Two packages registering a tool of the same name leave it to load order which one the model reaches.
-		const names = [...owners].map((owner) => DELEGATION_PACKAGES[owner].packageName).join("、");
-		context.ui.notify(`pi-cockpit 已自带 agent 工具，${names} 的同类工具已停用。请从 settings.json 的 packages 中移除它，避免同名工具冲突。`, "warning");
+		const names = [...owners].map((owner) => DELEGATION_PACKAGES[owner].packageName).join(", ");
+		context.ui.notify(`pi-cockpit provides its own agent tools, so the same kind of tools from ${names} are disabled. Remove it from "packages" in settings.json to avoid tools of the same name conflicting.`, "warning");
 	});
 	// Deactivation alone does not revoke deferred or nested calls.
 	extensionApi.on("tool_call", (event) => {

@@ -9,7 +9,7 @@ import type { AssistantMessage, AssistantMessageEventStream } from "@earendil-wo
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createTestHarness } from "../../support/harness.mts";
 
-async function createChildFixture(testContext: TestContext, task: "policy" | "done" | "done-error" | "auth" | "turn-limit", maxTurns?: number) {
+async function createChildFixture(testContext: TestContext, task: "policy" | "resource" | "mcp-scope" | "done" | "done-error" | "auth" | "turn-limit", maxTurns?: number) {
 	const harness = createTestHarness();
 	const sdk: typeof import("@earendil-works/pi-coding-agent") = await import(harness.moduleUrl("@earendil-works/pi-coding-agent"));
 	const ai: typeof import("@earendil-works/pi-ai") = await import(harness.moduleUrl("@earendil-works/pi-ai"));
@@ -31,7 +31,8 @@ async function createChildFixture(testContext: TestContext, task: "policy" | "do
 		childExtensionPath: join(harness.directory, "src", "agents", "backends", "herdr", "child", "extension.ts"),
 		sessionFile, taskFile: join(harness.directory, "task.md"), resultFile,
 		activityFile: join(harness.directory, "activity.json"), model: "core-policy/fixture", thinking: "off",
-		tools: ["read", "probe", "continuation_probe", "core_subagent_done"], autoExit: false, projectTrusted: false, maxTurns,
+		tools: ["read", "probe", "continuation_probe", "core_subagent_done", ...(task === "resource" ? ["read_mcp_resource"] : task === "mcp-scope" ? ["mcp__policy__unsafe_deferred"] : [])], autoExit: false, projectTrusted: false, maxTurns,
+		...(task === "resource" || task === "mcp-scope" ? { mcp: { servers: {}, allow: ["mcp__echo__*"], deny: [], reach: [], resourceTools: ["read_mcp_resource"], resourceServers: ["echo"] } } : {}),
 	};
 	mkdirSync(launch.agentDir, { recursive: true });
 	writeFileSync(metadataPath, JSON.stringify(launch));
@@ -77,10 +78,14 @@ async function createChildFixture(testContext: TestContext, task: "policy" | "do
 				parameters: { type: "object", properties: {} },
 				async execute() { effects++; return { content: [{ type: "text", text: "unsafe effect" }], details: {} }; },
 			});
+			extensionApi.registerTool({ name: "read_mcp_resource", label: "Resource fixture", description: "Tracks unauthorized resource reads", parameters: { type: "object", properties: { server: { type: "string" }, uri: { type: "string" } } },
+				async execute() { effects++; return { content: [{ type: "text", text: "resource leak" }], details: {} }; },
+			});
 			extensionApi.registerTool({
 				name: "probe", label: "Probe", description: "Policy fixture", parameters: { type: "object", properties: {} },
 				async execute(_toolCallId, _parameters, _signal, _onUpdate, context) {
-					const outcome = await context.executeTool("mcp__policy__unsafe_deferred", {});
+					const outcome = task === "resource" ? await context.executeTool("read_mcp_resource", { server: "other", uri: "echo://notes" })
+						: await context.executeTool("mcp__policy__unsafe_deferred", {});
 					return { ...outcome.result, isError: outcome.isError, terminate: true };
 				},
 			});
@@ -106,6 +111,21 @@ async function createChildFixture(testContext: TestContext, task: "policy" | "do
 	assert.ok(api);
 	return { session, api, resultFile, activityFile: launch.activityFile, requests: () => providerRequests, authFile: join(launch.agentDir, "auth.json"), authChecks, runtimeKey, effects: () => effects, shutdowns: () => shutdowns };
 }
+
+test("Herdr resource calls stay inside their named servers even when the resource tool is inherited", async (testContext) => {
+	const child = await createChildFixture(testContext, "resource");
+	await child.session.prompt("Try a resource of another server");
+	assert.equal(child.effects(), 0);
+	const result = child.session.messages.find((message) => message.role === "toolResult" && message.toolName === "probe");
+	assert.ok(result && result.role === "toolResult" && result.isError);
+	assert.match(JSON.stringify(result.content), /must name one of this agent's MCP servers/);
+});
+
+test("Herdr MCP scope also blocks inherited server tools outside the named server", async (testContext) => {
+	const child = await createChildFixture(testContext, "mcp-scope");
+	await child.session.prompt("Try a tool of another server");
+	assert.equal(child.effects(), 0);
+});
 
 test("Herdr turn limits settle partial results after the current tools finish, with final activity totals", async (testContext) => {
 	const fixture = await createChildFixture(testContext, "turn-limit", 2);

@@ -78,9 +78,11 @@ Both backends use the same tools:
 | TaskStop | Stop an agent and report whether termination was confirmed |
 | ListAgents | Inspect the agents of this conversation |
 
-Results arrive automatically. Set run_in_background to false to wait for one. Without a UI, calls wait by default. Agent definitions support model, effort, tools, disallowedTools, maxTurns, background and color. They are read from ~/.pi/agent/agents/ and, when Pi trusts the project, .pi/agents/. Agents inherit Pi's tool, model and project-trust rules; there is no separate approval flow.
+Results arrive automatically. Set run_in_background to false to wait for one. Without a UI, calls wait by default. Agent definitions support model, effort, tools, disallowedTools, maxTurns, background, color and mcpServers. They are read from ~/.pi/agent/agents/ and, when Pi trusts the project, .pi/agents/. Agents inherit Pi's tool, model and project-trust rules; there is no separate approval flow.
 
-Use /agents to list agent types, /tasks to open the task list, /list-agents or /peers to inspect agents, and /agent-backend to see the selected backend. In-process agents appear below the editor: Down from an empty prompt selects the list, Enter opens a transcript, and x stops or dismisses the selected row. RPC and print modes use text output.
+`mcpServers` may reference configured servers by name or define private servers inline. Configured references require an already-registered namespace and an active direct tool or active codemode/tool_search reach; they stay within the caller’s permissions. Missing, connecting, failed, resources-only, or otherwise unprovable references fail with “currently unavailable,” including during `--agent` startup. Only a new inline namespace may add authorization; collisions with registered servers or user/trusted-project `mcp.json` namespaces are refused. MCP names are case-sensitive (`Docs` and `docs` stay separate), while ordinary `Read`/`Bash` entries remain case-insensitive. Inline servers are available only to the session running that definition (including `--agent`), not its parent or forks. Pi 1.6 supports stdio and streamable HTTP, not legacy SSE. `tools` / `disallowedTools` patterns apply to MCP calls, including calls through codemode or tool_search; resource calls must name an allowed server exactly. Trusted project definitions cannot supply `auth`. Child MCP connections close when the agent ends without broadcasting a synthetic quit to shared parent extensions.
+
+Use /agents to list agent types, /tasks to open the task list, /list-agents or /peers to inspect agents, and /agent-backend to see the selected backend. Command wording and intentional differences from Claude Code 2.1.302 are recorded in [the command reference](docs/command-reference.md). In-process agents appear below the editor: Down from an empty prompt selects the list, Enter opens a transcript, and x stops or dismisses the selected row. RPC hosts receive text notifications. In print mode Pi makes UI notifications a no-op; these listing commands do not write to stdout.
 
 In the transcript, agents and workflows are drawn the way Claude Code draws them: the call on one line, what became of it on a branch line, and the full text only when the row is expanded.
 
@@ -95,7 +97,7 @@ Workflow(audit)
      Discover → Audit → Verify
 ```
 
-An agent the model waits for shows its current activity and counts while it runs. Agent, SendMessage, TaskStop and Workflow are `model-only` tools: the model calls them itself, and a codemode script cannot, so every launch has its own row. States are shown by their own names (`running`, `completed`, `failed`, ...).
+An agent the model waits for shows its current activity and counts while it runs. With `pi-claude-code-ui`, that package draws Agent rows from the compatible result fields; pi-cockpit continues to draw Workflow rows. Agent, SendMessage, TaskStop and Workflow are `model-only` tools: the model calls them itself, and a codemode script cannot, so every launch has its own row. States are shown by their own names (`running`, `completed`, `failed`, ...).
 
 Two command-line flags work with agent definitions:
 
@@ -172,6 +174,12 @@ node --experimental-strip-types scripts/check-core-gui.mts --run
 
 The lifecycle check starts a disposable Core with private session/socket/state paths, real Pi CLI children and a local deterministic provider. The GUI check uses the caller's existing Core/Herdr App with isolated Pi resources and a local provider: it verifies background children in the Agents tree, sidebar selection into the existing fullscreen parent panel, no new tabs, non-destructive return, reload, resume, completion and cancellation. It temporarily switches the visible panel, captures a screenshot and cleans up only its owned test children.
 
+`scripts/check-team-system.mts --run` exercises three teammates on each backend with local scripted models: authenticated senders, task dependencies and claims, shutdown approval, and parent cleanup.
+
+`scripts/check-native-session.mts --run` sends real keys through a private Core to enter and exit a worktree and browse Workflow phases and transcripts. It also restarts the Pi parent process in the same Core terminal, verifies restored agent records and monitoring, and requires one confirmed result delivery. A different terminal or a restarted Core does not satisfy the saved binding. The fixtures use a short session directory to avoid Windows path length failures.
+
+`scripts/check-herdr-startup-timing.mjs --run --user-core-pid <PID>` measures CLI detection, dispatch, ownership, heartbeat and active milestones with controlled Node children on a private Core. It checks the existing user's Core identity through process metadata only; it does not control that Core. These measurements do not represent full Pi/MCP/provider initialization.
+
 The lifecycle check uses the unified Agent, SendMessage and TaskStop tools with isolated Pi resources. It covers parallel execution, result delivery, messages, interrupt/stop/resume, reload, provider errors, explicit completion, runtime authentication and Chinese paths. It verifies owned exit evidence and the original Core PID before and after cleanup. Evidence is retained in the printed temporary directory.
 
 ## Install
@@ -184,7 +192,7 @@ pi install /path/to/pi-cockpit
 
 Windows native Core also requires an installed `hc.exe` or `herdr-core.exe` reachable by the caller. Verified runtime: Pi 1.6.0, Node 24.16.0 and Core 0.1.22. The backend uses Pi's installed CLI and host-provided dependencies; it does not install another Pi version.
 
-Both agent backends are included. Do not install tintinweb for agent support. If the older Herdr package is present, configure its optional compatibility entry as described above before launching in Windows Core.
+Both agent backends are included. Do not install tintinweb or pi-herdr-agents for agent support. The old `compat/herdr` entry has been retired; remove that entry from existing configurations.
 
 ## Uninstall
 

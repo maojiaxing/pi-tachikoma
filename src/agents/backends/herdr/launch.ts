@@ -5,17 +5,18 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getAgentDir, getPackageDir, SessionManager,
 	type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { AgentKind, TeamContext } from "../../contracts.ts";
+import type { AgentKind, McpAccess, TeamContext } from "../../contracts.ts";
 import { teamInbox } from "../../domain/team.ts";
 import { BOARD_TOOLS } from "../../tools/task-board.ts";
 import { discoverDefinitions } from "../../domain/definitions.ts";
 import { delegationPackageForSource } from "../../domain/tool-provenance.ts";
 import { createCredentialBootstrap, type HerdrRuntimeAuth } from "./credential-bootstrap.ts";
-import { runHc } from "./hc-cli.ts";
+import { performance } from "node:perf_hooks";
+import { cliFailure, runHc } from "./hc-cli.ts";
 import { startMonitor } from "./monitor.ts";
 import { THINKING_LEVELS } from "../../domain/policy.ts";
 import { isRecord, readJson, writeArtifact, type HerdrLaunch, type HerdrOutcome } from "./protocol.ts";
-import type { HerdrRun, HerdrRuntime } from "./run-state.ts";
+import { persistStartup, type HerdrRun, type HerdrRuntime } from "./run-state.ts";
 import { ownedTerminal } from "./terminal-ownership.ts";
 import { TERMINAL_OWNER_LABEL } from "../../../shared/legacy-names.ts";
 
@@ -29,7 +30,7 @@ export interface LaunchParameters {
 	agent?: string; cwd?: string; model?: string; thinking?: string; tools?: string;
 	systemPrompt?: string; interactive?: boolean;
 	kind?: AgentKind; depth?: number; maxDepth?: number; agentId?: string; maxTurns?: number; omitContextFiles?: boolean; skills?: string[];
-	team?: TeamContext; teamMemberName?: string; sessionDefinitions?: string;
+	team?: TeamContext; teamMemberName?: string; sessionDefinitions?: string; mcp?: McpAccess;
 }
 
 /** The suite receives completion once the monitor confirms exit. */
@@ -41,6 +42,8 @@ export function createLauncher(extensionApi: ExtensionAPI, runtimeFor: (context:
 	let pendingLaunches = 0;
 	return async (parameters: LaunchParameters, context: ExtensionContext, previous?: HerdrLaunch, suite?: SuiteLaunchOptions) => {
 		const runtime = runtimeFor(context);
+		const startedAt = Date.now();
+		const cliCached = Boolean(runtime.executable);
 		const pendingCount = [...runtime.runs.values()].filter((run) => !run.outcome).length;
 		if (pendingCount + pendingLaunches >= 8) throw new Error("At most eight Core child launches can be tracked concurrently");
 		pendingLaunches++;
@@ -97,7 +100,7 @@ export function createLauncher(extensionApi: ExtensionAPI, runtimeFor: (context:
 		const child: HerdrLaunch = {
 			version: 2, kind: previous?.kind ?? parameters.kind ?? "subagent", depth: previous?.depth ?? parameters.depth ?? 1,
 			maxDepth: previous?.maxDepth ?? parameters.maxDepth, agentId: previous?.agentId ?? parameters.agentId,
-			sessionDefinitions: previous?.sessionDefinitions ?? parameters.sessionDefinitions,
+			sessionDefinitions: previous?.sessionDefinitions ?? parameters.sessionDefinitions, mcp: previous?.mcp ?? parameters.mcp,
 			team: previous?.team ?? parameters.team, teamMemberName: previous?.teamMemberName ?? parameters.teamMemberName,
 			omitContextFiles: previous?.omitContextFiles ?? parameters.omitContextFiles, skills: previous?.skills ?? parameters.skills,
 			maxTurns: previous?.maxTurns ?? parameters.maxTurns, id, name: parameters.name, cwd, agentDir: getAgentDir(), cliPath,
@@ -121,28 +124,46 @@ export function createLauncher(extensionApi: ExtensionAPI, runtimeFor: (context:
 			writeArtifact(metadataPath, child);
 			writeArtifact(`${child.sessionFile}.core.json`, child);
 		} catch (error) { bootstrap.close(); rmSync(reservationFile, { force: true }); throw error; }
-		const run: HerdrRun = { launch: child, resourceName, status: "starting", cancelled: false, reservationFile, closeBootstrap: bootstrap.close, onOutcome: suite?.onOutcome };
+		const run: HerdrRun = { launch: child, resourceName, status: "starting", cancelled: false, reservationFile, closeBootstrap: bootstrap.close, onOutcome: suite?.onOutcome,
+			startup: { version: 1, id, startedAt, cliCached, cliDetection: runtime.cliDetection } };
 		runtime.runs.set(id, run);
+		persistStartup(run);
 		preparing = false;
 		pendingLaunches--;
 		let status: "started" | "uncertain" = "started";
+		const dispatchStarted = performance.now();
+		const dispatchAt = Date.now();
+		let dispatched = false;
+		let confirmationFailure: "invalid_reply" | "identity_mismatch" | "inspection_failed" | undefined;
 		try {
-			const response: unknown = JSON.parse(await runHc(runtime, [
+			const reply = await runHc(runtime, [
 				"run", "--json", "--bg", "--no-notify", "--parent", parentAddress, "--outlive-parent", "--cwd", cwd,
 				"--name", run.resourceName, "--label", `${TERMINAL_OWNER_LABEL}=${id}`,
 				"--label", `cockpit_name=${child.name}`, ...(child.kind === "teammate" ? ["--label", "cockpit_kind=teammate"] : []), "--",
 				// Node 24 on Windows races V8 background task teardown after fetch (#61999).
 				// Disable V8 background tasks only in this child; async I/O and other children remain concurrent.
 				process.execPath, "--single-threaded", "--experimental-strip-types", fileURLToPath(new URL("./child/main.ts", import.meta.url)), metadataPath,
-			]));
+			]);
+			dispatched = true;
+			run.startup!.dispatch = { startedAt: dispatchAt, elapsedMs: Math.round(performance.now() - dispatchStarted), outcome: "acknowledged" };
+			confirmationFailure = "invalid_reply";
+			const response: unknown = JSON.parse(reply);
 			if (!isRecord(response) || typeof response.address !== "string") throw new Error("Core launch returned no terminal identity");
+			confirmationFailure = "inspection_failed";
 			const terminal = await ownedTerminal(runtime, run);
+			confirmationFailure = "identity_mismatch";
 			if (terminal.address !== response.address) throw new Error("Core launch identity disagrees with its owned record");
-		} catch {
+		} catch (error) {
+			if (!dispatched) run.startup!.dispatch = { startedAt: dispatchAt, elapsedMs: Math.round(performance.now() - dispatchStarted), outcome: "unconfirmed", failure: cliFailure(error) };
+			else {
+				run.startup!.confirmationFailure = confirmationFailure;
+				if (confirmationFailure === "inspection_failed") run.startup!.inspectionFailure = cliFailure(error);
+			}
 			// A failed dispatch may already have started a program. Retain its nonce/name and never relaunch it automatically.
 			status = "uncertain";
 			run.status = "launch unconfirmed";
 		}
+		persistStartup(run);
 		startMonitor(runtime, run);
 		return {
 			content: [{ type: "text" as const, text: `Core child "${child.name}" ${status}. Results arrive automatically; do not poll or infer its result.${status === "uncertain" ? " Do not retry this launch; its resource acquisition is unconfirmed." : ""}` }],

@@ -1,9 +1,14 @@
 /** Runs the main conversation as an agent definition: `--agents`, `--agent` and the definition's `initialPrompt`. */
-import { parseArgs, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, parseArgs, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { assertInlineMcpNamesAvailable } from "./domain/mcp-inline-conflicts.ts";
 import type { AgentDefinition } from "./domain/definitions.ts";
-import { permittedTools, resolveToolSet } from "./domain/policy.ts";
+import { registerInlineServers, resolveMcpAccess, snapshotMcpSession } from "./domain/mcp-access.ts";
+import { resolveToolSet } from "./domain/policy.ts";
 import { applyAgentPrompt } from "./domain/prompt-policy.ts";
-import { applySessionModel, restrictSessionTools, selectSessionAgent, sessionDefinitionsFlag, SESSION_AGENT_FLAG, SESSION_DEFINITIONS_FLAG } from "./domain/session-agent.ts";
+import {
+	applySessionModel, createSessionAgentPolicy, restrictSessionTools, selectSessionAgent, sessionDefinitionsFlag,
+	SESSION_AGENT_FLAG, SESSION_DEFINITIONS_FLAG, type SessionAgentPolicy,
+} from "./domain/session-agent.ts";
 import type { AgentSuite } from "./suite.ts";
 
 /**
@@ -14,6 +19,7 @@ export function registerSessionAgent(extensionApi: ExtensionAPI, suite: AgentSui
 	extensionApi.registerFlag(SESSION_DEFINITIONS_FLAG, { description: "Agent definitions for this session: a JSON object keyed by agent name", type: "string" });
 	extensionApi.registerFlag(SESSION_AGENT_FLAG, { description: "Run the main conversation as this agent type", type: "string" });
 	let agent: AgentDefinition | undefined;
+	let policy: SessionAgentPolicy | undefined;
 	/** Set when the flags cannot be honoured. The session then runs nothing, rather than run with wider tools than asked for. */
 	let failure: string | undefined;
 	let initialPrompt: string | undefined;
@@ -21,13 +27,23 @@ export function registerSessionAgent(extensionApi: ExtensionAPI, suite: AgentSui
 
 	extensionApi.on("session_start", async (event, context) => {
 		agent = undefined;
+		policy = undefined;
 		failure = undefined;
+		suite.useSessionMcpAccess(undefined, false);
 		try {
 			suite.useSessionDefinitions(sessionDefinitionsFlag(extensionApi.getFlag(SESSION_DEFINITIONS_FLAG)));
 			agent = selectSessionAgent(extensionApi.getFlag(SESSION_AGENT_FLAG), suite.definitions(context, true));
 			if (!agent) return;
-			resolveToolSet(extensionApi.getActiveTools(), agent);
-			restrictSessionTools(extensionApi, agent);
+			suite.useSessionMcpAccess(undefined);
+			const access = resolveMcpAccess(agent, snapshotMcpSession(extensionApi));
+			resolveToolSet(extensionApi.getActiveTools(), agent, Boolean(access));
+			// Servers the definition defines inline connect now, beside the session's own. Registering again after a reload replaces them.
+			assertInlineMcpNamesAvailable(access, getAgentDir(), context.cwd, context.isProjectTrusted());
+			suite.useSessionMcpAccess(access);
+			const refused = registerInlineServers(extensionApi, access);
+			if (refused) throw new Error(`Agent type "${agent.name}": ${refused}.`);
+			policy = createSessionAgentPolicy(agent, access, () => extensionApi.getAllTools());
+			restrictSessionTools(extensionApi, policy);
 			if (event.reason !== "startup") return;
 			await applySessionModel(extensionApi, context, agent, suite.settings.modelAliases);
 			// A continued or resumed conversation already had its first turn.
@@ -80,13 +96,15 @@ export function registerSessionAgent(extensionApi: ExtensionAPI, suite: AgentSui
 			event.systemPromptOptions.selectedTools = [];
 			return;
 		}
-		if (!agent) return;
-		event.systemPromptOptions.selectedTools = restrictSessionTools(extensionApi, agent);
+		if (!agent || !policy) return;
+		event.systemPromptOptions.selectedTools = restrictSessionTools(extensionApi, policy);
 		// As with --system-prompt, the body replaces Pi's own preamble; context files and skills still follow it.
 		if (agent.body.trim()) event.systemPromptOptions.customPrompt = agent.body;
 		applyAgentPrompt(event.systemPromptOptions, { skills: agent.skills });
 	});
-	extensionApi.on("turn_start", () => { if (agent && !failure) restrictSessionTools(extensionApi, agent); });
-	extensionApi.on("tool_call", (event) => failure || (agent && !permittedTools([event.toolName], agent).length)
-		? { block: true, reason: failure ?? `Tool ${event.toolName} is outside the tools of agent type "${agent!.name}".` } : undefined);
+	extensionApi.on("turn_start", () => { if (policy && !failure) restrictSessionTools(extensionApi, policy); });
+	extensionApi.on("tool_call", (event) => {
+		const refusal = failure ?? policy?.refusal(event.toolName, event.input);
+		return refusal ? { block: true, reason: refusal } : undefined;
+	});
 }

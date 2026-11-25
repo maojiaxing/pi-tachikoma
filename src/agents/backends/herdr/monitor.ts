@@ -2,10 +2,36 @@
 import { rmSync } from "node:fs";
 import { truncateHead } from "@earendil-works/pi-coding-agent";
 import { runHc, missingTerminal } from "./hc-cli.ts";
-import { isRecord, readJson, readOutcome, redactDiagnostic, writeArtifact } from "./protocol.ts";
-import { runtimes, type HerdrRun, type HerdrRuntime, type HerdrTerminal } from "./run-state.ts";
+import { isRecord, readJson, readOutcome, redactDiagnostic, writeArtifact, type HerdrActivity } from "./protocol.ts";
+import { persistStartup, runtimes, type HerdrRun, type HerdrRuntime, type HerdrTerminal } from "./run-state.ts";
 import { ownedTerminal } from "./terminal-ownership.ts";
 import { CORE_RESULT_MESSAGE_TYPE } from "../../../shared/legacy-names.ts";
+
+function observeActivity(run: HerdrRun): HerdrActivity | undefined {
+	try {
+		const activity = readJson(run.launch.activityFile);
+		if (!isRecord(activity) || activity.version !== 1 || activity.id !== run.launch.id
+			|| typeof activity.phase !== "string" || !["starting", "active", "waiting", "interrupted", "finalizing"].includes(activity.phase)
+			|| typeof activity.updatedAt !== "number" || !Number.isFinite(activity.updatedAt)) return;
+		if (run.startup) {
+			let changed = false;
+			if (run.startup.heartbeatAt === undefined) {
+				run.startup.heartbeatAt = typeof activity.firstHeartbeatAt === "number" && Number.isFinite(activity.firstHeartbeatAt) ? activity.firstHeartbeatAt : activity.updatedAt;
+				run.startup.heartbeatObservedAt = Date.now();
+				changed = true;
+			}
+			const activeAt = typeof activity.firstActiveAt === "number" && Number.isFinite(activity.firstActiveAt) ? activity.firstActiveAt
+				: activity.phase === "active" ? activity.updatedAt : undefined;
+			if (activeAt !== undefined && run.startup.firstActiveAt === undefined) {
+				run.startup.firstActiveAt = activeAt;
+				run.startup.firstActiveObservedAt = Date.now();
+				changed = true;
+			}
+			if (changed) persistStartup(run);
+		}
+		return activity as unknown as HerdrActivity;
+	} catch { return; }
+}
 
 export function startMonitor(runtime: HerdrRuntime, run: HerdrRun): void {
 	if (run.timer) clearTimeout(run.timer);
@@ -24,6 +50,7 @@ export function startMonitor(runtime: HerdrRuntime, run: HerdrRun): void {
 							summary: run.cancelled ? "The cancelled owned Core terminal is no longer present." : "The owned Core terminal disappeared without confirmed completion." };
 					} else { throw error; }
 				}
+				const activity = terminal ? observeActivity(run) : undefined;
 				if (terminal?.state === "finished") {
 					run.finishedAt ??= Date.now();
 					run.outcome = readOutcome(run.launch.resultFile, run.launch.id);
@@ -48,12 +75,9 @@ export function startMonitor(runtime: HerdrRuntime, run: HerdrRun): void {
 							await runHc(runtime, ["kill", terminal.address]);
 						}
 					} else {
-					try {
-						const activity = readJson(run.launch.activityFile);
-						run.status = isRecord(activity) && activity.id === run.launch.id && typeof activity.phase === "string"
-							? run.interruptedAt && typeof activity.updatedAt === "number" && activity.updatedAt <= run.interruptedAt ? "interrupted" : activity.phase
-							: "running";
-					} catch { run.status = run.interruptedAt ? "interrupted" : "starting"; }
+						run.status = activity
+							? run.interruptedAt && activity.updatedAt <= run.interruptedAt ? "interrupted" : activity.phase
+							: run.interruptedAt ? "interrupted" : "starting";
 					}
 				}
 			}

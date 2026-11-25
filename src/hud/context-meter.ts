@@ -168,7 +168,7 @@ export function registerContextMeter(pi: ExtensionAPI): void {
 		reportedErrors.set(phase, message);
 		try { pi.appendEntry(REFRESH_ERROR_ENTRY_TYPE, { phase, message }); }
 		catch { /* Diagnostics must not interrupt recovery. */ }
-		try { activeContext?.ui.notify("上下文用量暂时无法刷新，正在自动重试。", "warning"); }
+		try { activeContext?.ui.notify("Context usage could not be refreshed; retrying automatically.", "warning"); }
 		catch { /* UI feedback is optional while a session is changing. */ }
 	};
 

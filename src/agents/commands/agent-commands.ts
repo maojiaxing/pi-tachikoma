@@ -2,66 +2,74 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { AgentSuite } from "../suite.ts";
 
-const SOURCE_LABELS = { builtin: "内置", user: "用户（~/.pi/agent/agents）", project: "项目（.pi/agents）", cli: "本次会话（--agents）" };
+const SOURCE_LABELS = { builtin: "built-in", user: "user (~/.pi/agent/agents)", project: "project (.pi/agents)", cli: "this session (--agents)" };
+const SEPARATOR = "  ·  ";
+/** A titled, counted list, laid out as Claude Code's /list-agents prints one. */
+const listing = (title: string, rows: string[]): string => `${title} (${rows.length}):\n${rows.map((row) => `  ${row}`).join("\n")}`;
+const backendLabel = (backend: string): string => backend === "herdr" ? "Herdr terminal" : "in-process";
 
 export function registerAgentCommands(extensionApi: ExtensionAPI, suite: AgentSuite): void {
-	const agentLines = (): string[] => suite.records().map((record) =>
-		`${record.name}（${record.id}）· ${record.definitionName} · ${record.state} · ${record.backend === "herdr" ? "Herdr 终端" : "进程内"} · ${record.description}`);
+	const agentRows = (): string[] => suite.records().map((record) =>
+		[`[${record.state}]`, `${record.name} (${record.id})`, record.definitionName, backendLabel(record.backend), record.description].join(SEPARATOR));
 
 	extensionApi.registerCommand("agents", {
-		description: "列出可用的 agent 类型及其来源",
+		description: "List available agent types and where each is defined",
 		handler: async (_arguments, context) => {
-			const lines = suite.definitions(context).map((definition) => `${definition.name} · ${SOURCE_LABELS[definition.source]}\n  ${definition.description || "（无描述）"}`);
-			context.ui.notify(["Agent 类型：", ...lines, "", "新增或修改：在 ~/.pi/agent/agents/ 或受信任项目的 .pi/agents/ 下编辑 Markdown 文件，也可以直接让我来写。"].join("\n"), "info");
+			const rows = suite.definitions(context).map((definition) => `${definition.name}${SEPARATOR}${SOURCE_LABELS[definition.source]}\n    ${definition.description || "(no description)"}`);
+			context.ui.notify([
+				listing("Agent types", rows), "",
+				"Ask Pi to create or update agent types for you, or edit the files directly:",
+				"  • .pi/agents/          (this project, when trusted)",
+				"  • ~/.pi/agent/agents/  (all projects)",
+			].join("\n"), "info");
 		},
 	});
 
 	extensionApi.registerCommand("subtask", {
-		description: "从当前会话分支启动一个后台任务",
+		description: "Send a subagent off with your full context; its result comes back here",
 		handler: async (argumentsText, context) => {
 			const prompt = argumentsText.trim();
-			if (!prompt) { context.ui.notify("用法：/subtask <任务>", "warning"); return; }
+			if (!prompt) { context.ui.notify("Usage: /subtask <task>", "warning"); return; }
 			const result = await suite.spawn({ kind: "fork", description: prompt.slice(0, 80), prompt, background: true }, context);
-			context.ui.notify(`已从当前分支启动 ${result.record.name}（${result.record.id}）。`, "info");
+			context.ui.notify(`⑂ forked ${result.record.name} (${result.record.id})`, "info");
 		},
 	});
 
 	extensionApi.registerCommand("tasks", {
-		description: "查看和管理本会话的后台 agent",
+		description: suite.settings.teams || suite.settings.tasks ? "View shared team tasks (use /list-agents to list background agents)" : "View and manage everything running in the background",
 		handler: async (_arguments, context) => {
 			if (suite.settings.teams || suite.settings.tasks) {
 				if (await suite.open({ list: "tasks" })) return;
 				const tasks = suite.snapshot().tasks ?? [];
-				context.ui.notify(tasks.length ? ["共享任务：", ...tasks.map((task) => `#${task.id} · ${task.status} · ${task.subject}${task.owner ? ` · ${task.owner}` : ""}`)].join("\n") : "暂无共享任务。", "info");
+				context.ui.notify(tasks.length ? listing("Tasks", tasks.map((task) => [`[${task.status}]`, `#${task.id} ${task.subject}`, ...(task.owner ? [task.owner] : [])].join(SEPARATOR))) : "No tasks found", "info");
 				return;
 			}
 			if (await suite.open({ list: "background" })) return;
-			const lines = agentLines();
-			context.ui.notify(lines.length ? ["后台任务：", ...lines].join("\n") : "本会话没有后台任务。", "info");
+			const rows = agentRows();
+			context.ui.notify(rows.length ? listing("Background agents", rows) : "No tasks currently running", "info");
 		},
 	});
 
 	for (const name of ["list-agents", "peers"]) {
 		extensionApi.registerCommand(name, {
-			description: name === "peers" ? "列出可以发消息的 agent（/list-agents 的别名）" : "列出可以发消息的 agent 及其名字",
+			description: name === "peers" ? "List subagents and teammates you can message (alias of /list-agents)" : "List subagents and teammates you can message",
 			handler: async (_arguments, context) => {
-				const lines = agentLines();
-				context.ui.notify(lines.length ? ["可以用 id 或名字发消息的 agent：", ...lines].join("\n") : "本会话没有 agent。", "info");
+				const rows = agentRows();
+				context.ui.notify(rows.length ? listing("Agents", rows) : "No subagents or teammates.", "info");
 			},
 		});
 	}
 
 	extensionApi.registerCommand("agent-backend", {
-		description: "查看 agent 的执行后端",
+		description: "Show which backend runs agents",
 		handler: async (_arguments, context) => {
-			const label = (backend: string): string => backend === "herdr" ? "Herdr 终端" : "进程内";
 			// A tool list given on the command line, or a role's own, can leave the Agent tool out.
 			const agentToolActive = extensionApi.getActiveTools().includes("Agent");
 			context.ui.notify([
-				`子 agent 和 teammate：${label(suite.backendFor("subagent"))}`,
-				`fork 和 workflow 内的 agent：${label(suite.backendFor("fork"))}`,
-				`设置 agents.backend：${suite.settings.backend}；Herdr 后端${suite.backends.herdrAvailable ? "可用" : "不可用（不是 Windows Herdr Core 终端）"}`,
-				`Agent 工具：${agentToolActive ? "已启用" : "未启用（被当前会话的工具设置排除，不会自动开启）"}`,
+				`Current agent backend: ${suite.settings.backend} (Herdr backend ${suite.backends.herdrAvailable ? "available" : "unavailable: not a Windows Herdr Core terminal"})`,
+				`  Subagents and teammates${SEPARATOR}${backendLabel(suite.backendFor("subagent"))}`,
+				`  Forks and workflow agents${SEPARATOR}${backendLabel(suite.backendFor("fork"))}`,
+				`  Agent tool${SEPARATOR}${agentToolActive ? "enabled" : "disabled (excluded by this session's tool settings; it is not turned on automatically)"}`,
 			].join("\n"), agentToolActive ? "info" : "warning");
 		},
 	});

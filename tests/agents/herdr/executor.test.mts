@@ -11,7 +11,7 @@ import { promisify } from "node:util";
 import type { AssistantMessage, AssistantMessageEventStream, ToolCall } from "@earendil-works/pi-ai";
 import type { AgentSession, ExtensionAPI, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { readCredentialBootstrap } from "../../../src/agents/backends/herdr/credential-bootstrap.ts";
-import { readLaunch, writeArtifact, type HerdrLaunch, type HerdrOutcome } from "../../../src/agents/backends/herdr/protocol.ts";
+import { readLaunch, writeArtifact, type HerdrLaunch, type HerdrOutcome, type HerdrStartup } from "../../../src/agents/backends/herdr/protocol.ts";
 import { createTestHarness } from "../../support/harness.mts";
 
 type ParentCustomMessage = Extract<AgentSession["messages"][number], { role: "custom" }>;
@@ -49,7 +49,9 @@ async function createHost(testContext: TestContext, parentLabels: Record<string,
 	const parentTerminal: TerminalRecord = { address: "t1", name: "parent", state: "live", exit_code: 0, labels: parentLabels, parent: null };
 	const panels = new Set<string>();
 	const commands: Array<{ argumentsList: string[]; socket: string | undefined }> = [];
-	let dispatch: "normal" | "bad-reply" | "unknown" = "normal";
+	let detectionError: unknown;
+	let slowDetection = false;
+	let dispatch: "normal" | "bad-reply" | "unknown" | "timeout" | "slow-timeout" = "normal";
 	let inspectionCount = 0;
 	let removalStarted = false;
 	let removalBarrier: Promise<void> | undefined;
@@ -80,17 +82,28 @@ async function createHost(testContext: TestContext, parentLabels: Record<string,
 		if (labels["herdr.space"] && labels["herdr.tab"]) panels.add(record.address);
 		return record;
 	};
+	const slowCommand = (options: childProcess.ExecFileOptions) => promisify(originalExecFile)(process.execPath,
+		["-e", "process.stderr.write('PRIVATE_TASK_TEXT Bearer fixture-secret'); setTimeout(() => {}, 20000)"],
+		{ env: options.env, timeout: options.timeout, windowsHide: true });
 	const runCommand = async (program: string, argumentsList: string[], options: childProcess.ExecFileOptions): Promise<{ stdout: string; stderr: string }> => {
 		assert.ok(program === "hc" || program === "herdr-core", "the test must not execute another program");
 		commands.push({ argumentsList, socket: options.env?.HC_SOCKET });
-		if (argumentsList[0] === "--version") return { stdout: "fixture Core", stderr: "" };
+		if (argumentsList[0] === "--version") {
+			assert.equal(options.timeout, 3000);
+			if (slowDetection) await slowCommand(options);
+			if (detectionError) throw detectionError;
+			return { stdout: "fixture Core", stderr: "" };
+		}
+		assert.equal(options.timeout, 10_000);
 		if (argumentsList[0] === "ls") return { stdout: JSON.stringify({ terminals: [...terminals.values()] }), stderr: "" };
 		if (argumentsList[0] === "run") {
 			const launch = readLaunch(argumentsList.at(-1)!);
 			launches.push(launch);
 			// The fake child writes only the persistent session header. Pi still owns parent persistence.
 			writeFileSync(launch.sessionFile, JSON.stringify({ type: "session", version: 3, id: randomUUID(), timestamp: new Date().toISOString(), cwd: launch.cwd }) + "\n");
-			if (dispatch === "unknown") throw Object.assign(new Error("Dispatch acknowledgement lost"), { stderr: "" });
+			if (dispatch === "slow-timeout") await slowCommand(options);
+			if (dispatch === "unknown" || dispatch === "timeout") throw Object.assign(new Error("Dispatch acknowledgement lost PRIVATE_TASK_TEXT"),
+				dispatch === "timeout" ? { killed: true, signal: "SIGTERM", code: null, stderr: "PRIVATE_TASK_TEXT Bearer fixture-secret" } : { stderr: "" });
 			const terminal = activate(launch);
 			return { stdout: dispatch === "bad-reply" ? "{broken" : JSON.stringify({ address: terminal.address }), stderr: "" };
 		}
@@ -207,6 +220,7 @@ async function createHost(testContext: TestContext, parentLabels: Record<string,
 	};
 	return {
 		harness, runtime, launches, terminals, panels, parentTerminal, commands, socket, results, legacyResults, finish, activate, widgets, widgetUpdates, agent,
+		startup: (launch: HerdrLaunch): HerdrStartup => JSON.parse(readFileSync(join(dirname(launch.taskFile), "startup.json"), "utf8")),
 		agents: () => [...suiteState().records.values()],
 		launch: async (name: string, parameters: ToolCall["arguments"] = {}) => (await request([{ name: "Agent", parameters: { description: name, prompt: "fixture", name, ...parameters } }]))[0],
 		async interrupt(name: string) {
@@ -222,6 +236,8 @@ async function createHost(testContext: TestContext, parentLabels: Record<string,
 		},
 		request: async (name: string, parameters: ToolCall["arguments"]) => (await request([{ name, parameters }]))[0],
 		requestMany: request,
+		setDetectionError(value: unknown) { detectionError = value; },
+		setSlowDetection(value: boolean) { slowDetection = value; },
 		setDispatch(value: typeof dispatch) { dispatch = value; },
 		get api() { assert.ok(extensionApi); return extensionApi; },
 		get inspectionCount() { return inspectionCount; },
@@ -233,6 +249,119 @@ async function createHost(testContext: TestContext, parentLabels: Record<string,
 }
 
 const windowsOnly = { skip: process.platform !== "win32" };
+
+for (const [kind, fields, expected] of [
+	["timeout", { killed: true, signal: "SIGTERM", code: null }, /Core CLI detection failed.*timeout/],
+	["not_found", { code: "ENOENT" }, /Core CLI not found on PATH/],
+	["other", { code: "EACCES" }, /Core CLI detection failed.*EACCES/],
+] as const) {
+	test(`Core CLI detection classifies ${kind} without leaking command or stderr`, windowsOnly, async (testContext) => {
+		const host = await createHost(testContext);
+		host.setDetectionError(Object.assign(new Error("PRIVATE_TASK_TEXT api-key=fixture-secret"), fields,
+			{ stderr: "PRIVATE_TASK_TEXT Bearer fixture-secret" }));
+		const result = await host.launch(`detection-${kind}`);
+		assert.equal(result.isError, true);
+		assert.match(JSON.stringify(result.content), expected);
+		assert.doesNotMatch(JSON.stringify(result), /PRIVATE_TASK_TEXT|fixture-secret/);
+		assert.equal(host.commands.filter((command) => command.argumentsList[0] === "--version").length, 2);
+		assert.equal(host.launches.length, 0, "detection errors never dispatch a child");
+	});
+}
+
+test("real process deadlines retain the 3 s detection and 10 s dispatch classifications", windowsOnly, async (testContext) => {
+	const host = await createHost(testContext);
+	host.setSlowDetection(true);
+	const detection = await host.launch("slow-detection");
+	assert.equal(detection.isError, true);
+	assert.match(JSON.stringify(detection.content), /Core CLI detection failed.*timeout/);
+	assert.doesNotMatch(JSON.stringify(detection), /not found on PATH|PRIVATE_TASK_TEXT|fixture-secret/);
+	assert.equal(host.launches.length, 0);
+	assert.equal(host.commands.filter((command) => command.argumentsList[0] === "--version").length, 2);
+	host.setSlowDetection(false);
+	host.setDispatch("slow-timeout");
+	const dispatched = await host.launch("slow-dispatch");
+	assert.equal(dispatched.isError, false);
+	const launch = host.launches[0];
+	assert.equal(host.startup(launch).dispatch?.failure?.kind, "timeout");
+	assert.equal(host.startup(launch).dispatch?.outcome, "unconfirmed");
+	assert.ok(host.startup(launch).dispatch!.elapsedMs >= 10_000);
+	assert.equal(host.agent("slow-dispatch").state, "starting");
+	assert.doesNotMatch(JSON.stringify(host.startup(launch)), /PRIVATE_TASK_TEXT|fixture-secret/);
+	const inspections = host.inspectionCount;
+	await waitFor(() => host.inspectionCount >= inspections + 2, "late acquisition inspection");
+	assert.equal(host.launches.length, 1, "a real timed-out dispatch is never automatically retried");
+	host.activate(launch);
+	await waitFor(() => host.startup(launch).ownedMatchAt !== undefined, "late owned terminal");
+	host.finish(launch);
+	await waitFor(() => host.results().length === 1, "late timed-out child result");
+});
+
+test("delayed Core initialization stays starting until a valid child heartbeat", windowsOnly, async (testContext) => {
+	const host = await createHost(testContext);
+	await host.launch("delayed-init");
+	const launch = host.launches[0];
+	// A partial/stale artifact must not turn terminal liveness into agent readiness.
+	writeFileSync(launch.activityFile, JSON.stringify({ version: 1, id: "other-run", phase: "active", updatedAt: Date.now() }));
+	const inspections = host.inspectionCount;
+	await waitFor(() => host.inspectionCount >= inspections + 2, "multiple inspections during delayed initialization");
+	assert.equal(host.agent("delayed-init").state, "starting");
+	const heartbeatAt = Date.now();
+	writeArtifact(launch.activityFile, { version: 1, id: launch.id, phase: "starting", updatedAt: heartbeatAt });
+	await new Promise((resolve) => setTimeout(resolve, 1200));
+	assert.equal(host.agent("delayed-init").state, "starting");
+	const activeAt = Date.now();
+	writeArtifact(launch.activityFile, { version: 1, id: launch.id, phase: "active", updatedAt: activeAt });
+	await waitFor(() => host.agent("delayed-init").state === "running", "first child activity");
+	const startup = host.startup(launch);
+	assert.equal(startup.cliCached, false);
+	assert.equal(startup.cliDetection?.attempts[0].candidate, "hc");
+	assert.equal(startup.dispatch?.outcome, "acknowledged");
+	assert.ok(startup.dispatch!.elapsedMs >= 0);
+	assert.ok(startup.ownedMatchAt! >= startup.dispatch!.startedAt);
+	assert.equal(startup.heartbeatAt, heartbeatAt);
+	assert.ok(startup.heartbeatObservedAt! >= heartbeatAt);
+	assert.equal(startup.firstActiveAt, activeAt);
+	assert.ok(startup.firstActiveObservedAt! >= activeAt);
+	assert.doesNotMatch(JSON.stringify(startup), /fixture-secret|PRIVATE_TASK_TEXT|api-key|prompt/);
+	assert.equal(host.launches.length, 1);
+	host.finish(launch);
+	await waitFor(() => host.results().length === 1, "delayed child completion");
+});
+
+test("Core startup retains first heartbeat and activity across rapid completion", windowsOnly, async (testContext) => {
+	const host = await createHost(testContext);
+	await host.launch("rapid-init");
+	const launch = host.launches[0];
+	const heartbeatAt = Date.now();
+	writeArtifact(launch.activityFile, { version: 1, id: launch.id, phase: "starting", updatedAt: heartbeatAt });
+	writeArtifact(launch.activityFile, { version: 1, id: launch.id, phase: "active", updatedAt: heartbeatAt + 1 });
+	writeArtifact(launch.activityFile, { version: 1, id: launch.id, phase: "finalizing", updatedAt: heartbeatAt + 2 });
+	host.finish(launch);
+	await waitFor(() => host.results().length === 1, "fast child completion");
+	assert.equal(host.startup(launch).heartbeatAt, heartbeatAt);
+	assert.equal(host.startup(launch).firstActiveAt, heartbeatAt + 1);
+});
+
+test("Core dispatch timeout stays unconfirmed and retains safe evidence without retry", windowsOnly, async (testContext) => {
+	const host = await createHost(testContext);
+	host.setDispatch("timeout");
+	const result = await host.launch("timeout-dispatch");
+	const launch = host.launches[0];
+	assert.equal(result.isError, false, "unknown acquisition is still tracked, not a confirmed failure");
+	assert.equal(host.agent("timeout-dispatch").activity, "launch unconfirmed");
+	assert.equal(host.startup(launch).dispatch?.failure?.kind, "timeout");
+	assert.equal(host.startup(launch).dispatch?.outcome, "unconfirmed");
+	assert.doesNotMatch(JSON.stringify(host.startup(launch)), /PRIVATE_TASK_TEXT|fixture-secret/);
+	await host.runtime.session.reload();
+	assert.equal(host.agent("timeout-dispatch").state, "starting");
+	assert.equal(host.launches.length, 1);
+	host.activate(launch);
+	await waitFor(() => host.startup(launch).ownedMatchAt !== undefined, "late owned match");
+	assert.equal(host.agent("timeout-dispatch").state, "starting", "a live terminal does not prove child initialization");
+	assert.equal(host.launches.length, 1);
+	host.finish(launch);
+	await waitFor(() => host.results().length === 1, "late timed-out child completion");
+});
 
 test("Core agents stay in the sidebar without drawing agent rows above the editor", windowsOnly, async (testContext) => {
 	const host = await createHost(testContext);
@@ -394,6 +523,40 @@ test("uncertain dispatch is retained and never launches a replacement automatica
 	await waitFor(() => host.agent("uncertain").activity === undefined, "the notice clears once the child is acquired");
 	host.finish(host.launches[0]);
 	await waitFor(() => host.results().length === 1, "owned uncertain child completion");
+});
+
+test("losing the parent suite cache restores a saved Core agent without dispatching again", windowsOnly, async (testContext) => {
+	const host = await createHost(testContext);
+	await host.launch("survivor");
+	const before = host.agent("survivor");
+	const parentId = host.runtime.session.sessionId;
+	const state = globalThis as unknown as { __piCockpitAgentSuites: Map<string, unknown> };
+	// Remove only the suite cache; the executor must use the persisted record, not the lost handle.
+	state.__piCockpitAgentSuites.delete(parentId);
+	await host.runtime.session.reload();
+	assert.equal(host.agent("survivor").id, before.id);
+	assert.equal(host.commands.filter((command) => command.argumentsList[0] === "run").length, 1);
+	host.finish(host.launches[0]);
+	await waitFor(() => host.results().length === 1, "recovered child outcome");
+	assert.equal(host.agent("survivor").state, "completed");
+	assert.equal(host.commands.filter((command) => command.argumentsList[0] === "run").length, 1);
+});
+
+test("a saved agent from another terminal stays listed but cannot claim a confirmed stop", windowsOnly, async (testContext) => {
+	const host = await createHost(testContext);
+	await host.launch("different-terminal");
+	const before = host.agent("different-terminal");
+	const launch = host.launches[0];
+	writeFileSync(`${launch.sessionFile}.core.json`, JSON.stringify({ ...launch, binding: `${launch.binding}-other` }));
+	(globalThis as unknown as { __piCockpitAgentSuites: Map<string, unknown> }).__piCockpitAgentSuites.delete(host.runtime.session.sessionId);
+	await host.runtime.session.reload();
+	assert.equal(host.agent("different-terminal").state, "interrupted");
+	assert.equal(host.agent("different-terminal").activity, "monitor unavailable");
+	const result = await host.request("TaskStop", { task_id: before.id });
+	assert.equal(result.isError, true);
+	assert.match(JSON.stringify(result.content), /no attached monitor/);
+	assert.equal(host.commands.filter((command) => command.argumentsList[0] === "run").length, 1);
+	assert.equal(host.commands.filter((command) => command.argumentsList[0] === "kill").length, 0);
 });
 
 test("unconfirmed acquisition keeps its reservation through reload", windowsOnly, async (testContext) => {

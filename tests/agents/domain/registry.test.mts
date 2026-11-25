@@ -61,6 +61,21 @@ test("events update the record, and a settled agent reaches the bound suite once
 	assert.equal(registry.handle(record.id), undefined);
 });
 
+test("dismissing a finished record removes its recovery metadata while live handles remain protected", async (testContext) => {
+	const { registry, spec } = createRegistry(testContext);
+	const record = registry.create(spec("worker"), "in-process", false);
+	const agent = standInHandle(record.id);
+	registry.attach(record, agent.handle);
+	registry.remove(record.id);
+	assert.ok(existsSync(metadataFile(record)));
+	agent.settle({ status: "completed", text: "done" });
+	await agent.handle.settled;
+	await Promise.resolve();
+	registry.remove(record.id);
+	assert.equal(registry.get(record.id), undefined);
+	assert.equal(existsSync(metadataFile(record)), false);
+});
+
 test("an outcome that arrives while no suite is bound is handed to the next one", async (testContext) => {
 	const { registry, spec } = createRegistry(testContext);
 	const record = registry.create(spec("worker"), "in-process", false);

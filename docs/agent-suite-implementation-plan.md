@@ -416,9 +416,9 @@ R4 到 R7 每一步是一个或几个纯搬移、纯改名的提交。合回线�
 
 生命周期证据：C:/Users/maojiaxing/DevTools/msys/tmp/pi-cockpit-test-aUQ1oU/Windows space 中文。GUI 夹具最初缺 UI 方法导致失败，补齐后重跑通过。
 
-仍需补齐的阶段 1 验证：两个执行器目前分别覆盖相同生命周期行为，尚未抽成单份参数化合约；进程内面板的真实终端按键交互还需系统验证（渲染及 SDK 命令已测）。这些不记作已通过。
+当时尚需补齐的阶段 1 验证：单份参数化 executor 合约与进程内真实终端交互。后续验收及仍保留的限制见第 11 节。
 
-已确认的差异：Pi 未公开父模型 runtime accessor，目前使用 ModelRegistry 的非公开 runtime 并提供正常凭据构造回退；命令集中在 agent-commands.ts。父进程完整重启后的 agent 记录/监控恢复尚未实现。
+当期已确认的差异：Pi 未公开父模型 runtime accessor，目前使用 ModelRegistry 的非公开 runtime 并提供正常凭据构造回退；命令集中在 agent-commands.ts。父进程重启恢复在后续交付增量中补充，见下文验收记录。
 
 ### 5.1 期 2 / 3 已验证增量（2026-11-24）
 
@@ -443,7 +443,7 @@ R4 到 R7 每一步是一个或几个纯搬移、纯改名的提交。合回线�
 
 此前默认全并发回归有一次认证用例超时（149 pass / 1 cancelled），认证单测随后通过；将默认测试文件并发限制为 4 后完整回归通过。此前 GUI 探针曾超过外部超时（EXIT null）；增加阶段诊断后的当前检查完整通过。两次不完整检查不计作通过证据。
 
-尚未宣称完成：当前期 2 / 3 的隔离 Core 全生命周期重跑、两后端各三个 teammate 的完整消息/任务系统检查、操作系统窗口 resize、完整父进程重启恢复、单份参数化 executor 合约和进程内真实终端交互。期 4 Workflow 目前只有依赖准备，运行器尚未实现。
+该阶段尚未宣称完成（后续进展见下文）：当时的期 2 / 3 隔离 Core 全生命周期重跑、两后端各三个 teammate 的完整消息/任务系统检查、操作系统窗口 resize、完整父进程重启恢复、单份参数化 executor 合约和进程内真实终端交互。期 4 Workflow 在该阶段只有依赖准备，运行器随后在期 4 实现。
 
 ### 期 2：fork、嵌套、worktree
 
@@ -561,12 +561,12 @@ R4 到 R7 每一步是一个或几个纯搬移、纯改名的提交。合回线�
 期 5 其余三步：
 
 - **5.3 未做。** 本机只有 Windows。而且 `isHerdrAvailable()` 只在 `win32` 返回 true，其他平台一律走进程内后端：非 Windows 的 Herdr 后端是未实现，不只是未验证。
-- **5.4 评估结论：可以退役，等用户确认后执行。** `pi-herdr-agents@3.12.1` 现在以 `extensions: []` 安装，只提供它的 skill；`compat/herdr` 在 Windows Core 内直接返回，在其他环境加载该包的原始 factory，而它注册的委派工具又被 suite 按来源撤下。也就是说它在任何环境都不再承担委派，剩下的只有一个指向已停用后端的 skill，会误导模型。退役步骤：从用户设置的 `packages` 去掉 `npm:pi-herdr-agents`、从 `extensions` 去掉 `compat/herdr`，删除 `compat/herdr/` 和 `tests/agents/routing/herdr-compat.test.mts`，保留 `tool-provenance.ts` 里的来源条目，这样仍装着旧包的机器上它的工具照样被撤下。这会改用户的全局设置并卸载一个已装的包，所以没有自行执行。若用户还在用该包与委派无关的功能（如它的 Herdr 侧栏插件），则只删 `compat/herdr` 并保留包。
-- **5.5 评估结论：三个字段继续忽略。**
+- **5.4 已按用户确认退役（2026-11-25，`366670a`）。** `pi-herdr-agents` 与 `compat/herdr` 在任何环境都已不承担委派：用户设置里的兼容扩展条目先移除，随后卸载旧包，并删除本包兼容目录、相关测试与共存检查。`tool-provenance.ts` 保留旧来源识别，其他机器若仍加载旧包，其委派工具仍会被撤下。无需等非 Windows Herdr 后端；后者目前明确未实现。
+- **5.5 MCP 已获用户确认并实现；其余两个字段继续忽略。** 内联 MCP 是 agent 定义可新增权限的明确例外，普通工具、父子权限交集和 fork 的边界不变。定义解析、两后端调用策略与主会话 `--agent` 使用同一 MCP access 数据。
 
 | 字段 | 在 Pi 1.6.0 上怎么做 | 为什么现在不做 |
 | --- | --- | --- |
-| `mcpServers` | `pi.registerMcpServer()` 可以只为当前会话注册服务器；进程内子会话已加载 MCP 扩展，Herdr 子进程可经启动 artifact 传配置 | 内联服务器会给子 agent 父会话没有的工具，违反“子 agent 的工具不超出父会话活动工具”这条边界。只允许按名引用父会话已有的服务器则等于现状。需要用户先决定是否放开这条边界 |
+| `mcpServers` | 支持已有服务器名及内联配置；stdio / streamable HTTP；`tools` / `disallowedTools` 通配符、精确资源服务器限制、间接调用策略；主会话和两个后端同口径 | 已实现，仍须完成交付前权限与生命周期回归。项目定义要求 trust，项目内联配置禁止 `auth`；不支持 SSE；不广播子会话伪造 quit 到共享文件扩展 |
 | `memory` | 每个定义一个目录加一段系统提示，启动时读入 `MEMORY.md` 的开头 | Claude Code 会为此自动打开读写工具，这同样会超出定义的 `tools`；做的话只能在已有工具内读写。没有使用需求 |
 | `autoCompactWindow` | 子会话扩展在 `turn_end` 按 `ctx.getContextUsage()` 调 `ctx.compact()`，两个后端都能用 | 没有使用需求；Pi 自己的 `compaction.reserveTokens` 已按模型生效 |
 
@@ -673,3 +673,20 @@ R4 到 R7 每一步是一个或几个纯搬移、纯改名的提交。合回线�
 | Herdr 子进程是否有不加载上下文文件的启动参数 | 2.6 |
 | `agent()` 的其余选项名 | 4.0 |
 | worker 线程在 `--single-threaded` 下的行为 | Node 24.16.0 最小探针通过；正式 worker 不继承该参数，子 agent 不获得 Workflow |
+
+## 11. 交付增量与验收边界
+
+本轮补充 `mcpServers` 的父授权交集与资源限制、进程内 MCP 连接关闭、Windows 启动诊断、英文命令文案，以及父进程重启后的记录加载与 Herdr 监控重连。配置引用必须有父会话已经注册且可调用的 namespace 证据；未就绪、失败或仅提供资源而无法证明可调用的引用会报 `currently unavailable`。只有新的内联 namespace 可增加权限；用户及受信项目配置里的同名/同 namespace 冲突拒绝启动。
+
+- `tests/agents/contract/executor.test.mts` 对两个生产执行器运行同一份合约，覆盖事件/取消监听、消息、中断、停止、结果和会话续跑；本轮 6/6 通过。
+- `scripts/check-team-system.mts` 在最终源码上验证两个后端各三个 teammate 的三方消息身份、任务依赖/认领/完成、拒绝和批准关闭、父退出清理，共 10 项通过。复跑发现并修正 scripted provider 只看最后一条消息的问题：Pi 可把多条收件箱消息合并到一个请求，验收现在逐条处理未执行指令；失败轮次和通过轮次的私有 Core 均已清理。
+- `scripts/check-native-session.mts` 已通过真实键盘 worktree 进入/退出和 Workflow 的 run、phase、filter、transcript、expand、Esc 操作。完整 Pi 父进程重启实测 PID `47964 → 48472`，同父会话、同 Core terminal 恢复记录与监控，最终结果投递 1 次并确认退出码 0；私有 Core 已清理。
+- 重启恢复不包含更换 terminal 或重启整个 Core。绑定变化会显示 `monitor unavailable`；进程内活跃记录在父进程丢失后标为 `stopped`，可发送新消息继续已保存的对话。
+- `scripts/check-herdr-startup-timing.mjs` 的 23 次独立受控 launch 验证 dispatch 不确定窗口以及 heartbeat/active 分离。未清空 Windows 文件缓存，未定位用户生产失败的根因。CLI 检测 3 秒和命令 10 秒预算保持不变。
+- `scripts/check-agent-panel.mts` 在最终整合源码上通过真实键盘检查：空输入 Down 选中、Enter 转录及发信、ctrl+c 中断、Esc 返回、x 停止及再次 x 移除；用户 Core PID `9336` 不变。
+- `scripts/check-core-lifecycle.mts` 在整合源码上重跑通过，覆盖单个/并行子进程、环境/runtime/CLI 凭据、字面 headers、收信、中断/停止/续跑、reload、失败/完成、中文及空格路径；用户 Core PID `9336` 不变。
+- 非 Windows Herdr 后端仍未实现。验收使用短 `--session-dir` 避开 Windows 289 字符路径下的 SQLite 打开失败，该平台路径问题未在本包修复。未操作或重启用户 Core/GUI，操作系统窗口 resize 仍无本轮证据。
+
+最终冻结源码验证：完整 Node 测试 **316/316**，两个 HUD standalone 均通过，零失败/取消/跳过；严格类型检查通过。`npm pack --dry-run --json` 包含 163 个文件，无旧 compat、node_modules 或测试日志；`git diff --check` 通过，src/extensions 没有中文界面文案。真实 Core 生命周期、两后端三成员团队、native worktree/Workflow、父进程重启和进程内面板按键的证据均已保留。
+
+15 个命令的同名/同类参照及实际差异见 [command-reference.md](command-reference.md)。本轮还修正 Ultracode 非法参数误切换、禁用时误报开启，以及 worktree 切换后缺少结果通知；真实键盘检查确认新 context 会显示删除/保留路径，并保留有修改的 worktree。Agent/Workflow 卡片测试 11/11 通过，其中包含与 `pi-claude-code-ui@1.0.114` 的加载顺序及 reload 合约；私有 API 的未来版本兼容性仍需复测。

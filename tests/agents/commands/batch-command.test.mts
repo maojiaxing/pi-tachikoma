@@ -25,9 +25,9 @@ test("/batch submits the batch skill followed by the instruction", async (testCo
 
 test("/batch without an instruction, or without the Agent tool, explains itself and submits nothing", async (testContext) => {
 	const fixture = await createSuiteFixture(testContext);
-	assert.match(await fixture.command("/batch   "), /用法：\/batch <改动说明>/);
+	assert.match(await fixture.command("/batch   "), /^Provide an instruction describing the batch change you want to make\.\n\nExamples:\n  \/batch migrate from react to vue\n/);
 	const narrowed = await createSuiteFixture(testContext, { tools: ["read"] });
-	assert.match(await narrowed.command("/batch rename the helpers"), /没有启用 Agent 工具/);
+	assert.match(await narrowed.command("/batch rename the helpers"), /^\/batch needs the Agent tool, which is not enabled in this session\.$/);
 	await new Promise((resolve) => setTimeout(resolve, 50));
 	assert.deepEqual(userTexts(fixture), []);
 	assert.deepEqual(userTexts(narrowed), []);

@@ -41,6 +41,28 @@ test("package discovery registers /clear and /exit once from the shipped aliases
 	}
 });
 
+test("every command the package registers is described in English", async (testContext) => {
+	const fixture = await packageCommands(testContext);
+	const descriptions = Object.fromEntries(fixture.commands.map((command) => [command.name, command.description]));
+	assert.deepEqual(descriptions, {
+		"agents": "List available agent types and where each is defined",
+		"subtask": "Send a subagent off with your full context; its result comes back here",
+		"tasks": "View and manage everything running in the background",
+		"list-agents": "List subagents and teammates you can message",
+		"peers": "List subagents and teammates you can message (alias of /list-agents)",
+		"agent-backend": "Show which backend runs agents",
+		"batch": "Research and plan a large-scale change, then execute it in parallel across 5–30 isolated worktree agents",
+		"effort": "Set effort level for model usage (Pi's thinking level); ultracode [on|off] toggles workflow orchestration",
+		"workflow-authoring": "Load the pi-cockpit Workflow script authoring reference",
+		"deep-research": "Deep research harness — fan-out web searches, fetch sources, adversarially verify claims, synthesize a cited report",
+		"workflows": "Browse running and completed workflows; pause, resume, stop or save them",
+		"enter-worktree": "Create an isolated worktree and switch this session into it",
+		"exit-worktree": "Return to the original session, keeping or removing the worktree",
+		"clear": "Start a new session with empty context (alias of /new)",
+		"exit": "Exit Pi (alias of /quit)",
+	});
+});
+
 test("/clear creates a new session without using the old UI after a successful replacement", async (testContext) => {
 	const fixture = await packageCommands(testContext);
 	const clear = fixture.commands.find((command) => command.name === "clear");
@@ -63,7 +85,16 @@ test("/clear preserves cancellation feedback", async (testContext) => {
 		async newSession() { return { cancelled: true }; },
 		ui: { notify(text: string, level: string) { notifications.push({ text, level }); } },
 	} as unknown as ExtensionCommandContext);
-	assert.deepEqual(notifications, [{ text: "已取消新建会话", level: "info" }]);
+	assert.deepEqual(notifications, [{ text: "New session cancelled", level: "info" }]);
+});
+
+test("/exit still shuts down when farewell feedback cannot be displayed", async (testContext) => {
+	const fixture = await packageCommands(testContext);
+	const exit = fixture.commands.find((command) => command.name === "exit");
+	assert.ok(exit);
+	let shutdowns = 0;
+	await exit.handler("", { shutdown() { shutdowns++; }, ui: { notify() { throw new Error("stale UI"); } } } as unknown as ExtensionCommandContext);
+	assert.equal(shutdowns, 1);
 });
 
 test("/exit uses the graceful shutdown action, not process termination", async (testContext) => {
@@ -71,8 +102,11 @@ test("/exit uses the graceful shutdown action, not process termination", async (
 	const exit = fixture.commands.find((command) => command.name === "exit");
 	assert.ok(exit);
 	let shutdowns = 0;
-	await exit.handler("", { shutdown() { shutdowns++; } } as ExtensionCommandContext);
+	const farewells: string[] = [];
+	await exit.handler("", { shutdown() { shutdowns++; }, ui: { notify(text: string) { farewells.push(text); } } } as unknown as ExtensionCommandContext);
 	assert.equal(shutdowns, 1);
+	assert.equal(farewells.length, 1);
+	assert.match(farewells[0], /^(Goodbye!|See ya!|Bye!|Catch you later!)$/);
 	const entry = readFileSync(fileURLToPath(new URL("../../src/commands/aliases.ts", import.meta.url)), "utf8");
 	assert.doesNotMatch(entry, /process\.exit|sendUserMessage/);
 });

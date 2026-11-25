@@ -127,7 +127,7 @@ export class WorkflowSuite {
 	}
 	summary(): string {
 		const records = this.list();
-		if (!records.length) return "暂无 workflow 运行。";
+		if (!records.length) return "No workflow runs.";
 		return records.map((run) => run.meta.name + " · " + run.state + " · " + run.agents.filter((call) => ["completed", "replayed"].includes(call.state)).length + "/" + run.agents.length + " · " + run.taskId).join("\n");
 	}
 }

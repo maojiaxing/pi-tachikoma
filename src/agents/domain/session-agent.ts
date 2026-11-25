@@ -1,11 +1,14 @@
 /**
  * The main conversation run as an agent definition: `--agent <name>`, with `--agents <json>` adding
- * definitions for this session. A definition only narrows the session's active tools and picks a model
- * the session may already use; Pi's tools, model scope and project trust stay the limits.
+ * definitions for this session. A definition narrows the session's active tools and picks a model the
+ * session may already use; Pi's tools, model scope and project trust stay the limits. The one thing it
+ * can add is the MCP servers it names in `mcpServers`.
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { McpAccess } from "../contracts.ts";
 import { findDefinition, type AgentDefinition } from "./definitions.ts";
-import { permittedTools, resolveModel, resolveThinkingLevel } from "./policy.ts";
+import { createMcpPolicy, isMcpTool } from "./mcp-access.ts";
+import { resolveModel, resolveThinkingLevel, toolPermission } from "./policy.ts";
 
 export const SESSION_DEFINITIONS_FLAG = "agents";
 export const SESSION_AGENT_FLAG = "agent";
@@ -36,10 +39,31 @@ export function selectSessionAgent(flag: FlagValue, definitions: AgentDefinition
 	return definition;
 }
 
-/** Narrows the session's active tools to what the definition permits and returns what is left. */
-export function restrictSessionTools(extensionApi: ExtensionAPI, definition: AgentDefinition): string[] {
+/** What the main conversation may use while it runs as a definition. */
+export interface SessionAgentPolicy {
+	permitsTool(name: string): boolean;
+	/** Why a call may not run, or undefined when it may. */
+	refusal(name: string, input: unknown): string | undefined;
+}
+
+/** The definition's choice among the session's tools, and the MCP tools its definition gives it. */
+export function createSessionAgentPolicy(definition: AgentDefinition, access: McpAccess | undefined, tools: () => ReturnType<ExtensionAPI["getAllTools"]> = () => []): SessionAgentPolicy {
+	const chosen = toolPermission(definition);
+	const mcp = createMcpPolicy(access);
+	const namespace = (name: string) => tools().find((tool) => tool.name === name)?.namespace;
+	return {
+		permitsTool: (name) => isMcpTool(name) ? mcp.permitsTool(name, namespace(name)) : chosen(name) || mcp.permitsTool(name, namespace(name)),
+		refusal: (name, input) => {
+			const permitted = isMcpTool(name) ? mcp.permitsCall(name, input, namespace(name)) : chosen(name) || mcp.permitsCall(name, input, namespace(name));
+			return permitted ? undefined : mcp.resourceHint(name) ?? `Tool ${name} is outside the tools of agent type "${definition.name}".`;
+		},
+	};
+}
+
+/** Narrows the session's active tools to what the policy permits and returns what is left. */
+export function restrictSessionTools(extensionApi: ExtensionAPI, policy: SessionAgentPolicy): string[] {
 	const current = extensionApi.getActiveTools();
-	const active = permittedTools(current, definition);
+	const active = current.filter((name) => policy.permitsTool(name));
 	if (active.length !== current.length) extensionApi.setActiveTools(active);
 	return active;
 }

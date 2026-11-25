@@ -1,11 +1,12 @@
 /** Windows Core execution inside pi-cockpit. Reference: 0xRichardH/pi-herdr-subagents's CLI transport. */
+import { resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { AgentEvent, AgentExecutor, AgentHandle, AgentMessage, AgentOutcome, AgentState } from "../../contracts.ts";
 import { appendInbox, formatAgentMessage, takeInbox } from "../../domain/mailbox.ts";
 import { missingTerminal, nativeBinding, runHc } from "./hc-cli.ts";
 import { createLauncher } from "./launch.ts";
 import { startMonitor } from "./monitor.ts";
-import { isRecord, readJson, type HerdrOutcome } from "./protocol.ts";
+import { isRecord, readJson, readLaunch, type HerdrOutcome } from "./protocol.ts";
 import { readResumableLaunch } from "./resume.ts";
 import { runtimes, type HerdrRun, type HerdrRuntime } from "./run-state.ts";
 import { ownedTerminal } from "./terminal-ownership.ts";
@@ -229,12 +230,31 @@ export function createHerdrExecutor(host: ReturnType<typeof createHerdrHost>): A
 	};
 	return {
 		backend: "herdr",
+		async recover(record, context) {
+			if (!record.sessionFile) throw new Error(`Agent ${record.id} has no saved Core launch.`);
+			const launch = readLaunch(`${record.sessionFile}.core.json`);
+			const runtime = host.runtimeFor(context);
+			if (launch.ownerSessionId !== runtime.id || launch.binding !== runtime.binding || !launch.resourceName
+				|| launch.agentId !== record.id || resolve(launch.sessionFile) !== resolve(record.sessionFile)) {
+				throw new Error("Saved Core agent does not belong to this parent and terminal binding.");
+			}
+			const handle = new HerdrHandle(record.id);
+			let run = runtime.runs.get(launch.id);
+			if (!run) {
+				run = { launch, resourceName: launch.resourceName, status: "starting", cancelled: record.stoppedByUser === true,
+					reservationFile: `${record.sessionFile}.core.lock`, onOutcome: (outcome) => handle.complete(outcome) };
+				runtime.runs.set(launch.id, run);
+			} else run.onOutcome = (outcome) => handle.complete(outcome);
+			// Inspection retains ownership checks and uncertain acquisition; recovery never dispatches `hc run`.
+			startMonitor(runtime, run);
+			return track(handle, context, launch.id);
+		},
 		async start(spec, context) {
 			const handle = new HerdrHandle(spec.id);
 			const launched = await host.launch({
 				name: spec.name, task: spec.prompt, model: spec.model, thinking: spec.thinkingLevel, tools: spec.tools.join(","),
 				omitContextFiles: spec.omitContextFiles, skills: spec.skills, team: spec.team, teamMemberName: spec.name,
-				maxDepth: spec.maxDepth, agentId: spec.id, sessionDefinitions: spec.sessionDefinitions,
+				maxDepth: spec.maxDepth, agentId: spec.id, sessionDefinitions: spec.sessionDefinitions, mcp: spec.mcp,
 				systemPrompt: spec.instructions, cwd: spec.cwd, interactive: spec.kind === "teammate", kind: spec.kind, depth: spec.depth, maxTurns: spec.maxTurns,
 			}, context, undefined, { onOutcome: (outcome) => handle.complete(outcome) });
 			return track(handle, context, launched.details.id);

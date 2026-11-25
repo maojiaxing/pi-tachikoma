@@ -133,6 +133,17 @@ test("beside an extension that redraws tool rows, Workflow keeps its card and Ag
 	const guarded = prototype.getResultRenderer;
 	keepOwnToolCards(options);
 	assert.equal(prototype.getResultRenderer, guarded, "asking again adds no further layer");
+	// A reload can replace the other extension's methods after our old wrapper was installed.
+	const reloadedDrawn: unknown[] = [];
+	const reloadedForeign: Renderer = (result) => { reloadedDrawn.push(result.details); return "reloaded foreign"; };
+	prototype.getCallRenderer = () => reloadedForeign;
+	prototype.getResultRenderer = () => reloadedForeign;
+	const reloaded = await import(`${pathToFileURL(join(harness.directory, "src/agents/backends/in-process/own-tool-cards.ts")).href}?reload`);
+	reloaded.keepOwnToolCards(options);
+	assert.equal(row("Workflow").getResultRenderer(), own.renderResult);
+	assert.equal(row("Agent").getCallRenderer(), reloadedForeign);
+	assert.equal(row("Agent").getResultRenderer()!({ content: [], details: { status: "completed", totalToolUseCount: 4 } }), "reloaded foreign");
+	assert.deepEqual(reloadedDrawn, [{ status: "completed", totalToolUseCount: 4, toolUses: 4, durationMs: undefined }]);
 });
 
 test("an Agent result is put into the names pi-claude-code-ui reads", async (testContext) => {

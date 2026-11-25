@@ -24,7 +24,7 @@ pi-cockpit 自带 agent 运行时。所有环境使用 `Agent`、`SendMessage`�
 | `TaskStop` | 停止 agent，通过工具结果报告停止情况；保留会话供之后恢复 |
 | `ListAgents` | 显式查看本会话的 agent |
 | `/agents` | 查看内置、用户和项目 agent 类型及来源 |
-| `/tasks` | 打开后台任务列表；RPC/print 模式输出文本 |
+| `/tasks` | 打开后台任务列表；RPC 主机接收文本通知，print 模式的 `ui.notify()` 是空操作 |
 | `/list-agents`、`/peers` | 查看 agent 状态 |
 | `/agent-backend` | 查看执行后端及工具可用性 |
 | `/batch <说明>` | 加载内置 batch skill：调研、拆成 5–30 个互不依赖的单元、给出计划，用户同意后每个单元由一个 `isolation: "worktree"` 的 agent 完成 |
@@ -53,7 +53,9 @@ pi-cockpit 自带 agent 运行时。所有环境使用 `Agent`、`SendMessage`�
 | 其他 agent 的消息 | 暗色一行 `› From @researcher: 摘要或首行`，不含写给模型的包装语 | 加上全文 |
 | teammate 空闲 | `◌ researcher is idle.` | 加上它的最后回答 |
 
-状态一律用状态值本身的英文（`running`、`completed`、`failed`、`stopped`、`queued` 等），用量统一写作 `N tool uses · X tokens · 时长`。交互视图（编辑器下方的 agent 列表、`/tasks`、转录查看器、`/workflows`）里的标题、分组、空状态和按键提示也都是英文，按键提示写作 `↑↓ select · ⏎ open · x stop · esc back` 这种“键 + 动词”的紧凑形式，80 列内不被截断。斜杠命令的说明、命令的文本输出、通知和对话框仍是中文。
+装了 `pi-claude-code-ui` 时，`Agent` 这一行交给它绘制，样式与其他工具行一致：`● Agent 描述 (类型)`，下一行是 `└ Running in background (id)`、`└ Done · 3 tool uses · 4.2k tokens · 9s`、`└ Error: 原因` 等。该包按 pi-subagents 的字段名读结果，所以 `conversation-cards.ts` 的 `restyledAgentResult` 在绘制前把结果换成它的名字（`async_launched` → `background`，到达轮数上限 → `steered`，`totalToolUseCount` → `toolUses`，`totalDurationMs` → `durationMs`，失败原因放进 `error`）；工具返回的 `details` 本身不变。`Workflow` 行该包没有对应绘制，仍用上表的卡片。两者的分工在 `backends/in-process/own-tool-cards.ts`，靠该包在行组件上留下的标记识别它是否已加载；该包改了字段名或标记时，这里要跟着改。
+
+状态一律用状态值本身的英文（`running`、`completed`、`failed`、`stopped`、`queued` 等），用量统一写作 `N tool uses · X tokens · 时长`。交互视图（编辑器下方的 agent 列表、`/tasks`、转录查看器、`/workflows`）里的标题、分组、空状态和按键提示也都是英文，按键提示写作 `↑↓ select · ⏎ open · x stop · esc back` 这种“键 + 动词”的紧凑形式，80 列内不被截断。斜杠命令的说明、命令的文本输出、通知和对话框也是英文，措辞和排版取自 Claude Code 的同名命令（没有同名命令的 `/agent-backend` 参照 `/effort` 不带参数时的 `Current effort level: …`）：列表写作 `Agents (1):`，下面每行 `  [running]  ·  name (id)  ·  type  ·  in-process  ·  description`；`/subtask` 输出 `⑂ forked name (id)`；`/effort high` 输出 `Set effort level to high`；`/agent-backend` 首行是 `Current agent backend: auto (Herdr backend unavailable: not a Windows Herdr Core terminal)`。命令输出走 `ui.notify()`，在对话流里显示为一行暗色文字，不进入模型上下文。
 
 `Agent`、`SendMessage`、`TaskStop`、`Workflow` 注册为 `exposure: "model-only"`：只能由模型直接调用，其他工具（例如 codemode 脚本里的 `tools.Agent()`）调用不到。否则启动会藏在脚本那一行里，没有自己的卡片，结果也不按上表展示。`ListAgents`、任务板和 worktree 工具不受影响。
 
@@ -86,6 +88,14 @@ Agent 遵循 Pi 的工具权限、项目可信状态和模型范围，不增加�
 
 两种执行器都支持 `maxTurns`：完成当前轮工具后停止，返回 `partial` 结果，后续 `SendMessage` 可以继续。中断保留会话，停止结束当前运行；这两种操作有不同的状态和结果语义。
 
+## MCP 定义与关闭边界
+
+`mcpServers` 为运行该定义的会话提供已有服务器引用或专属的内联服务器，包含主会话 `--agent`。内联服务器是用户确认的权限例外，普通工具仍取父会话与定义策略的交集；fork 不获得定义新增的服务器。 配置引用及 `tools` 中的 MCP 条目同样严格取父授权交集：必须由已注册公开工具的 namespace/aliases 和当前 active direct/reach 证明可调用。缺失、connecting、failed、resources-only 或身份无法证明一律报 `currently unavailable`，包括 `--agent` 初始绑定，不猜测配置、不读取 prompt。内联仅可新增 namespace；与已有注册或用户/受信项目 `mcp.json` 名称（含 `-`/`_` 同 namespace）冲突即拒绝。MCP 大小写严格区分，普通 Read/Bash 继续忽略大小写。nested caller 携带 MCP 快照和精确工具上限，长 hash 名由 namespace 标识服务器。
+
+Pi 1.6.0 支持 stdio 和 streamable HTTP，不支持 SSE。配置错误拒绝启动；运行时连接失败由 Pi 保留诊断。项目来源要求 trust，且内联配置不接受 `auth`。`tools` 可写 `mcp__server__*`，`disallowedTools` 的服务器/工具通配符优先拒绝；资源工具要求精确 `server` 参数，只能读取该 agent 获准的服务器。`codemode`、`tool_search` 或其他工具间接发起的调用不能绕过策略。
+
+进程内 agent 结束后异步关闭其内建 MCP 连接，并销毁 SDK 会话；父会话退出会等待已结束 agent 的清理。Pi 的文件扩展工厂可能与父会话共享模块状态，因此不向这些扩展广播伪造的子会话 `session_shutdown(quit)`。Herdr 子进程独立运行，由 Pi 自身关闭其扩展与连接。
+
 ## Herdr 进程与生命周期
 
 启动使用绝对路径和参数数组：
@@ -105,7 +115,11 @@ Core 父子关系维持原有 Agents 树。子进程不继承 `herdr.space` / `h
 
 匹配的结果文件不是退出证据。宿主还必须确认所拥有的 Core 终端已退出；成功要求退出码为 0。非零退出会覆盖成功声明。中断不发布完成结果。启动未确认时保留原有身份，不自动重试；此时的停止请求会在同一子进程出现后执行。
 
-`${sessionFile}.core.lock` 防止同时恢复写入同一会话。恢复核对原父会话、Core 绑定、退出状态和当前工具/模型范围。父 `/reload` 保留运行、清理和送达状态；退出父进程会解除监控，不杀死子进程。完整重启父进程后不会自动恢复内存中的监控记录。
+启动诊断保存在该次启动目录的 `startup.json`，分别记录 CLI 检测、dispatch 返回、所有权匹配、首次 heartbeat 和首次 active 的时间。3 秒候选检测与 10 秒命令预算保持不变；找不到程序、超时、取消和其他错误分别分类，不再把所有检测失败报成 PATH 缺失。诊断只保留受控错误字段，不包含参数、提示正文、环境变量或原始 stderr。获得 live terminal 但尚无有效 heartbeat 时保持 `starting`；dispatch 不确定时显示 `launch unconfirmed`，不会自动重发。
+
+可用 `node --experimental-strip-types scripts/check-herdr-startup-timing.mjs --run --user-core-pid <PID>` 在独立 Core 上复测；fresh profile 样本不代表清空 Windows 文件缓存后的冷启动。测量使用受控 Node child，不能替代真实 Pi、MCP 或 provider 的启动耗时证据。
+
+`${sessionFile}.core.lock` 防止同时恢复写入同一会话。恢复核对原父会话、Core 绑定、退出状态和当前工具/模型范围。父 `/reload` 保留运行、清理和送达状态；退出父进程会解除监控，不杀死普通子进程。重新打开同一父会话时从其专属目录恢复记录；仍在运行的 Herdr 子进程核对 owner、Core 绑定和会话文件后重新接入监控，不派发新进程。失去父进程的进程内会话标为 `stopped`，可发送消息继续保存的对话；绑定不符或后端不可用时明确显示 `monitor unavailable`。
 
 调用方环境和临时 API 凭据通过一次性本地通道传给子进程。凭据不会写入 Core 启动参数、任务文件或 auth.json。已解析的请求头保留字面值及 `null` 删除语义。子进程依赖正常 Pi 资源发现模型/provider 定义，不序列化任意 SDK 内存 provider。
 
@@ -155,4 +169,4 @@ node --experimental-strip-types scripts/check-agent-panel.mts --run
 
 `check-session-agent.mts` 用真实 Pi CLI 和回环模型检查 `--agents`、`--agent`、`initialPrompt` 与 `/batch`：print 和 rpc 模式在任何平台运行；在装有 `hc` 的 Windows 上另起一个隔离 Core 提供伪终端，检查终端界面里的自动提交、命令行 prompt 和被拒绝的 `--agent`，结束后核对原 Core PID 未变。
 
-准确的已运行检查与阶段进度记录在 [实施计划](agent-suite-implementation-plan.md)。其他操作系统的 Herdr 进程后端、任意第三方 provider 和父进程重启后的监控恢复尚未完成系统验证。
+准确的已运行检查与阶段进度记录在 [实施计划](agent-suite-implementation-plan.md)。非 Windows 的 Herdr 进程后端尚未实现；任意第三方 provider 和父进程重启后的监控恢复尚未完成系统验证。

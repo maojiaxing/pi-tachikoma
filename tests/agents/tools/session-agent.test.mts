@@ -54,8 +54,8 @@ test("--agents adds an agent type for this session that replaces a project file 
 	});
 	assert.deepEqual(fixture.extensionErrors, []);
 	const listing = await fixture.command("/agents");
-	assert.match(listing, /reviewer · 本次会话（--agents）\n  The session's reviewer/);
-	assert.match(listing, /session-only · 本次会话（--agents）/);
+	assert.match(listing, /^  reviewer  ·  this session \(--agents\)\n    The session's reviewer$/m);
+	assert.match(listing, /^  session-only  ·  this session \(--agents\)$/m);
 	assert.doesNotMatch(listing, /The project's reviewer/);
 
 	await fixture.call({ name: "Agent", parameters: { description: "review", prompt: "review it", subagent_type: "reviewer", run_in_background: false } });

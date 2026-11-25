@@ -46,11 +46,13 @@ export interface SuiteFixtureOptions {
 	/** Extension flags, as Pi's command line would pass them. */
 	flags?: Record<string, string | boolean>;
 	/** Runs before the session exists, to write what it reads while starting. */
-	prepare?(directories: { agentDirectory: string; cwd: string }): void;
+	prepare?(directories: { agentDirectory: string; cwd: string }): string[] | void;
 	/** User turns the conversation already holds when Pi starts, as when it is continued. */
 	history?: string[];
 	/** Another extension loaded beside this package, as the user's own extensions are. */
 	otherExtension?(extensionApi: ExtensionAPI): void;
+	/** Loads the codemode, tool_search and MCP extensions, which the Pi CLI adds by itself and an SDK session does not. */
+	builtins?: boolean;
 	/** Tools the session starts with, as with `--tools`. */
 	tools?: string[];
 	/** What Pi reports for the project's trust. Left out, Pi's own default applies. */
@@ -63,7 +65,7 @@ export async function createSuiteFixture(testContext: TestContext, options: Suit
 	const previousEnvironment = { ...process.env };
 	for (const name of ["HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SOCKET", "HERDR_ENV"]) delete process.env[name];
 	Object.assign(process.env, { PI_CODING_AGENT_DIR: join(harness.directory, "agent"), PI_OFFLINE: "1", ...options.environment });
-	options.prepare?.({ agentDirectory: process.env.PI_CODING_AGENT_DIR!, cwd: harness.directory });
+	const preparedExtensions = options.prepare?.({ agentDirectory: process.env.PI_CODING_AGENT_DIR!, cwd: harness.directory }) ?? [];
 	const sdk: typeof import("@earendil-works/pi-coding-agent") = await import(harness.moduleUrl("@earendil-works/pi-coding-agent"));
 	const ai: typeof import("@earendil-works/pi-ai") = await import(harness.moduleUrl("@earendil-works/pi-ai"));
 	const extensionPath = fileURLToPath(harness.copyExtension("agents.ts", "agents.ts"));
@@ -79,9 +81,9 @@ export async function createSuiteFixture(testContext: TestContext, options: Suit
 		options.projectTrusted === undefined ? undefined : { projectTrusted: options.projectTrusted });
 	const services = await sdk.createAgentSessionServices({ cwd: harness.directory, agentDir: process.env.PI_CODING_AGENT_DIR, settingsManager,
 		...(options.flags ? { extensionFlagValues: new Map(Object.entries(options.flags)) } : {}), resourceLoaderOptions: {
-		additionalExtensionPaths: [extensionPath],
+		additionalExtensionPaths: [extensionPath, ...preparedExtensions],
 		noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
-		extensionFactories: [(api) => {
+		extensionFactories: [...(options.builtins ? [sdk.createCodemodeExtension(), sdk.createToolSearchExtension(), sdk.createMcpExtension()] : []), (api) => {
 			options.otherExtension?.(api);
 			api.registerProvider("suite-fixture", {
 				apiKey: "disposable-suite-fixture", api: "openai-completions", baseUrl: "https://example.invalid",

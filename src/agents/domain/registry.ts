@@ -3,6 +3,7 @@
  * State is kept on globalThis because /reload replaces this module while agents keep running.
  */
 import { randomUUID } from "node:crypto";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { writeFileAtomic } from "../../shared/atomic-file.ts";
 import type { AgentEvent, AgentHandle, AgentOutcome, AgentRecord, AgentSpec, AgentState, BackendKind } from "../contracts.ts";
@@ -88,7 +89,7 @@ export class AgentRegistry {
 		const record: AgentRecord = {
 			version: 1, id: spec.id, name: spec.name, kind: spec.kind, backend, definitionName: spec.definitionName, description: spec.description,
 			model: spec.model, thinkingLevel: spec.thinkingLevel, tools: spec.tools, cwd: spec.cwd, depth: spec.depth, maxDepth: spec.maxDepth, parentId: spec.parentId,
-			maxTurns: spec.maxTurns, omitContextFiles: spec.omitContextFiles, skills: spec.skills, worktree: spec.worktree, team: spec.team, outputSchema: spec.outputSchema,
+			maxTurns: spec.maxTurns, omitContextFiles: spec.omitContextFiles, skills: spec.skills, worktree: spec.worktree, team: spec.team, outputSchema: spec.outputSchema, mcp: spec.mcp,
 			forkSystemPrompt: spec.forkContext?.systemPrompt, instructions: spec.instructions, projectTrusted: spec.projectTrusted, color: spec.color, directory: spec.directory,
 			outputFile: join(spec.directory, `agent-${spec.id}.output.md`), state: "starting", startedAt: Date.now(), foreground, toolCount: 0, tokenCount: 0,
 		};
@@ -160,6 +161,8 @@ export class AgentRegistry {
 
 	remove(agentId: string): void {
 		if (this.state.handles.has(agentId)) return;
+		const record = this.state.records.get(agentId);
+		if (record) rmSync(metadataFile(record), { force: true });
 		this.state.records.delete(agentId);
 		this.state.onChange?.();
 	}

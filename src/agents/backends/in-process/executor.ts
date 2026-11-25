@@ -1,8 +1,10 @@
 /** Runs agents as Pi sessions inside the parent process. */
+import { currentChildProjectTrust } from "../../domain/project-trust.ts";
 import type { AgentSession, AgentSessionEvent, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { AgentEvent, AgentExecutor, AgentHandle, AgentMessage, AgentOutcome, AgentRecord, AgentSpec } from "../../contracts.ts";
+import { resolveModel } from "../../domain/policy.ts";
 import { formatAgentMessage } from "../../domain/mailbox.ts";
-import { createChildSession, type ChildSession } from "./session-factory.ts";
+import { closeChildSession, createChildSession, type ChildSession } from "./session-factory.ts";
 
 const ACTIVITY_LIMIT = 60;
 /** Arguments that say what a tool call is about, in the order they are looked for. */
@@ -21,6 +23,14 @@ function failureOf(session: AgentSession): string | undefined {
 	if (!last || last.role !== "assistant") return "The agent produced no response.";
 	if (last.stopReason === "error") return last.errorMessage?.trim() || "The model request failed without a message.";
 	return undefined;
+}
+
+/** An outcome is delivered immediately; parent shutdown waits for the child's owned resources to close. */
+const closing = new Set<Promise<void>>();
+
+function closeSession(session: AgentSession): void {
+	const closed = closeChildSession(session).finally(() => { closing.delete(closed); });
+	closing.add(closed);
 }
 
 export class InProcessHandle implements AgentHandle {
@@ -147,7 +157,7 @@ export class InProcessHandle implements AgentHandle {
 		this.settledAlready = true;
 		this.queuedMessages.length = 0;
 		this.unsubscribe?.();
-		this.session?.dispose();
+		if (this.session) closeSession(this.session);
 		this.session = undefined;
 		this.resolveSettled({ ...outcome, structuredOutput: this.child?.structuredOutput() });
 	}
@@ -155,11 +165,11 @@ export class InProcessHandle implements AgentHandle {
 
 export function createInProcessExecutor(): AgentExecutor {
 	const open = (source: AgentSpec | AgentRecord, context: ExtensionContext): Promise<ChildSession> => createChildSession({
-		context, cwd: source.cwd, model: source.model, thinkingLevel: source.thinkingLevel, tools: source.tools, instructions: source.instructions,
+		context, cwd: source.cwd, model: resolveModel(context, source.model, {}), thinkingLevel: source.thinkingLevel, tools: source.tools, instructions: source.instructions,
 		childBinding: "childBinding" in source ? source.childBinding : undefined,
 		outputSchema: "outputSchema" in source ? source.outputSchema : undefined,
-		maxTurns: source.maxTurns, projectTrusted: source.projectTrusted, directory: source.directory,
-		omitContextFiles: source.omitContextFiles, skills: source.skills,
+		maxTurns: source.maxTurns, projectTrusted: currentChildProjectTrust(source.projectTrusted, context.isProjectTrusted(), context.cwd, source.cwd), directory: source.directory,
+		omitContextFiles: source.omitContextFiles, skills: source.skills, mcp: source.mcp,
 		team: "team" in source ? source.team : undefined, teamMemberName: source.name,
 		forkContext: "forkContext" in source ? source.forkContext : undefined,
 		forkSystemPrompt: "forkSystemPrompt" in source ? source.forkSystemPrompt : undefined,
@@ -167,6 +177,7 @@ export function createInProcessExecutor(): AgentExecutor {
 	});
 	return {
 		backend: "in-process",
+		async closed() { await Promise.all(closing); },
 		async start(spec, context) {
 			const handle = new InProcessHandle(spec.id, spec.kind === "teammate");
 			await handle.begin(() => open(spec, context), spec.prompt);

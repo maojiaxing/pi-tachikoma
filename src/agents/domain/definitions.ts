@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { getAgentDir, parseFrontmatter, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { DefinitionSource } from "../contracts.ts";
 import { BUILTIN_DEFINITIONS } from "./builtin-definitions.ts";
+import { parseMcpServers, type McpServerEntry } from "./mcp-access.ts";
 
 export interface AgentDefinition {
 	name: string; description: string; body: string; hidden: boolean; source: DefinitionSource;
@@ -12,6 +13,10 @@ export interface AgentDefinition {
 	isolation?: "worktree"; skills?: string[]; omitContextFiles?: boolean;
 	/** Submitted as the first user turn when the main conversation runs as this definition. */
 	initialPrompt?: string;
+	/** MCP servers the agent gets: ones the session has, by name, and ones defined here for the agent alone. */
+	mcpServers?: McpServerEntry[];
+	/** What is wrong with the definition's `mcpServers`. The definition stays listed and refuses to start an agent. */
+	mcpServersError?: string;
 }
 
 const COLORS = ["red", "blue", "green", "yellow", "purple", "orange", "pink", "cyan"];
@@ -30,8 +35,15 @@ function nameList(value: unknown): string[] | undefined {
 /** One definition from its fields, spelled as in a definition file's frontmatter, and its body. */
 function definitionFrom(name: string, fields: Record<string, unknown>, body: string, source: DefinitionSource): AgentDefinition {
 	const effort = typeof fields.effort === "string" ? fields.effort : fields.thinking;
+	let mcpServers: McpServerEntry[] | undefined;
+	let mcpServersError: string | undefined;
+	if (fields.mcpServers !== undefined && fields.mcpServers !== null) {
+		try { mcpServers = parseMcpServers(fields.mcpServers, source); }
+		catch (error) { mcpServersError = error instanceof Error ? error.message : String(error); }
+	}
 	return {
 		name, body, source, description: typeof fields.description === "string" ? fields.description : "",
+		mcpServers, mcpServersError,
 		hidden: fields["disable-model-invocation"] === true,
 		model: typeof fields.model === "string" ? fields.model : undefined,
 		thinking: typeof effort === "string" ? effort : undefined,
@@ -85,7 +97,9 @@ export function parseSessionDefinitions(json: string): AgentDefinition[] {
 				throw new Error(`Invalid --agents: "${name}".${field} must be a comma-separated string or a list of names.`);
 			}
 		}
-		return definitionFrom(name, fields, fields.prompt ?? "", "cli");
+		const definition = definitionFrom(name, fields, fields.prompt ?? "", "cli");
+		if (definition.mcpServersError) throw new Error(`Invalid --agents: "${name}".mcpServers: ${definition.mcpServersError}`);
+		return definition;
 	});
 }
 

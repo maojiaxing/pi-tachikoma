@@ -2,7 +2,8 @@
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
-import type { AgentKind, TeamContext, ThinkingLevel } from "../../contracts.ts";
+import type { AgentKind, McpAccess, TeamContext, ThinkingLevel } from "../../contracts.ts";
+import { isMcpAccess } from "../../domain/mcp-access.ts";
 import { THINKING_LEVELS } from "../../domain/policy.ts";
 
 export type HerdrChildPhase = "starting" | "active" | "waiting" | "interrupted" | "finalizing";
@@ -20,6 +21,8 @@ export interface HerdrLaunch {
 	skills?: string[];
 	/** The parent session's `--agents` JSON, for a child that may delegate. */
 	sessionDefinitions?: string;
+	/** MCP servers and tools the agent's definition gives it. The child registers the servers and applies the policy. */
+	mcp?: McpAccess;
 	id: string;
 	name: string;
 	cwd: string;
@@ -53,11 +56,43 @@ export interface HerdrOutcome {
 	exitConfirmed?: boolean;
 	exitCode?: number;
 }
+export interface HerdrCliFailure {
+	kind: "timeout" | "not_found" | "aborted" | "other";
+	code?: string | number;
+	signal?: string;
+	stderrKind?: "not_found";
+	stderrPresent: boolean;
+}
+export interface HerdrCliDetection {
+	startedAt: number;
+	elapsedMs: number;
+	attempts: Array<{ candidate: "hc" | "herdr-core"; elapsedMs: number; failure?: HerdrCliFailure }>;
+}
+/** Safe startup evidence. No argv, task text, environment, raw errors or raw stderr. */
+export interface HerdrStartup {
+	version: 1;
+	id: string;
+	startedAt: number;
+	cliDetection?: HerdrCliDetection;
+	cliCached: boolean;
+	dispatch?: { startedAt: number; elapsedMs: number; outcome: "acknowledged" | "unconfirmed"; failure?: HerdrCliFailure };
+	confirmationFailure?: "invalid_reply" | "identity_mismatch" | "inspection_failed";
+	inspectionFailure?: HerdrCliFailure;
+	ownedMatchAt?: number;
+	heartbeatAt?: number;
+	heartbeatObservedAt?: number;
+	firstActiveAt?: number;
+	firstActiveObservedAt?: number;
+}
+
 export interface HerdrActivity {
 	version: 1;
 	id: string;
 	phase: HerdrChildPhase;
 	updatedAt: number;
+	/** Retained across overwritten activity artifacts so polling cannot lose startup milestones. */
+	firstHeartbeatAt?: number;
+	firstActiveAt?: number;
 	toolCount?: number;
 	tokenCount?: number;
 	activity?: string;
@@ -86,6 +121,7 @@ export function readLaunch(path: string): HerdrLaunch {
 		|| (value.agentId !== undefined && (typeof value.agentId !== "string" || !/^[a-f0-9]{8}$/.test(value.agentId)))
 		|| (value.omitContextFiles !== undefined && typeof value.omitContextFiles !== "boolean")
 		|| (value.sessionDefinitions !== undefined && typeof value.sessionDefinitions !== "string")
+		|| (value.mcp !== undefined && !isMcpAccess(value.mcp))
 		|| (value.skills !== undefined && (!Array.isArray(value.skills) || !value.skills.every((skill) => typeof skill === "string")))
 		|| (value.maxTurns !== undefined && (!Number.isInteger(value.maxTurns) || Number(value.maxTurns) < 1))
 		|| typeof value.name !== "string" || !value.name.trim()
@@ -117,7 +153,18 @@ export function readOutcome(path: string, id: string): HerdrOutcome | undefined 
 	return undefined;
 }
 
-export function writeArtifact(path: string, value: HerdrLaunch | HerdrOutcome | HerdrActivity): void {
+export function writeArtifact(path: string, value: HerdrLaunch | HerdrOutcome | HerdrActivity | HerdrStartup): void {
+	if ("phase" in value) {
+		// Only the child writes activity. Preserve the first events even if the host polls after they were overwritten.
+		let previous: Record<string, unknown> | undefined;
+		try {
+			const candidate = readJson(path);
+			if (isRecord(candidate) && candidate.version === 1 && candidate.id === value.id) previous = candidate;
+		} catch { /* This is the first heartbeat, or an incomplete/stale artifact. */ }
+		const timestamp = (candidate: unknown): number | undefined => typeof candidate === "number" && Number.isFinite(candidate) ? candidate : undefined;
+		value = { ...value, firstHeartbeatAt: timestamp(previous?.firstHeartbeatAt) ?? value.updatedAt,
+			firstActiveAt: timestamp(previous?.firstActiveAt) ?? (value.phase === "active" ? value.updatedAt : undefined) };
+	}
 	const temporaryPath = `${path}.${randomUUID()}.tmp`;
 	try {
 		writeFileSync(temporaryPath, JSON.stringify(value), { encoding: "utf8", mode: 0o600 });
