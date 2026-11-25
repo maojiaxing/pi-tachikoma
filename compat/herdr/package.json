@@ -1,7 +1,0 @@
-{
-  "name": "pi-cockpit-herdr-compat",
-  "private": true,
-  "type": "module",
-  "pi": { "extensions": ["./index.ts"] },
-  "peerDependencies": { "@earendil-works/pi-coding-agent": "*" }
-}

@@ -604,7 +604,7 @@ audit-routes › Audit › src/routes/admin.ts            运行中 · attempt 2
 - pi-cockpit 自己可以加 npm 依赖，目前只需要一个 JSON Schema 校验库（如 `ajv`）。
 - 路由器收缩成一条规则：cockpit 的工具始终启用；检测到 `@tintinweb/pi-subagents` 的工具时停用并拦截（沿用现有的按包归属判断），启动时提示从 `settings.json` 的 `packages` 里移除它。
 - 同名工具不会让 Pi 加载失败，但谁生效取决于加载顺序（见 12.1），所以启用新接口前必须先移除 tintinweb。cockpit 启动时检测到它就给出明确提示。同名的 `workflow-authoring` skill 同理。
-- `pi-herdr-agents` 和 `compat/herdr` 先不动。Herdr 后端在非 Windows 上验证通过后（期 5）再决定是否退役。
+- `pi-herdr-agents` 和 `compat/herdr` 已在期 5 之后按用户决定退役（见 [agent-backends.md](agent-backends.md) 的“外部包迁移”）。它们在任何环境都已不承担委派，所以没有等非 Windows 的 Herdr 后端。
 
 ## 12. 分期
 

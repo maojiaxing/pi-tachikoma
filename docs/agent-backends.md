@@ -117,13 +117,14 @@ Node 24.16.0 / Windows 的 fetch 退出路径曾触发原生关闭竞态；子�
 
 ```bash
 pi remove npm:@tintinweb/pi-subagents
+pi remove npm:pi-herdr-agents
 ```
 
-本机已经执行卸载，并在 `~/.pi/agent/backups/remove-tintinweb-2026-11-24T01-48-50-152Z/` 备份了设置和 npm 清单。卸载后验证了配置项、依赖项和安装目录均已移除。已有 Pi 会话需 `/reload` 或重新启动才会更换已加载的工具。
+两个包在本机都已卸载，各自备份了设置和 npm 清单：`~/.pi/agent/backups/remove-tintinweb-2026-11-24T01-48-50-152Z/` 和 `~/.pi/agent/backups/remove-pi-herdr-agents-2026-11-24T23-41-52-049Z/`。卸载后验证了配置项、依赖项和安装目录均已移除。已有 Pi 会话需 `/reload` 或重新启动才会更换已加载的工具和 skill。
 
-仍安装外部委派包时，cockpit 按包来源撤下它们的同类工具并拦截间接调用。同名工具可能因扩展加载顺序冲突，应移除旧委派扩展；普通工具不会因名称相似而受影响。
+`pi-herdr-agents` 的退役（2026-11-25）：它的原始扩展在 Windows Core 内会抛错，所以此前以 `{ "source": "npm:pi-herdr-agents", "extensions": [] }` 安装，只剩一个指向已停用后端的 skill；本包的 `compat/herdr` 条目在 Windows Core 内直接返回，在其他环境加载它的原始 factory，而 factory 注册的委派工具又被 suite 撤下。两者在任何环境都不再承担委派，因此一起移除：先从设置的 `extensions` 去掉 `.../pi-cockpit/compat/herdr`，再 `pi remove npm:pi-herdr-agents`，然后删除本包的 `compat/herdr/`、它的测试和共存检查脚本。顺序不能反：设置里还列着兼容条目时删掉目录，Pi 会因扩展加载失败而无法启动。
 
-本机保留的 `pi-herdr-agents@3.12.1` 原始扩展在 Windows Core 内会抛错，导致 Pi CLI 退出 1。因此其设置继续使用 `{ "source": "npm:pi-herdr-agents", "extensions": [] }`，并加载可选的 `compat/herdr` 条目；这保留包的 skills。兼容条目在 Windows Core 跳过旧 factory，其他环境继续调用原 factory，后者的委派工具会被 suite 撤下。外部包不是 cockpit 的运行时依赖。[旧配置补丁](windows-core-activation.patch.json) 仅为历史记录，不能直接重放到已修改的数组。
+仍安装外部委派包的机器上，cockpit 照旧按包来源撤下它们的同类工具并拦截间接调用，旧版本兼容条目的包名也仍被识别（`shared/legacy-names.ts`）。同名工具可能因扩展加载顺序冲突，应移除旧委派扩展；普通工具不会因名称相似而受影响。
 
 ## Workflow 边界
 
@@ -138,14 +139,15 @@ npm test
 npm run typecheck
 npm pack --dry-run
 node --experimental-strip-types scripts/check-core-lifecycle.mts --run
-node --experimental-strip-types scripts/check-core-coexistence.mts --run
 node --experimental-strip-types scripts/check-core-gui.mts --run
 node --experimental-strip-types scripts/check-session-agent.mts --run
+node --experimental-strip-types scripts/check-agent-display.mts --run
+node --experimental-strip-types scripts/check-agent-panel.mts --run
 ```
 
 默认测试使用真实 Pi SDK、确定性的本地 provider 和替代的 hc 边界，覆盖两个执行器的启动、工具策略、消息、停止、恢复、仅送达一次、退出确认、reload 和 UI 视图。测试不会调用付费模型。
 
-真实生命周期检查创建隔离 Core，使用统一工具和真实 Pi CLI，覆盖并行、唤醒、消息、中断、停止、恢复、错误、凭据和中文路径，最后核对原 Core PID 未变。共存检查验证卸载 tintinweb 后的真实 CLI 启动及 Herdr 兼容配置。GUI 检查使用当前 Herdr App，验证原生 Agents 树、侧栏面板切换、返回、reload、恢复和停止，只清理自己拥有的测试子进程。
+真实生命周期检查创建隔离 Core，使用统一工具和真实 Pi CLI，覆盖并行、唤醒、消息、中断、停止、恢复、错误、凭据和中文路径，最后核对原 Core PID 未变。GUI 检查使用当前 Herdr App，验证原生 Agents 树、侧栏面板切换、返回、reload、恢复和停止，只清理自己拥有的测试子进程。
 
 `check-agent-display.mts` 在隔离 Core 的伪终端里启动真实的终端界面，用回环模型依次触发等待中的 agent、后台 agent、codemode 脚本里的 `tools.Agent()` 和一个 workflow，核对屏幕上的卡片、结果通知和 `/workflows` 三层视图。`hc read` 要等屏幕静止才返回，所以 `/workflows` 是在运行结束后读取的；运行中的画面见实施计划记录的证据。
 

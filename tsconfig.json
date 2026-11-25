@@ -11,5 +11,5 @@
 		"skipLibCheck": true,
 		"types": ["node"]
 	},
-	"include": ["extensions", "src", "compat", "scripts", "tests"]
+	"include": ["extensions", "src", "scripts", "tests"]
 }

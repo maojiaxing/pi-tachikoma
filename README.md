@@ -122,13 +122,14 @@ node --experimental-strip-types scripts/install-herdr-panel.mts --run
 
 A Herdr result requires a matching artifact and confirmed owned-process exit; successful completion requires exit code zero. Startup version 2 adds agent kind/depth, mailbox and turn-limit metadata while accepting old version 1 records. Existing ownership labels and reload keys remain compatible. Node children retain the Windows shutdown workaround described in [backend contracts](docs/agent-backends.md).
 
-The former core_subagent* parent tools and the temporary PI_COCKPIT_AGENT_SUITE switch have been removed. Remove the old agent package before reloading:
+The former core_subagent* parent tools and the temporary PI_COCKPIT_AGENT_SUITE switch have been removed, and so has the `compat/herdr` entry that loaded pi-herdr-agents outside Windows Core. Remove the old agent packages before reloading; if your settings list `.../pi-cockpit/compat/herdr` under `extensions`, remove that entry first:
 
 ```bash
 pi remove npm:@tintinweb/pi-subagents
+pi remove npm:pi-herdr-agents
 ```
 
-That removal has already been performed on this machine, with a settings and npm-manifest backup. Existing loaded sessions require /reload or a new session. If pi-herdr-agents 3.12.1 is still installed, retain its extensions: [] configuration and the optional compat/herdr entry to avoid its Windows Core factory error; its skills remain available. See [migration and verification details](docs/agent-backends.md).
+Both removals have been performed on this machine, each with a settings and npm-manifest backup. Existing loaded sessions require /reload or a new session. Where one of the packages is still installed, pi-cockpit withdraws its delegation tools by package provenance. See [migration and verification details](docs/agent-backends.md).
 
 在 Herdr 交互会话中，`PI_COCKPIT_AGENT_TEAMS=1` 或 `cockpit.agents.teams: true` 启用 Teams。通过 `Agent` 的 `name` 创建的 teammate 在主会话右侧等高排列，新增或退出成员后自动均分右列。进程内会话通过 `/tasks` 查看成员。
 
@@ -160,7 +161,6 @@ Opt-in system checks require Windows and an already installed Core CLI:
 
 ```bash
 node --experimental-strip-types scripts/check-core-lifecycle.mts --run
-node --experimental-strip-types scripts/check-core-coexistence.mts --run
 node --experimental-strip-types scripts/check-core-gui.mts --run
 ```
 
@@ -172,7 +172,7 @@ node --experimental-strip-types scripts/check-core-gui.mts --run
 
 The lifecycle check starts a disposable Core with private session/socket/state paths, real Pi CLI children and a local deterministic provider. The GUI check uses the caller's existing Core/Herdr App with isolated Pi resources and a local provider: it verifies background children in the Agents tree, sidebar selection into the existing fullscreen parent panel, no new tabs, non-destructive return, reload, resume, completion and cancellation. It temporarily switches the visible panel, captures a screenshot and cleans up only its owned test children.
 
-The lifecycle check uses the unified Agent, SendMessage and TaskStop tools with isolated Pi resources. It covers parallel execution, result delivery, messages, interrupt/stop/resume, reload, provider errors, explicit completion, runtime authentication and Chinese paths. It verifies owned exit evidence and the original Core PID before and after cleanup. Evidence is retained in the printed temporary directory. The coexistence check verifies clean CLI startup without tintinweb and preservation of unrelated resources.
+The lifecycle check uses the unified Agent, SendMessage and TaskStop tools with isolated Pi resources. It covers parallel execution, result delivery, messages, interrupt/stop/resume, reload, provider errors, explicit completion, runtime authentication and Chinese paths. It verifies owned exit evidence and the original Core PID before and after cleanup. Evidence is retained in the printed temporary directory.
 
 ## Install
 

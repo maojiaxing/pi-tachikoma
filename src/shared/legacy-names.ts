@@ -27,6 +27,10 @@ export const EDITOR_PATCH_SYMBOL_KEY = "pi-context-meter:patched-editor-top-bord
 export const RUNTIMES_GLOBAL_KEY = "__piContextMeterCoreRuntimes";
 export const CHILD_HEADERS_GLOBAL_KEY = "__piContextMeterCoreChildHeaders";
 
-/** Package names this package and its Herdr compatibility entry were published under earlier. */
+/** The name this package was published under earlier. */
 export const FORMER_PACKAGE_NAME = "pi-context-meter";
-export const FORMER_COMPAT_PACKAGE_NAME = "pi-context-meter-herdr-compat";
+/**
+ * Names of the entry that loaded pi-herdr-agents outside Windows Core, which earlier versions shipped.
+ * A copy a user's settings still load registers that package's tools under these names.
+ */
+export const FORMER_COMPAT_PACKAGE_NAMES: readonly string[] = ["pi-cockpit-herdr-compat", "pi-context-meter-herdr-compat"];

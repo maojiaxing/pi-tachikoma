@@ -15,7 +15,6 @@
   "files": [
     "extensions",
     "src",
-    "compat",
     "herdr",
     "skills",
     "workflows",

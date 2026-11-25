@@ -46,7 +46,6 @@ npm run typecheck           # 重构期新增，见 R0
 npm pack --dry-run          # 发布内容检查
 node --experimental-strip-types scripts/check-core-lifecycle.mts --run     # 改动 Herdr 后端时
 node --experimental-strip-types scripts/check-core-gui.mts --run           # 改动侧栏或标签时
-node --experimental-strip-types scripts/check-core-coexistence.mts --run   # 改动路由或 compat 时
 ```
 
 后三个是现有的手动系统检查，需要真实的 Core 和 Herdr App。
@@ -108,7 +107,7 @@ pi-cockpit/
 ├─ skills/batch/SKILL.md                                  期 5
 ├─ workflows/deep-research.js                             期 4
 ├─ herdr/                      Herdr App 模块，不动
-├─ compat/herdr/               不动，期 5 评估
+├─ compat/herdr/               已删除（期 5 之后退役）
 ├─ tests/
 │  ├─ support/                 harness.mts fake-timers.mts fake-hc.mts fixtures/
 │  ├─ architecture.test.mts    依赖方向和命名检查

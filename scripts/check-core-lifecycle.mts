@@ -4,7 +4,6 @@ import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, symlinkSync } from "node:fs";
 import { createServer } from "node:http";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
@@ -176,13 +175,9 @@ for (const part of ["extensions", "src", "skills", "workflows"]) cpSync(fileURLT
 cpSync(fileURLToPath(new URL("../package.json", import.meta.url)), join(pluginPath, "package.json"));
 mkdirSync(join(workspace, "node_modules"), { recursive: true });
 for (const dependency of ["acorn", "ajv"]) { const source = fileURLToPath(new URL("../node_modules/" + dependency, import.meta.url)); if (existsSync(source)) symlinkSync(source, join(workspace, "node_modules", dependency), "junction"); }
-cpSync(fileURLToPath(new URL("../compat", import.meta.url)), join(pluginPath, "compat"), { recursive: true });
-const herdrPackage = join(homedir(), ".pi", "agent", "npm", "node_modules", "pi-herdr-agents");
-assert.ok(existsSync(join(herdrPackage, "package.json")), "the external Herdr package must already be installed");
 writeFileSync(join(agentDirectory, "models.json"), JSON.stringify({ providers: { "core-check": provider } }));
 writeFileSync(join(agentDirectory, "settings.json"), JSON.stringify({
-	packages: [{ source: herdrPackage, extensions: [] }],
-	extensions: [pluginPath, join(pluginPath, "compat", "herdr")], defaultProvider: "core-check", defaultModel: "fixture", quietStartup: true,
+	extensions: [pluginPath], defaultProvider: "core-check", defaultModel: "fixture", quietStartup: true,
 	defaultProjectTrust: "never", cacheWarming: "off", retry: { enabled: false }, compaction: { enabled: false }, lastChangelogVersion: "1.6.0",
 }));
 const ownershipFile = join(harness.directory, "core-ownership.json");
@@ -383,7 +378,7 @@ try {
 	assert.equal(credentials.some((credential) => (JSON.stringify(cliRecords) + cliError + cliOutput).includes(credential)), false, "credentials must not appear in CLI output");
 	inspectArtifacts(join(directory, "CLI parent sessions"));
 	assert.equal(credentials.some((credential) => readFileSync(join(agentDirectory, "auth.json"), "utf8").includes(credential)), false);
-	const passedEvidence = { compatibilityConfiguration: true, unifiedTools: true, single: true, parallel: true, parentWakeup: true, callerEnvironmentAuth: true, runtimeOnlyAuth: true, literalParentCliApiKey: true, storedAuthOverride: true, resolvedLiteralHeaders: true, nullableHeaders: true, inboxSteering: true, interrupt: true, stop: true, resume: true, reload: true, failedOutcome: true, explicitDone: true, credentialArtifactsClean: true, windowsChinesePaths: true, isolatedOriginalExitCodesChecked: true, uniqueSdkResults: 8, uniqueCliResults: 1, childRequests, cliChildRequests, providerRequests, piVersion: "1.6.0", coreVersion: started.version };
+	const passedEvidence = { unifiedTools: true, single: true, parallel: true, parentWakeup: true, callerEnvironmentAuth: true, runtimeOnlyAuth: true, literalParentCliApiKey: true, storedAuthOverride: true, resolvedLiteralHeaders: true, nullableHeaders: true, inboxSteering: true, interrupt: true, stop: true, resume: true, reload: true, failedOutcome: true, explicitDone: true, credentialArtifactsClean: true, windowsChinesePaths: true, isolatedOriginalExitCodesChecked: true, uniqueSdkResults: 8, uniqueCliResults: 1, childRequests, cliChildRequests, providerRequests, piVersion: "1.6.0", coreVersion: started.version };
 	writeFileSync(join(directory, "passed.json"), JSON.stringify(passedEvidence, null, 2));
 	console.log("PASS: single/parallel Pi children through Agent, automatic results, env/runtime/CLI auth, literal/nullable headers, inbox steering, interrupt, TaskStop, resume by SendMessage, reload, failure/done, Windows space/Chinese paths");
 } finally {

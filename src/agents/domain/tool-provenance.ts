@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { FORMER_COMPAT_PACKAGE_NAME, FORMER_PACKAGE_NAME } from "../../shared/legacy-names.ts";
+import { FORMER_COMPAT_PACKAGE_NAMES, FORMER_PACKAGE_NAME } from "../../shared/legacy-names.ts";
 
 export type DelegationPackage = "herdr" | "subagents" | "cockpit";
 type ToolInfo = ReturnType<ExtensionAPI["getAllTools"]>[number];
@@ -17,7 +17,7 @@ export const DELEGATION_PACKAGES = {
 function delegationPackageForName(packageName: unknown): DelegationPackage | undefined {
 	// Existing sessions and saved resource metadata can still carry the former package names.
 	if (packageName === DELEGATION_PACKAGES.cockpit.packageName || packageName === FORMER_PACKAGE_NAME) return "cockpit";
-	if (packageName === DELEGATION_PACKAGES.herdr.packageName || packageName === "pi-cockpit-herdr-compat" || packageName === FORMER_COMPAT_PACKAGE_NAME) return "herdr";
+	if (packageName === DELEGATION_PACKAGES.herdr.packageName || (typeof packageName === "string" && FORMER_COMPAT_PACKAGE_NAMES.includes(packageName))) return "herdr";
 	if (packageName === DELEGATION_PACKAGES.subagents.packageName) return "subagents";
 	return undefined;
 }
