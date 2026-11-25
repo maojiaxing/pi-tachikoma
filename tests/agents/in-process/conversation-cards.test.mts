@@ -91,3 +91,30 @@ test("a message from another agent is a one-line preview without the wrapper wri
 	assert.equal(cards.agentMessageText(content, { from: "researcher", summary: "migration done" }, theme, expanded), "› From @researcher: migration done\n     Migration finished.\n     All tests pass.");
 	assert.equal(cards.teammateIdleText("researcher is idle.\n\nFinal answer.", theme, collapsed), "◌ researcher is idle. · ctrl+o to expand");
 });
+
+test("the Agent row keeps this package's card when another extension replaces Pi's choice of a tool's renderers", async (testContext) => {
+	const harness = createTestHarness();
+	testContext.after(() => harness.dispose());
+	harness.copyExtension("agents.ts", "agents.ts");
+	const sdk: typeof import("@earendil-works/pi-coding-agent") = await import(harness.moduleUrl("@earendil-works/pi-coding-agent"));
+	const { keepOwnToolCards }: typeof import("../../../src/agents/backends/in-process/own-tool-cards.ts") = await import(pathToFileURL(join(harness.directory, "src/agents/backends/in-process/own-tool-cards.ts")).href);
+	const prototype = sdk.ToolExecutionComponent.prototype as unknown as Record<"getCallRenderer" | "getResultRenderer", (this: unknown) => unknown>;
+	const original = { getCallRenderer: prototype.getCallRenderer, getResultRenderer: prototype.getResultRenderer };
+	testContext.after(() => { Object.assign(prototype, original); });
+	keepOwnToolCards(["Agent"]);
+	// As pi-claude-code-ui does: a tool's own renderers are passed over for the extension's, which reads an
+	// Agent result by another package's status names and draws a background launch as "Error: unknown".
+	const foreign = (): string => "Error: unknown";
+	prototype.getCallRenderer = () => foreign;
+	prototype.getResultRenderer = () => foreign;
+	keepOwnToolCards(["Agent"]);
+	const own = { renderCall: (): string => "Agent(Review auth)", renderResult: (): string => "Running in the background" };
+	const row = (toolName: string): typeof prototype => Object.assign(Object.create(prototype), { toolName, toolDefinition: own });
+	assert.equal(row("Agent").getCallRenderer(), own.renderCall);
+	assert.equal(row("Agent").getResultRenderer(), own.renderResult);
+	assert.equal(row("web_search").getResultRenderer(), foreign, "a tool of another package stays as the other extension draws it");
+	assert.equal(Object.assign(Object.create(prototype), { toolName: "Agent", toolDefinition: undefined }).getResultRenderer(), foreign, "without a card of its own the row is drawn as before");
+	const guarded = prototype.getResultRenderer;
+	keepOwnToolCards(["Agent"]);
+	assert.equal(prototype.getResultRenderer, guarded, "asking again adds no further layer");
+});

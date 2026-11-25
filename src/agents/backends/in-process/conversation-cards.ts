@@ -10,6 +10,7 @@ import type { AgentState, BackendKind } from "../../contracts.ts";
 import { AGENT_MESSAGE_TYPE } from "../../domain/mailbox.ts";
 import { AGENT_RESULT_MESSAGE_TYPE, type AgentResultDetails } from "../../domain/notifications.ts";
 import { agentCallFields, type AgentCallFields } from "../../tools/agent.ts";
+import { keepOwnToolCards } from "./own-tool-cards.ts";
 import { stateGlyph, usageSummary } from "./ui/glyphs.ts";
 
 const BRANCH = "  ⎿  ";
@@ -131,6 +132,11 @@ function notice(text: string, outputPad: number): Container {
 }
 
 export function registerConversationCards(extensionApi: ExtensionAPI): void {
+	// Extensions load in no fixed order, so the cards are claimed again once all of them have.
+	const keepCards = (): void => { keepOwnToolCards(["Agent", "Workflow"]); };
+	keepCards();
+	extensionApi.on("session_start", keepCards);
+	extensionApi.on("before_agent_start", keepCards);
 	extensionApi.registerToolRenderer((toolName, next) => {
 		if (toolName === "Agent") {
 			return {
