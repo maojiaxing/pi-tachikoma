@@ -1,34 +1,50 @@
 /**
- * Keeps this package's transcript cards when another extension replaces Pi's choice of a tool's renderers.
- * Pi draws a tool's row with the renderers registered for the tool. An extension that restyles every row
- * (pi-claude-code-ui does) patches that choice on the row component and draws the row itself, reading an
- * Agent result by another package's status names: a background launch then reads "Error: unknown".
+ * This package's transcript rows beside an extension that redraws every tool row. Pi draws a tool's row with
+ * the renderers registered for the tool. pi-claude-code-ui patches that choice on the row component and draws
+ * the row itself, reading an Agent result by the field names of pi-subagents: a background launch of this
+ * package then read "Error: unknown". Here a tool either keeps its own card, or is left to that extension
+ * with its result put into the names the extension reads.
  */
 import { ToolExecutionComponent } from "@earendil-works/pi-coding-agent";
 
-type RendererChoice = (this: ToolRow) => unknown;
 interface ToolRow { toolName?: unknown; toolDefinition?: { renderCall?: unknown; renderResult?: unknown }; }
+type RendererChoice = (this: ToolRow) => unknown;
+/** A tool result as a result renderer receives it. */
+export interface RenderedResult { content: unknown; details?: unknown; }
+export interface ToolCardOptions {
+	/** Tools whose rows always use the renderers registered for them. */
+	own: readonly string[];
+	/** Tools the restyling extension draws when it is loaded, each with its result in that extension's names. Without the extension they use their own card. */
+	restyled: Readonly<Record<string, (result: RenderedResult) => RenderedResult>>;
+}
 
 const CHOICES = [["getCallRenderer", "renderCall"], ["getResultRenderer", "renderResult"]] as const;
-/** Marks a choice that already lets this package's tools through. On globalThis' symbol registry, so a reloaded copy of this module knows it. */
+/** Marks a choice that already knows this package's tools. From the global symbol registry, as is the table, so a reloaded copy of this module finds both. */
 const GUARDED = Symbol.for("pi-cockpit:own-tool-cards");
-const globalState = globalThis as typeof globalThis & { [GUARDED]?: Set<string> };
-const ownTools = globalState[GUARDED] ??= new Set<string>();
+/** Set on the row component by pi-claude-code-ui once it has replaced the choice of renderers. */
+const RESTYLED = Symbol.for("pi-claude-style-tools:patched-tool-execution");
+const globalState = globalThis as typeof globalThis & { [GUARDED]?: { own: Set<string>; restyled: Map<string, (result: RenderedResult) => RenderedResult> } };
+const cards = globalState[GUARDED] ??= { own: new Set(), restyled: new Map() };
 
 /**
- * Has the rows of the named tools use the renderers registered for them, as Pi itself would. Every other
- * tool is left to whatever is installed. Call it again once other extensions have loaded: one that patched
+ * Applies the options to every tool row. Call it again once other extensions have loaded: one that patched
  * later is wrapped then, and nothing is added while this package's choice is still the outermost.
  */
-export function keepOwnToolCards(toolNames: readonly string[]): void {
-	for (const name of toolNames) ownTools.add(name);
-	const prototype = ToolExecutionComponent.prototype as unknown as Record<string, (RendererChoice & { [GUARDED]?: true }) | undefined>;
+export function keepOwnToolCards(options: ToolCardOptions): void {
+	for (const name of options.own) cards.own.add(name);
+	for (const [name, translate] of Object.entries(options.restyled)) cards.restyled.set(name, translate);
+	const prototype = ToolExecutionComponent.prototype as unknown as Record<string | symbol, (RendererChoice & { [GUARDED]?: true }) | undefined>;
 	for (const [method, renderer] of CHOICES) {
 		const installed = prototype[method];
 		if (typeof installed !== "function" || installed[GUARDED]) continue;
 		const guarded: RendererChoice & { [GUARDED]?: true } = function (this: ToolRow) {
-			const own = typeof this.toolName === "string" && ownTools.has(this.toolName) ? this.toolDefinition?.[renderer] : undefined;
-			return own ?? installed.call(this);
+			const toolName = typeof this.toolName === "string" ? this.toolName : "";
+			const own = cards.own.has(toolName) ? this.toolDefinition?.[renderer] : undefined;
+			if (own) return own;
+			const chosen = installed.call(this);
+			const translate = method === "getResultRenderer" && prototype[RESTYLED] ? cards.restyled.get(toolName) : undefined;
+			if (!translate || typeof chosen !== "function") return chosen;
+			return (result: RenderedResult, ...rest: unknown[]): unknown => chosen(translate(result), ...rest);
 		};
 		guarded[GUARDED] = true;
 		prototype[method] = guarded;

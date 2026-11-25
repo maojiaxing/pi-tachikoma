@@ -54,6 +54,12 @@ test("a failed, stopped or refused Agent call says so on its branch line", async
 	assert.equal(cards.agentResultText({ content: [{ type: "text", text: "Unknown agent type \"x\".\nmore" }] }, theme, { ...collapsed, isError: true }), "  ⎿  Unknown agent type \"x\".");
 });
 
+test("a failed Agent that had begun to answer still shows why it failed", async (testContext) => {
+	const cards = await loadCards(testContext);
+	assert.equal(cards.agentResultText({ content: [{ type: "text", text: "partial answer\n\n401 Unauthorized" }], details: { status: "failed", error: "401 Unauthorized" } }, theme, collapsed),
+		"  ⎿  Failed · ctrl+o to expand\n     401 Unauthorized");
+});
+
 test("a background Agent launch says where it runs and how to reach it", async (testContext) => {
 	const cards = await loadCards(testContext);
 	const text = [{ type: "text", text: "Agent \"a\" (0a1b2c3d) is running in the background." }];
@@ -92,29 +98,52 @@ test("a message from another agent is a one-line preview without the wrapper wri
 	assert.equal(cards.teammateIdleText("researcher is idle.\n\nFinal answer.", theme, collapsed), "◌ researcher is idle. · ctrl+o to expand");
 });
 
-test("the Agent row keeps this package's card when another extension replaces Pi's choice of a tool's renderers", async (testContext) => {
+test("beside an extension that redraws tool rows, Workflow keeps its card and Agent is drawn by that extension from a result in its names", async (testContext) => {
 	const harness = createTestHarness();
 	testContext.after(() => harness.dispose());
 	harness.copyExtension("agents.ts", "agents.ts");
 	const sdk: typeof import("@earendil-works/pi-coding-agent") = await import(harness.moduleUrl("@earendil-works/pi-coding-agent"));
 	const { keepOwnToolCards }: typeof import("../../../src/agents/backends/in-process/own-tool-cards.ts") = await import(pathToFileURL(join(harness.directory, "src/agents/backends/in-process/own-tool-cards.ts")).href);
-	const prototype = sdk.ToolExecutionComponent.prototype as unknown as Record<"getCallRenderer" | "getResultRenderer", (this: unknown) => unknown>;
+	const cards = await loadCards(testContext);
+	const options = { own: ["Workflow"], restyled: { Agent: cards.restyledAgentResult } };
+	type Renderer = (result: { content: unknown; details?: unknown }) => unknown;
+	const prototype = sdk.ToolExecutionComponent.prototype as unknown as Record<string | symbol, unknown> & Record<"getCallRenderer" | "getResultRenderer", (this: unknown) => Renderer | undefined>;
+	const restyledMark = Symbol.for("pi-claude-style-tools:patched-tool-execution");
 	const original = { getCallRenderer: prototype.getCallRenderer, getResultRenderer: prototype.getResultRenderer };
-	testContext.after(() => { Object.assign(prototype, original); });
-	keepOwnToolCards(["Agent"]);
-	// As pi-claude-code-ui does: a tool's own renderers are passed over for the extension's, which reads an
-	// Agent result by another package's status names and draws a background launch as "Error: unknown".
-	const foreign = (): string => "Error: unknown";
+	testContext.after(() => { Object.assign(prototype, original); delete prototype[restyledMark]; });
+	const own = { renderCall: (): string => "own call", renderResult: (): string => "own result" };
+	const row = (toolName: string): typeof prototype => Object.assign(Object.create(prototype), { toolName, toolDefinition: own });
+
+	keepOwnToolCards(options);
+	assert.equal(row("Agent").getResultRenderer(), own.renderResult, "without such an extension the Agent row is this package's card");
+
+	// As pi-claude-code-ui does: it marks the row component and passes a tool's own renderers over for its own.
+	const drawn: unknown[] = [];
+	const foreign: Renderer = (result) => { drawn.push(result.details); return "foreign"; };
 	prototype.getCallRenderer = () => foreign;
 	prototype.getResultRenderer = () => foreign;
-	keepOwnToolCards(["Agent"]);
-	const own = { renderCall: (): string => "Agent(Review auth)", renderResult: (): string => "Running in the background" };
-	const row = (toolName: string): typeof prototype => Object.assign(Object.create(prototype), { toolName, toolDefinition: own });
-	assert.equal(row("Agent").getCallRenderer(), own.renderCall);
-	assert.equal(row("Agent").getResultRenderer(), own.renderResult);
+	prototype[restyledMark] = true;
+	keepOwnToolCards(options);
+	assert.equal(row("Workflow").getCallRenderer(), own.renderCall);
+	assert.equal(row("Workflow").getResultRenderer(), own.renderResult);
 	assert.equal(row("web_search").getResultRenderer(), foreign, "a tool of another package stays as the other extension draws it");
-	assert.equal(Object.assign(Object.create(prototype), { toolName: "Agent", toolDefinition: undefined }).getResultRenderer(), foreign, "without a card of its own the row is drawn as before");
+	assert.equal(row("Agent").getCallRenderer(), foreign);
+	assert.equal(row("Agent").getResultRenderer()!({ content: [], details: { status: "async_launched", agentId: "5feaaead" } }), "foreign");
+	assert.deepEqual(drawn, [{ status: "background", agentId: "5feaaead", toolUses: undefined, durationMs: undefined }]);
 	const guarded = prototype.getResultRenderer;
-	keepOwnToolCards(["Agent"]);
+	keepOwnToolCards(options);
 	assert.equal(prototype.getResultRenderer, guarded, "asking again adds no further layer");
+});
+
+test("an Agent result is put into the names pi-claude-code-ui reads", async (testContext) => {
+	const cards = await loadCards(testContext);
+	const restyled = (details: Record<string, unknown>, text = ""): unknown => cards.restyledAgentResult({ content: [{ type: "text", text }], details }).details;
+	assert.deepEqual(restyled({ status: "completed", totalToolUseCount: 3, totalTokens: 4200, totalDurationMs: 9000 }),
+		{ status: "completed", totalToolUseCount: 3, totalTokens: 4200, totalDurationMs: 9000, toolUses: 3, durationMs: 9000 });
+	assert.equal((restyled({ status: "completed", partial: true }) as { status: string }).status, "steered", "that extension's name for an agent cut off at its turn limit");
+	assert.equal((restyled({ status: "failed", error: "401 Unauthorized" }, "partial answer") as { error: string }).error, "401 Unauthorized");
+	assert.equal((restyled({ status: "failed" }, "The model request failed.\n\nagentId: 1a2b3c4d") as { error: string }).error, "The model request failed.", "a result stored without its error");
+	assert.equal((restyled({ status: "stopped" }) as { status: string }).status, "stopped");
+	const refused = { content: [{ type: "text", text: "Unknown agent type" }], details: undefined };
+	assert.equal(cards.restyledAgentResult(refused), refused, "a call that never became an agent is left as it is");
 });

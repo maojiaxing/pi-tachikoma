@@ -10,7 +10,7 @@ import type { AgentState, BackendKind } from "../../contracts.ts";
 import { AGENT_MESSAGE_TYPE } from "../../domain/mailbox.ts";
 import { AGENT_RESULT_MESSAGE_TYPE, type AgentResultDetails } from "../../domain/notifications.ts";
 import { agentCallFields, type AgentCallFields } from "../../tools/agent.ts";
-import { keepOwnToolCards } from "./own-tool-cards.ts";
+import { keepOwnToolCards, type RenderedResult } from "./own-tool-cards.ts";
 import { stateGlyph, usageSummary } from "./ui/glyphs.ts";
 
 const BRANCH = "  ⎿  ";
@@ -25,6 +25,8 @@ export interface CardView { expanded: boolean; expandHint?: string; isError?: bo
 interface AgentCardDetails {
 	status?: "running" | "async_launched" | AgentState; name?: string; agentType?: string; activity?: string; partial?: boolean; backend?: BackendKind;
 	totalToolUseCount?: number; totalTokens?: number; totalDurationMs?: number;
+	/** Why a failed agent failed. */
+	error?: string;
 }
 interface WorkflowCallArguments { script?: string; scriptPath?: string; name?: string; }
 interface WorkflowCardDetails { status?: string; workflowName?: string; phases?: string[]; }
@@ -79,7 +81,20 @@ export function agentResultText(result: { content: unknown; details?: unknown },
 	const summary = `${BRANCH}${label}${usage ? ` (${usage})` : ""}`;
 	if (view.expanded) return `${summary}\n${indented(body)}`;
 	// A failure says why without being opened.
-	return details.status === "failed" ? `${summary}${hint(view, theme)}\n${theme.fg("error", `${INDENT}${firstLine(body)}`)}` : `${summary}${hint(view, theme)}`;
+	return details.status === "failed" ? `${summary}${hint(view, theme)}\n${theme.fg("error", `${INDENT}${firstLine(details.error ?? body)}`)}` : `${summary}${hint(view, theme)}`;
+}
+
+/**
+ * An Agent result under the names pi-claude-code-ui reads, which are those of pi-subagents. That extension
+ * draws the Agent row when it is loaded, so the row looks like the other tool rows.
+ */
+export function restyledAgentResult(result: RenderedResult): RenderedResult {
+	const details = fields<AgentCardDetails>(result.details);
+	if (!details.status) return result;
+	const status = details.status === "async_launched" ? "background" : details.partial ? "steered" : details.status;
+	// A result stored before `error` was recorded says why it failed only in its text.
+	const error = details.status === "failed" ? details.error ?? firstLine(textOf(result.content)) : undefined;
+	return { ...result, details: { ...details, status, toolUses: details.totalToolUseCount, durationMs: details.totalDurationMs, ...(error ? { error } : {}) } };
 }
 
 /** The workflow's name is in `name`, in the script's `meta`, or in the file the script is read from. */
@@ -133,7 +148,7 @@ function notice(text: string, outputPad: number): Container {
 
 export function registerConversationCards(extensionApi: ExtensionAPI): void {
 	// Extensions load in no fixed order, so the cards are claimed again once all of them have.
-	const keepCards = (): void => { keepOwnToolCards(["Agent", "Workflow"]); };
+	const keepCards = (): void => { keepOwnToolCards({ own: ["Workflow"], restyled: { Agent: restyledAgentResult } }); };
 	keepCards();
 	extensionApi.on("session_start", keepCards);
 	extensionApi.on("before_agent_start", keepCards);

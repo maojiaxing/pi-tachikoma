@@ -53,6 +53,7 @@ export function registerAgentTool(extensionApi: ExtensionAPI, suite: Pick<AgentS
 				content: [{ type: "text", text: `${body.length ? body : "(no output)"}${note}\n\nagentId: ${record.id}` }],
 				details: {
 					status: outcome.status, agentId: record.id, name: record.name, agentType: record.definitionName, partial: outcome.partial === true,
+					error: outcome.error,
 					resolvedModel: record.model, totalToolUseCount: record.toolCount, totalTokens: record.tokenCount,
 					totalDurationMs: (record.endedAt ?? Date.now()) - record.startedAt, outputFile: record.outputFile, backend: record.backend,
 					exitConfirmed: outcome.exitConfirmed, exitCode: outcome.exitCode, worktree: record.worktree,
