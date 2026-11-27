@@ -22,6 +22,7 @@
     "docs",
     "scripts",
     "tests",
+    "third-party",
     "tsconfig.json"
   ],
   "scripts": {
@@ -42,7 +43,10 @@
     "typebox": "*"
   },
   "dependencies": {
+    "@shikijs/cli": "4.0.2",
     "acorn": "8.19.0",
-    "ajv": "8.17.1"
+    "ajv": "8.17.1",
+    "diff": "9.0.0",
+    "shiki": "4.0.2"
   }
 }
