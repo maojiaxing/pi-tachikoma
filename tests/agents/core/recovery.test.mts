@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { readAgentRecords } from "../../../src/agents/domain/recovery.ts";
+import { readAgentRecords } from "../../../src/agents/core/recovery.ts";
 
 const record = (directory: string, id: string) => ({
 	version: 1, id, name: "worker", kind: "subagent", backend: "herdr", definitionName: "general-purpose", description: "saved task",

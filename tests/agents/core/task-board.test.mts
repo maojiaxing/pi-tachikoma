@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { TaskBoard } from "../../../src/agents/domain/task-board.ts";
+import { TaskBoard } from "../../../src/agents/core/task-board.ts";
 
 test("a board shares ownership, rejects blocked work and cycles, and unlocks dependents on completion", (t) => {
 	const directory = mkdtempSync(join(tmpdir(), "pi-task-board-"));

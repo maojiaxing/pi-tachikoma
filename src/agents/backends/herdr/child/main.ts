@@ -1,6 +1,6 @@
 /** Run the installed Pi directly in Core's terminal; no shell or PATH-based Pi lookup. */
 import { pathToFileURL } from "node:url";
-import { sessionToolAllowlist } from "../../../domain/mcp-access.ts";
+import { sessionToolAllowlist } from "../../../core/mcp-access.ts";
 import { readLaunch, redactDiagnostic, writeArtifact } from "../protocol.ts";
 import { readCredentialBootstrap } from "../credential-bootstrap.ts";
 import { CHILD_ENV_PREFIX, CHILD_LAUNCH_ENV, CHILD_RUNTIME_AUTH_ENV } from "../../../../shared/legacy-names.ts";

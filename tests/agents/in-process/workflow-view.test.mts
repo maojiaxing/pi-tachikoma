@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createTestHarness } from "../../support/harness.mts";
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import type { WorkflowAgentRecord, WorkflowRecord } from "../../../src/agents/domain/workflow/run-record.ts";
+import type { WorkflowAgentRecord, WorkflowRecord } from "../../../src/agents/core/workflow/run-record.ts";
 
 const theme = { fg: (_color: string, text: string) => text } as unknown as Theme;
 const START = 1_000_000;

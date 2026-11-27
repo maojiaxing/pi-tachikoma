@@ -4,8 +4,8 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { test } from "node:test";
 import type { TeamContext } from "../../../src/agents/contracts.ts";
-import { sendTeamMessage, addTeammate, approvedShutdown, closeTeam, initializeTeam, removeTeammate, sessionTeam, TEAM_LEAD, teamInbox } from "../../../src/agents/domain/team.ts";
-import { takeInbox } from "../../../src/agents/domain/mailbox.ts";
+import { sendTeamMessage, addTeammate, approvedShutdown, closeTeam, initializeTeam, removeTeammate, sessionTeam, TEAM_LEAD, teamInbox } from "../../../src/agents/core/team.ts";
+import { takeInbox } from "../../../src/agents/core/mailbox.ts";
 
 test("the locked roster and mailboxes resolve IDs and names and validate shutdown approvals", (t) => {
 	const root = mkdtempSync(join(tmpdir(), "pi-team-中文-"));

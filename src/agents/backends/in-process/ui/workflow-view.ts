@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { AgentState } from "../../../contracts.ts";
-import { isWorkflowFinished, type WorkflowAgentRecord, type WorkflowRecord, type WorkflowState } from "../../../domain/workflow/run-record.ts";
+import { isWorkflowFinished, type WorkflowAgentRecord, type WorkflowRecord, type WorkflowState } from "../../../core/workflow/run-record.ts";
 import { formatDuration, formatTokens, padToWidth, stateGlyph, usageParts, wrapText } from "./glyphs.ts";
 import { toolSubject } from "./transcript-viewer.ts";
 

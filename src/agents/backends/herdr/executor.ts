@@ -2,7 +2,7 @@
 import { resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { AgentEvent, AgentExecutor, AgentHandle, AgentMessage, AgentOutcome, AgentState } from "../../contracts.ts";
-import { appendInbox, formatAgentMessage, takeInbox } from "../../domain/mailbox.ts";
+import { appendInbox, formatAgentMessage, takeInbox } from "../../core/mailbox.ts";
 import { missingTerminal, nativeBinding, runHc } from "./hc-cli.ts";
 import { createLauncher } from "./launch.ts";
 import { startMonitor } from "./monitor.ts";

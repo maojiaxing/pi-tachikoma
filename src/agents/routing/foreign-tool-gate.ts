@@ -1,6 +1,6 @@
 /** With the suite's own tools active, the tools of other delegation packages are withdrawn and their calls refused. */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { DELEGATION_PACKAGES, delegationPackageForSource, type DelegationPackage } from "../domain/tool-provenance.ts";
+import { DELEGATION_PACKAGES, delegationPackageForSource, type DelegationPackage } from "../core/tool-provenance.ts";
 
 type ToolInfo = ReturnType<ExtensionAPI["getAllTools"]>[number];
 

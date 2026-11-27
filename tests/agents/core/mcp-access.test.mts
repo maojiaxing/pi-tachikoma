@@ -1,8 +1,8 @@
 /** `mcpServers`: what a definition may write and what it gives the agent. Plain functions, tested without a Pi session. */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createMcpPolicy, isMcpAccess, mcpPromptSection, parseMcpServers, resolveMcpAccess, sessionToolAllowlist } from "../../../src/agents/domain/mcp-access.ts";
-import { resolveToolSet, toolPermission } from "../../../src/agents/domain/policy.ts";
+import { createMcpPolicy, isMcpAccess, mcpPromptSection, parseMcpServers, resolveMcpAccess, sessionToolAllowlist } from "../../../src/agents/core/mcp-access.ts";
+import { resolveToolSet, toolPermission } from "../../../src/agents/core/policy.ts";
 
 const stdio = { command: "node", args: ["server.mjs"] };
 function legacyShape(access: ReturnType<typeof resolveMcpAccess>) { if (!access) return access; const { inheritedTools, namespaces, introducedNamespaces, ...shape } = access; return shape; }

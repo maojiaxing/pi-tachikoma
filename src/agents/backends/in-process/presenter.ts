@@ -2,7 +2,7 @@
 import { SessionManager, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey } from "@earendil-works/pi-tui";
 import type { AgentPresenter, AgentView, SuiteActions, SuiteSnapshot, ViewTarget } from "../../contracts.ts";
-import { suiteStateFor } from "../../domain/registry.ts";
+import { suiteStateFor } from "../../core/registry.ts";
 import { panelRows, renderAgentPanel } from "./ui/agent-panel.ts";
 import { BackgroundList, type BackgroundListResult } from "./ui/background-list.ts";
 import { TranscriptViewer } from "./ui/transcript-viewer.ts";

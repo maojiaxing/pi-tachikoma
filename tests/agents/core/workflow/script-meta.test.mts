@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseWorkflowScript } from "../../../../src/agents/domain/workflow/script-meta.ts";
+import { parseWorkflowScript } from "../../../../src/agents/core/workflow/script-meta.ts";
 
 test("workflow metadata is parsed without evaluating script expressions", () => {
 	const script = parseWorkflowScript('// comment\nexport const meta = { name: "route-audit", description: "Audit", phases: ["Find", "Check"] };\nawait agent("find routes");');

@@ -1,9 +1,9 @@
 /** Runs agents as Pi sessions inside the parent process. */
-import { currentChildProjectTrust } from "../../domain/project-trust.ts";
+import { currentChildProjectTrust } from "../../core/project-trust.ts";
 import type { AgentSession, AgentSessionEvent, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { AgentEvent, AgentExecutor, AgentHandle, AgentMessage, AgentOutcome, AgentRecord, AgentSpec } from "../../contracts.ts";
-import { resolveModel } from "../../domain/policy.ts";
-import { formatAgentMessage } from "../../domain/mailbox.ts";
+import { resolveModel } from "../../core/policy.ts";
+import { formatAgentMessage } from "../../core/mailbox.ts";
 import { closeChildSession, createChildSession, type ChildSession } from "./session-factory.ts";
 
 const ACTIVITY_LIMIT = 60;

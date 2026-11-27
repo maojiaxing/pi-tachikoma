@@ -3,11 +3,11 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { AgentSuite } from "./suite.ts";
-import type { WorkflowEngine } from "./domain/workflow/engine.ts";
-import { readWorkflowRecord } from "./domain/workflow/journal.ts";
-import { discoverSavedWorkflows, resolveWorkflowSource, saveWorkflow, type SavedWorkflow } from "./domain/workflow/saved-workflows.ts";
-import { readWorkflowSettings } from "./domain/workflow/settings.ts";
-import type { WorkflowAgentLauncher, WorkflowRecord } from "./domain/workflow/run-record.ts";
+import type { WorkflowEngine } from "./core/workflow/engine.ts";
+import { readWorkflowRecord } from "./core/workflow/journal.ts";
+import { discoverSavedWorkflows, resolveWorkflowSource, saveWorkflow, type SavedWorkflow } from "./core/workflow/saved-workflows.ts";
+import { readWorkflowSettings } from "./core/workflow/settings.ts";
+import type { WorkflowAgentLauncher, WorkflowRecord } from "./core/workflow/run-record.ts";
 
 interface WorkflowSession { runs: Map<string, WorkflowEngine>; records: Map<string, WorkflowRecord>; pendingResults?: WorkflowRecord[]; onChange?: () => void; api?: ExtensionAPI; agents?: AgentSuite; context?: ExtensionContext; shuttingDown?: boolean; }
 const WORKFLOWS_KEY = Symbol.for("pi-cockpit:workflows");
@@ -93,7 +93,7 @@ export class WorkflowSuite {
 			}
 			return { value: result.outcome.text };
 		};
-		const { WorkflowEngine } = await import("./domain/workflow/engine.ts");
+		const { WorkflowEngine } = await import("./core/workflow/engine.ts");
 		if (state.shuttingDown || !state.context || !state.agents) throw new Error("Workflow launch was cancelled by session replacement.");
 		const run = new WorkflowEngine({ sessionId: context.sessionManager.getSessionId(), directory, script: script.source, args: input.args,
 			concurrency: settings.concurrency, previous, launch, onChange: (record) => { state.records.set(record.id, record); state.onChange?.(); } });

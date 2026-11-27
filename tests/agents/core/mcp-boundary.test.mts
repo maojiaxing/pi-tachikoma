@@ -5,10 +5,10 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { test } from "node:test";
 import type { McpSessionSnapshot } from "../../../src/agents/contracts.ts";
-import { createMcpPolicy, parseMcpServers, resolveMcpAccess, assertResumableMcpAccess } from "../../../src/agents/domain/mcp-access.ts";
-import { assertInlineMcpNamesAvailable } from "../../../src/agents/domain/mcp-inline-conflicts.ts";
-import { currentChildProjectTrust } from "../../../src/agents/domain/project-trust.ts";
-import { toolPermission } from "../../../src/agents/domain/policy.ts";
+import { createMcpPolicy, parseMcpServers, resolveMcpAccess, assertResumableMcpAccess } from "../../../src/agents/core/mcp-access.ts";
+import { assertInlineMcpNamesAvailable } from "../../../src/agents/core/mcp-inline-conflicts.ts";
+import { currentChildProjectTrust } from "../../../src/agents/core/project-trust.ts";
+import { toolPermission } from "../../../src/agents/core/policy.ts";
 function session(...servers: string[]): McpSessionSnapshot {
 	return { registeredServers: [], activeTools: ["codemode", "tool_search"], tools: servers.map((server) => ({ name: `mcp__${server}__echo`, exposure: "codemode", namespace: { name: `mcp__${server}`, aliases: [server] } })) };
 }

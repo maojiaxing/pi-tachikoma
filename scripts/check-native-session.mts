@@ -24,7 +24,7 @@ const harness = createTestHarness(); harness.copyExtension("agents.ts", "agents.
 // Optional staged product recovery patch: overlay only the disposable harness, not either checkout.
 const recoveryOverlay = process.env.PI_COCKPIT_ACCEPTANCE_RECOVERY_OVERLAY;
 if (recoveryOverlay) {
-	const files = ["src/agents/domain/recovery.ts", "src/agents/suite.ts", "src/agents/backends/herdr/executor.ts", "src/agents/contracts.ts"];
+	const files = ["src/agents/core/recovery.ts", "src/agents/suite.ts", "src/agents/backends/herdr/executor.ts", "src/agents/contracts.ts"];
 	for (const file of files) assert.ok(existsSync(join(resolve(recoveryOverlay), file)), `Missing recovery overlay ${file}`);
 	cpSync(join(resolve(recoveryOverlay), "src"), join(harness.directory, "src"), { recursive: true });
 	writeFileSync(join(directory, "recovery-overlay.json"), JSON.stringify({ source: resolve(recoveryOverlay), copied: "src/**", required: files }, null, 2));

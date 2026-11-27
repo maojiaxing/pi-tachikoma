@@ -1,7 +1,7 @@
 /** When a message that wakes the parent is sent, by the events of the parent's run alone. */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ParentWake } from "../../../src/agents/domain/parent-wake.ts";
+import { ParentWake } from "../../../src/agents/core/parent-wake.ts";
 
 type Handler = (event: { toolResults: unknown[] }) => void;
 

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { delegationPackageForSource } from "../../../src/agents/domain/tool-provenance.ts";
+import { delegationPackageForSource } from "../../../src/agents/core/tool-provenance.ts";
 import { registerForeignToolGate } from "../../../src/agents/routing/foreign-tool-gate.ts";
 import { createTestHarness } from "../../support/harness.mts";
 

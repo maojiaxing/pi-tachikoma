@@ -12,7 +12,7 @@ import type { AssistantMessage, AssistantMessageEventStream, ToolCall } from "@e
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { isRecord, readLaunch, redactDiagnostic, type HerdrLaunch } from "../src/agents/backends/herdr/protocol.ts";
 import { equalizeTeamColumn, layoutDocumentRpc } from "../src/agents/backends/herdr/team-column.ts";
-import { suiteStateFor } from "../src/agents/domain/registry.ts";
+import { suiteStateFor } from "../src/agents/core/registry.ts";
 import { createTestHarness } from "../tests/support/harness.mts";
 
 if (process.platform !== "win32" || !process.argv.includes("--run")) {

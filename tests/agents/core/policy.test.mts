@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { selectBackend, isHerdrAvailable } from "../../../src/agents/backends/select-backend.ts";
-import { canSpawn, resolveThinkingLevel, resolveToolSet } from "../../../src/agents/domain/policy.ts";
+import { canSpawn, resolveThinkingLevel, resolveToolSet } from "../../../src/agents/core/policy.ts";
 import { DEFAULT_MAX_CONCURRENT_AGENTS, DEFAULT_MAX_DEPTH, readAgentSettings } from "../../../src/agents/settings.ts";
 
 const inheritable = ["read", "bash", "edit", "write", "grep", "web_search"];

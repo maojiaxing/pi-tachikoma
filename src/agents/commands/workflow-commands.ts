@@ -2,8 +2,8 @@
 import { readFileSync } from "node:fs";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { WorkflowView, workflowSummary } from "../backends/in-process/ui/workflow-view.ts";
-import { isWorkflowFinished } from "../domain/workflow/run-record.ts";
-import { readWorkflowSettings } from "../domain/workflow/settings.ts";
+import { isWorkflowFinished } from "../core/workflow/run-record.ts";
+import { readWorkflowSettings } from "../core/workflow/settings.ts";
 import type { WorkflowSuite } from "../workflow-suite.ts";
 
 const EFFORT_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];

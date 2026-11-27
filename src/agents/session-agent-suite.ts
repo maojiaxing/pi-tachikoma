@@ -1,14 +1,14 @@
 /** Runs the main conversation as an agent definition: `--agents`, `--agent` and the definition's `initialPrompt`. */
 import { getAgentDir, parseArgs, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { assertInlineMcpNamesAvailable } from "./domain/mcp-inline-conflicts.ts";
-import type { AgentDefinition } from "./domain/definitions.ts";
-import { registerInlineServers, resolveMcpAccess, snapshotMcpSession } from "./domain/mcp-access.ts";
-import { resolveToolSet } from "./domain/policy.ts";
-import { applyAgentPrompt } from "./domain/prompt-policy.ts";
+import { assertInlineMcpNamesAvailable } from "./core/mcp-inline-conflicts.ts";
+import type { AgentDefinition } from "./core/definitions.ts";
+import { registerInlineServers, resolveMcpAccess, snapshotMcpSession } from "./core/mcp-access.ts";
+import { resolveToolSet } from "./core/policy.ts";
+import { applyAgentPrompt } from "./core/prompt-policy.ts";
 import {
 	applySessionModel, createSessionAgentPolicy, restrictSessionTools, selectSessionAgent, sessionDefinitionsFlag,
 	SESSION_AGENT_FLAG, SESSION_DEFINITIONS_FLAG, type SessionAgentPolicy,
-} from "./domain/session-agent.ts";
+} from "./core/session-agent.ts";
 import type { AgentSuite } from "./suite.ts";
 
 /**

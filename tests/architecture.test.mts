@@ -29,7 +29,7 @@ interface LayerRule { layer: string; matches: RegExp; mayImport: RegExp[]; }
 const SHARED = /^src\/shared\//;
 const CONTRACTS = /^src\/agents\/contracts\.ts$/;
 const SETTINGS = /^src\/agents\/settings\.ts$/;
-const DOMAIN = /^src\/agents\/domain\//;
+const CORE = /^src\/agents\/core\//;
 const IN_PROCESS = /^src\/agents\/backends\/in-process\//;
 const HERDR = /^src\/agents\/backends\/herdr\//;
 const SUITE = /^src\/agents\/(?:suite|child-suite|workflow-suite|session-agent-suite)\.ts$/;
@@ -44,14 +44,14 @@ const LAYER_RULES: LayerRule[] = [
 	{ layer: "contracts", matches: CONTRACTS, mayImport: [] },
 	{ layer: "settings", matches: SETTINGS, mayImport: [SHARED] },
 	{ layer: "suite", matches: SUITE, mayImport: [/^src\//] },
-	{ layer: "domain", matches: DOMAIN, mayImport: [DOMAIN, CONTRACTS, SETTINGS, SHARED] },
-	{ layer: "in-process ui", matches: /^src\/agents\/backends\/in-process\/ui\//, mayImport: [IN_PROCESS, DOMAIN, CONTRACTS, SHARED] },
-	{ layer: "in-process backend", matches: IN_PROCESS, mayImport: [IN_PROCESS, DOMAIN, CONTRACTS, SETTINGS, SHARED, TOOLS] },
-	{ layer: "herdr backend", matches: HERDR, mayImport: [HERDR, DOMAIN, CONTRACTS, SETTINGS, SHARED, TOOLS, SUITE] },
+	{ layer: "core", matches: CORE, mayImport: [CORE, CONTRACTS, SETTINGS, SHARED] },
+	{ layer: "in-process ui", matches: /^src\/agents\/backends\/in-process\/ui\//, mayImport: [IN_PROCESS, CORE, CONTRACTS, SHARED] },
+	{ layer: "in-process backend", matches: IN_PROCESS, mayImport: [IN_PROCESS, CORE, CONTRACTS, SETTINGS, SHARED, TOOLS] },
+	{ layer: "herdr backend", matches: HERDR, mayImport: [HERDR, CORE, CONTRACTS, SETTINGS, SHARED, TOOLS, SUITE] },
 	{ layer: "backend selection", matches: /^src\/agents\/backends\/[^/]+\.ts$/, mayImport: [CONTRACTS, SETTINGS, SHARED] },
-	{ layer: "tools", matches: /^src\/agents\/tools\//, mayImport: [TOOLS, DOMAIN, SUITE, CONTRACTS, SHARED] },
-	{ layer: "agent commands", matches: /^src\/agents\/commands\//, mayImport: [/^src\/agents\/commands\//, SUITE, DOMAIN, IN_PROCESS, CONTRACTS, SHARED] },
-	{ layer: "routing", matches: /^src\/agents\/routing\//, mayImport: [/^src\/agents\/routing\//, DOMAIN, CONTRACTS, SETTINGS, SHARED] },
+	{ layer: "tools", matches: /^src\/agents\/tools\//, mayImport: [TOOLS, CORE, SUITE, CONTRACTS, SHARED] },
+	{ layer: "agent commands", matches: /^src\/agents\/commands\//, mayImport: [/^src\/agents\/commands\//, SUITE, CORE, IN_PROCESS, CONTRACTS, SHARED] },
+	{ layer: "routing", matches: /^src\/agents\/routing\//, mayImport: [/^src\/agents\/routing\//, CORE, CONTRACTS, SETTINGS, SHARED] },
 ];
 
 /** Edges of code that is scheduled for removal; each entry names the plan step that deletes it. */
@@ -85,8 +85,8 @@ test("temporary dependency exceptions still exist, so stale ones get deleted", (
 	}
 });
 
-test("the domain layer does not reach for the terminal UI", () => {
-	for (const file of sourceFiles("src/agents/domain")) {
+test("the core layer does not reach for the terminal UI", () => {
+	for (const file of sourceFiles("src/agents/core")) {
 		assert.doesNotMatch(codeOf(file), /@earendil-works\/pi-tui/, `${file} imports the terminal UI`);
 	}
 });
@@ -105,7 +105,7 @@ test("Core is not used as an identifier prefix; Herdr Core code is named Herdr*"
 });
 
 test("Claude Code's tool parameter spellings stay at the tool boundary", () => {
-	for (const file of [...sourceFiles("src/agents/domain"), ...sourceFiles("src/agents/backends")]) {
+	for (const file of [...sourceFiles("src/agents/core"), ...sourceFiles("src/agents/backends")]) {
 		assert.doesNotMatch(codeOf(file), /\b(?:subagent_type|run_in_background|task_id)\b/, `${file} uses a tool parameter name; convert it in src/agents/tools`);
 	}
 });

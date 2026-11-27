@@ -7,16 +7,16 @@ import {
 	SessionManager, SettingsManager, type AgentSession, type ExtensionContext, type ExtensionFactory,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { applyAgentPrompt } from "../../domain/prompt-policy.ts";
-import { compileOutputSchema } from "../../domain/workflow/output-schema.ts";
+import { applyAgentPrompt } from "../../core/prompt-policy.ts";
+import { compileOutputSchema } from "../../core/workflow/output-schema.ts";
 import { runInChildSessionContext } from "../../../shared/child-session-context.ts";
 import { registerTeammateTools } from "../../tools/send-message.ts";
-import { TEAM_LEAD } from "../../domain/team.ts";
+import { TEAM_LEAD } from "../../core/team.ts";
 import type { ChildAgentBinding, ForkContext, McpAccess, TeamContext, ThinkingLevel } from "../../contracts.ts";
-import { createMcpPolicy, isMcpTool, mcpPromptSection, registerInlineServers, sessionToolAllowlist, snapshotMcpSession } from "../../domain/mcp-access.ts";
-import { assertInlineMcpNamesAvailable } from "../../domain/mcp-inline-conflicts.ts";
+import { createMcpPolicy, isMcpTool, mcpPromptSection, registerInlineServers, sessionToolAllowlist, snapshotMcpSession } from "../../core/mcp-access.ts";
+import { assertInlineMcpNamesAvailable } from "../../core/mcp-inline-conflicts.ts";
 import { registerAgentTool } from "../../tools/agent.ts";
-import { AGENT_NOTICE } from "../../domain/agent-notice.ts";
+import { AGENT_NOTICE } from "../../core/agent-notice.ts";
 
 export interface ChildSessionOptions {
 	context: ExtensionContext;

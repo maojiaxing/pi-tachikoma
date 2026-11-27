@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { WorktreeRecord } from "../contracts.ts";
-import { createWorktree, finishWorktree } from "../domain/worktree.ts";
+import { createWorktree, finishWorktree } from "../core/worktree.ts";
 
 const KEY = "pi-cockpit:worktree-session";
 const UI_KEY = Symbol.for("pi-cockpit:worktree-current-context");

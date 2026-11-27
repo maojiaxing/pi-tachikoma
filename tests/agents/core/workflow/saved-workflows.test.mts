@@ -11,7 +11,7 @@ test("saved workflows honor Pi project trust and project overrides while bad fil
 	const harness = createTestHarness(); harness.copyExtension("agents.ts", "agents.ts"); t.after(()=>harness.dispose());
 	const original = process.env.PI_CODING_AGENT_DIR; process.env.PI_CODING_AGENT_DIR=join(harness.directory,"user");
 	t.after(()=>{ if(original===undefined)delete process.env.PI_CODING_AGENT_DIR;else process.env.PI_CODING_AGENT_DIR=original; });
-	const module: typeof import("../../../../src/agents/domain/workflow/saved-workflows.ts") = await import(pathToFileURL(join(harness.directory,"src/agents/domain/workflow/saved-workflows.ts")).href);
+	const module: typeof import("../../../../src/agents/core/workflow/saved-workflows.ts") = await import(pathToFileURL(join(harness.directory,"src/agents/core/workflow/saved-workflows.ts")).href);
 	const cwd=join(harness.directory,"project"); mkdirSync(cwd,{recursive:true});
 	const context=(trusted:boolean)=>({cwd,isProjectTrusted:()=>trusted} as ExtensionContext);
 	module.saveWorkflow(script("user"),context(false),"user");
@@ -27,7 +27,7 @@ test("saved workflows honor Pi project trust and project overrides while bad fil
 
 test("workflow saves cannot traverse a symbolic-link directory", async (t) => {
 	const harness=createTestHarness();harness.copyExtension("agents.ts","agents.ts");t.after(()=>harness.dispose());
-	const module: typeof import("../../../../src/agents/domain/workflow/saved-workflows.ts")=await import(pathToFileURL(join(harness.directory,"src/agents/domain/workflow/saved-workflows.ts")).href);
+	const module: typeof import("../../../../src/agents/core/workflow/saved-workflows.ts")=await import(pathToFileURL(join(harness.directory,"src/agents/core/workflow/saved-workflows.ts")).href);
 	const cwd=join(harness.directory,"linked-project"),target=join(harness.directory,"unrelated");mkdirSync(join(cwd,".pi"),{recursive:true});mkdirSync(target);
 	symlinkSync(target,join(cwd,".pi/workflows"),process.platform==="win32"?"junction":"dir");
 	assert.throws(()=>module.saveWorkflow(script("unsafe"),{cwd,isProjectTrusted:()=>true} as ExtensionContext,"project"),/symbolic links/);

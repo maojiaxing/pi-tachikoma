@@ -3,8 +3,8 @@ import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import type { AgentKind, McpAccess, TeamContext, ThinkingLevel } from "../../contracts.ts";
-import { isMcpAccess } from "../../domain/mcp-access.ts";
-import { THINKING_LEVELS } from "../../domain/policy.ts";
+import { isMcpAccess } from "../../core/mcp-access.ts";
+import { THINKING_LEVELS } from "../../core/policy.ts";
 
 export type HerdrChildPhase = "starting" | "active" | "waiting" | "interrupted" | "finalizing";
 export interface HerdrLaunch {

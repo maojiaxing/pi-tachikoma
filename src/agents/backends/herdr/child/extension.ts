@@ -1,15 +1,15 @@
 /** Completion is a settled Pi run plus a nonce-bound artifact, never terminal status alone. */
-import { applyAgentPrompt } from "../../../domain/prompt-policy.ts";
+import { applyAgentPrompt } from "../../../core/prompt-policy.ts";
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { isRecord, readLaunch, readOutcome, redactDiagnostic, writeArtifact, type HerdrOutcome, type HerdrChildPhase } from "../protocol.ts";
-import { AGENT_NOTICE } from "../../../domain/agent-notice.ts";
-import { createMcpPolicy, isMcpTool, mcpPromptSection, registerInlineServers } from "../../../domain/mcp-access.ts";
-import { assertInlineMcpNamesAvailable } from "../../../domain/mcp-inline-conflicts.ts";
+import { AGENT_NOTICE } from "../../../core/agent-notice.ts";
+import { createMcpPolicy, isMcpTool, mcpPromptSection, registerInlineServers } from "../../../core/mcp-access.ts";
+import { assertInlineMcpNamesAvailable } from "../../../core/mcp-inline-conflicts.ts";
 import { registerAgentSuite } from "../../../suite.ts";
 import { readAgentSettings } from "../../../settings.ts";
 import { registerTeammateTools } from "../../../tools/send-message.ts";
-import { AGENT_MESSAGE_TYPE, appendInbox, formatAgentMessage, takeInbox } from "../../../domain/mailbox.ts";
+import { AGENT_MESSAGE_TYPE, appendInbox, formatAgentMessage, takeInbox } from "../../../core/mailbox.ts";
 import { CHILD_HEADERS_GLOBAL_KEY, CHILD_LAUNCH_ENV, CHILD_RUNTIME_AUTH_ENV } from "../../../../shared/legacy-names.ts";
 
 const INBOX_POLL_INTERVAL_MS = 500;

@@ -3,9 +3,9 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { WorkflowEngine } from "../../../../src/agents/domain/workflow/engine.ts";
-import { compileOutputSchema } from "../../../../src/agents/domain/workflow/output-schema.ts";
-import type { WorkflowAgentLauncher } from "../../../../src/agents/domain/workflow/run-record.ts";
+import { WorkflowEngine } from "../../../../src/agents/core/workflow/engine.ts";
+import { compileOutputSchema } from "../../../../src/agents/core/workflow/output-schema.ts";
+import type { WorkflowAgentLauncher } from "../../../../src/agents/core/workflow/run-record.ts";
 
 const header = 'export const meta={name:"fixture",description:"Workflow fixture",phases:["Check"]};';
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));

@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { AgentPresenter, ViewTarget } from "../../contracts.ts";
 import { createTeamColumnBalancer } from "./team-column.ts";
-import { suiteStateFor } from "../../domain/registry.ts";
+import { suiteStateFor } from "../../core/registry.ts";
 
 const executeFile = promisify(execFile);
 const APP_COMMAND_TIMEOUT_MS = 5000;

@@ -5,9 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { AgentEvent, AgentHandle, AgentOutcome, AgentSpec } from "../../../src/agents/contracts.ts";
-import { appendInbox, formatAgentMessage, takeInbox } from "../../../src/agents/domain/mailbox.ts";
-import { AgentRegistry, metadataFile, suiteStateFor } from "../../../src/agents/domain/registry.ts";
-import { buildSnapshot } from "../../../src/agents/domain/view-model.ts";
+import { appendInbox, formatAgentMessage, takeInbox } from "../../../src/agents/core/mailbox.ts";
+import { AgentRegistry, metadataFile, suiteStateFor } from "../../../src/agents/core/registry.ts";
+import { buildSnapshot } from "../../../src/agents/core/view-model.ts";
 
 function temporaryDirectory(testContext: TestContext): string {
 	const directory = mkdtempSync(join(tmpdir(), "pi-cockpit-registry-"));
