@@ -1,0 +1,316 @@
+/** Event assembly. Each root session owns its reducer, one deadline timer, indicator, and reporter. */
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { isChildSessionContext } from "../shared/child-session-context.ts";
+import { createHerdrStateReporter, type HerdrStateReporter, type HerdrStateReporterOptions } from "./herdr-state.ts";
+import { canUseActivityUI, createActivityIndicator, createActivityScheduler, type ActivityIndicator, type ActivityScheduler } from "./indicator.ts";
+import { colorSpinnerFrames, formatActivityMessage, resolveActivityPalette, type ActivityTheme } from "./presentation.ts";
+import { createSpinnerSettingsLoader, type SpinnerSettingsLoader } from "./settings.ts";
+import { createActivityState, isActivityWorking, nextActivityDelay, reduceActivityState, type ActivityEvent, type ActivityState } from "./state.ts";
+import { getSpinnerFrames, pickSpinnerVerb } from "./verbs.ts";
+import type { TokenStreamEvent } from "./tokens.ts";
+
+export interface ActivitySpinnerOptions {
+	readonly now?: () => number;
+	readonly scheduler?: ActivityScheduler;
+	readonly settings?: SpinnerSettingsLoader;
+	readonly frames?: readonly string[];
+	readonly random?: () => number;
+	readonly createIndicator?: (onDetached: () => void) => ActivityIndicator;
+	readonly createReporter?: () => HerdrStateReporter;
+	readonly herdr?: HerdrStateReporterOptions;
+}
+export interface ActivitySpinnerRegistration {
+	dispose(): void;
+	/** Read-only reducer snapshot useful to deterministic host-boundary tests. */
+	snapshot(): ActivityState;
+}
+type ActivityHandler = (event: Record<string, unknown>, ctx: ExtensionContext) => void;
+const REGISTRATION_KEY = Symbol.for("pi.cockpit.activityRegistration");
+
+function record(value: unknown): Record<string, unknown> | undefined {
+	return value !== null && typeof value === "object" ? value as Record<string, unknown> : undefined;
+}
+function turnId(event: Record<string, unknown>): number | undefined {
+	return typeof event.turnIndex === "number" && Number.isInteger(event.turnIndex) ? event.turnIndex : undefined;
+}
+/** Pi 1.6.1 unregisters listeners; retain guarded no-op closures for older void-returning hosts. */
+function subscribe(pi: ExtensionAPI, name: string, handler: ActivityHandler): (() => void) | undefined {
+	const on = pi.on as unknown as (event: string, callback: ActivityHandler) => unknown;
+	const unsubscribe = on.call(pi, name, handler);
+	return typeof unsubscribe === "function" ? unsubscribe as () => void : undefined;
+}
+
+export function registerActivitySpinner(pi: ExtensionAPI, options: ActivitySpinnerOptions = {}): ActivitySpinnerRegistration {
+	// The mark covers child construction and remains visible in child handler async contexts.
+	if (isChildSessionContext()) return { dispose() {}, snapshot: () => createActivityState() };
+	const previous = Reflect.get(pi, REGISTRATION_KEY) as ActivitySpinnerRegistration | undefined;
+	previous?.dispose();
+	const now = options.now ?? Date.now;
+	const scheduler = options.scheduler ?? createActivityScheduler();
+	const settings = options.settings ?? createSpinnerSettingsLoader();
+	const frames = options.frames ?? getSpinnerFrames();
+	const listeners: Array<() => void> = [];
+	let disposed = false;
+	let state = createActivityState();
+	let activeContext: ExtensionContext | undefined;
+	let retiredContexts = new WeakSet<object>();
+	let ownerKey: string | object | undefined;
+	let indicator: ActivityIndicator | undefined;
+	let reporter: HerdrStateReporter | undefined;
+	let cancelTimer: (() => void) | undefined;
+	let timerDue: number | undefined;
+	let timerGeneration = 0;
+	let lastTickAt = now();
+	let hostStatus = false;
+	let messageSerial = 0;
+	let currentMessageId: string | undefined;
+	let messageObjects = new WeakMap<object, string>();
+	let messageKeys = new Map<string, string>();
+	let messageTurns = new Map<string, number | undefined>();
+	let ignoredMessageKeys = new Set<string>();
+	let sessionOpen = false;
+	let reportSequence = 0;
+	function nextReportSequence(): number {
+		reportSequence = Math.max(reportSequence + 1, Math.trunc(now()) * 1_000 + 1);
+		return reportSequence;
+	}
+
+	function stopTimer(): void { timerGeneration++; cancelTimer?.(); cancelTimer = undefined; timerDue = undefined; }
+	function clearSession(): void {
+		stopTimer();
+		state = createActivityState(state.generation + 1);
+		const previousIndicator = indicator;
+		indicator = undefined;
+		try { previousIndicator?.dispose(); } catch { /* Continue releasing the remaining session resources. */ }
+		try { reporter?.dispose(); } catch { /* Transport cleanup is isolated from UI cleanup. */ }
+		reporter = undefined;
+		if (activeContext) retiredContexts.add(activeContext);
+		activeContext = undefined;
+		ownerKey = undefined;
+		resetMessageAccounting();
+		hostStatus = false;
+		sessionOpen = false;
+		try { settings.invalidate(); } catch { /* An injectable settings source must not block session disposal. */ }
+	}
+	function contextKey(ctx: ExtensionContext): string | object {
+		const id = ctx.sessionManager?.getSessionId?.();
+		if (typeof id === "string" && id.length > 0) return `id:${id}`;
+		const file = ctx.sessionManager?.getSessionFile?.();
+		return typeof file === "string" && file.length > 0 ? `file:${file}` : ctx.ui;
+	}
+	function acceptContext(ctx: ExtensionContext, replace = false): boolean {
+		if (disposed || isChildSessionContext() || (!replace && retiredContexts.has(ctx))) return false;
+		try {
+			if (!canUseActivityUI(ctx)) { if (replace || ctx === activeContext) clearSession(); return false; }
+			const key = contextKey(ctx);
+			if (!replace && ownerKey !== undefined && ownerKey !== key) return false;
+			if (replace) { clearSession(); retiredContexts.delete(ctx); }
+			ownerKey = key;
+			activeContext = ctx;
+			if (!indicator) indicator = options.createIndicator?.(clearSession) ?? createActivityIndicator({ scheduler, onDetached: clearSession });
+			if (!indicator.bind(ctx)) { clearSession(); return false; }
+			if (!reporter) reporter = options.createReporter?.() ?? createHerdrStateReporter({ ...options.herdr, nextSequence: nextReportSequence });
+			if (!sessionOpen) {
+				sessionOpen = true;
+				// No session_start (older host): the first activity event proves work, not idle.
+				if (!replace) reporter.start(ctx.sessionManager, undefined, "working");
+			}
+			return true;
+		} catch { if (activeContext === ctx || replace) clearSession(); return false; }
+	}
+	function explicitMessageKey(message: unknown): string | undefined {
+		const value = record(message);
+		return typeof value?.id === "string" ? `id:${value.id}` : typeof value?.timestamp === "number" ? `ts:${value.timestamp}` : undefined;
+	}
+	function messageBelongsHere(message: unknown): boolean {
+		const value = record(message);
+		if (!value) return true;
+		const explicit = explicitMessageKey(value);
+		if (explicit && ignoredMessageKeys.has(explicit)) return false;
+		const id = messageObjects.get(value) ?? (explicit ? messageKeys.get(explicit) : undefined);
+		if (id && !state.tokens.messages.has(id)) return false;
+		return !id || messageTurns.get(id) === state.turnId;
+	}
+	function resetMessageAccounting(): void {
+		ignoredMessageKeys = new Set(messageKeys.keys());
+		messageKeys = new Map();
+		currentMessageId = undefined;
+		messageTurns = new Map();
+	}
+	function messageId(message: unknown, start = false): string {
+		const value = record(message);
+		if (value) {
+			const known = messageObjects.get(value);
+			if (known) return known;
+			const explicit = explicitMessageKey(value);
+			if (explicit && messageKeys.has(explicit)) {
+				const id = messageKeys.get(explicit)!;
+				messageObjects.set(value, id);
+				return id;
+			}
+			const id = explicit ?? (!start && currentMessageId ? currentMessageId : `message:${++messageSerial}`);
+			messageObjects.set(value, id);
+			if (explicit) messageKeys.set(explicit, id);
+			messageTurns.set(id, state.turnId);
+			return id;
+		}
+		const id = !start && currentMessageId ? currentMessageId : `message:${++messageSerial}`;
+		messageTurns.set(id, state.turnId);
+		return id;
+	}
+	function render(): boolean {
+		const ctx = activeContext;
+		if (!ctx || !indicator) return false;
+		try {
+			const generation = state.generation;
+			const palette = resolveActivityPalette(settings.read(ctx.cwd), ctx.ui.theme as unknown as ActivityTheme);
+			let effort: string | undefined;
+			try { effort = pi.getThinkingLevel(); } catch { /* Older hosts may not expose effort. */ }
+			const message = formatActivityMessage(state, { now: now(), palette, effort });
+			if (generation !== state.generation) return false;
+			if (hostStatus) return indicator.clear(); // Native retry/compaction indicators own their text/frames.
+			if (isActivityWorking(state) && message) return indicator.working(message, colorSpinnerFrames(frames, palette));
+			if (message) return indicator.completion(message);
+			return indicator.clear();
+		} catch { clearSession(); return false; }
+	}
+	function scheduleTick(): void {
+		if (!activeContext || !indicator || disposed) return;
+		const at = now();
+		const delay = nextActivityDelay(state, at);
+		if (delay === undefined || hostStatus) { stopTimer(); return; }
+		const due = at + delay;
+		if (cancelTimer && timerDue !== undefined && timerDue <= due) return;
+		stopTimer();
+		const generation = state.generation;
+		const scheduledGeneration = timerGeneration;
+		timerDue = due;
+		cancelTimer = scheduler.schedule(delay, () => {
+			if (disposed || state.generation !== generation || timerGeneration !== scheduledGeneration) return;
+			timerGeneration++;
+			cancelTimer = undefined; timerDue = undefined;
+			const tickAt = now();
+			state = reduceActivityState(state, { type: "tick", now: tickAt, elapsedMs: Math.max(0, tickAt - lastTickAt), generation });
+			lastTickAt = tickAt;
+			if (render()) scheduleTick();
+		});
+	}
+	function dispatch(event: ActivityEvent): void {
+		const previous = state;
+		state = reduceActivityState(state, event);
+		if (state !== previous && render()) scheduleTick();
+	}
+	function on(name: string, handle: ActivityHandler): void {
+		const unsubscribe = subscribe(pi, name, (event, ctx) => { if (!disposed && !isChildSessionContext()) handle(event, ctx); });
+		if (unsubscribe) listeners.push(unsubscribe);
+	}
+	function startSession(event: Record<string, unknown>, ctx: ExtensionContext): void {
+		if (!acceptContext(ctx, true)) return;
+		try {
+			const working = ctx.isIdle() === false;
+			reporter?.start(ctx.sessionManager, typeof event.reason === "string" ? event.reason : undefined, working ? "working" : "idle");
+			if (working) dispatch({ type: "request-start", now: now() });
+		} catch { clearSession(); }
+	}
+	on("session_start", startSession);
+	on("session_switch", startSession); // Forward-compatible alias; 1.6.1 uses shutdown + start.
+	on("session_shutdown", (event, ctx) => {
+		if (ctx && retiredContexts.has(ctx)) return;
+		if (activeContext) {
+			try { if (ctx && contextKey(ctx) !== ownerKey) return; } catch { if (ctx !== activeContext) return; }
+		}
+		// Session replacement keeps subscriptions for the next start; final unload releases them.
+		if (event.reason === "quit" || event.reason === "reload") registration.dispose();
+		else clearSession(); // No invented idle; settled is the only lifecycle authority.
+	});
+	const requestStart: ActivityHandler = (_event, ctx) => {
+		if (!acceptContext(ctx)) return;
+		hostStatus = false;
+		if (!state.requestActive) resetMessageAccounting();
+		lastTickAt = now();
+		dispatch({ type: "request-start", now: lastTickAt });
+		reporter?.working(ctx.sessionManager);
+	};
+	on("before_agent_start", requestStart);
+	on("agent_start", requestStart);
+	on("turn_start", (event, ctx) => {
+		if (!acceptContext(ctx)) return;
+		const id = turnId(event);
+		if (id !== undefined && (state.completedTurns.has(id) || (state.turnActive && id === state.turnId) || (state.turnId !== undefined && id < state.turnId))) return;
+		hostStatus = false;
+		if (!state.requestActive) resetMessageAccounting();
+		currentMessageId = undefined;
+		const at = now(); lastTickAt = at;
+		dispatch({ type: "turn-start", now: at, turnId: id, verb: pickSpinnerVerb(options.random) });
+		reporter?.working(ctx.sessionManager);
+	});
+	on("message_start", (event, ctx) => {
+		if (record(event.message)?.role !== "assistant" || !acceptContext(ctx)) return;
+		if (!messageBelongsHere(event.message)) return;
+		currentMessageId = messageId(event.message, true);
+		dispatch({ type: "message-start", now: now(), messageId: currentMessageId });
+	});
+	on("message_update", (event, ctx) => {
+		if (!acceptContext(ctx)) return;
+		const stream = record(event.assistantMessageEvent);
+		if (typeof stream?.type !== "string") return;
+		const message = event.message ?? stream.partial ?? stream.message ?? stream.error;
+		if (!messageBelongsHere(message)) return;
+		currentMessageId = messageId(message, stream.type === "start");
+		dispatch({ type: "message-update", now: now(), messageId: currentMessageId, event: stream as unknown as TokenStreamEvent });
+	});
+	on("message_end", (event, ctx) => {
+		if (record(event.message)?.role !== "assistant" || !acceptContext(ctx)) return;
+		if (!messageBelongsHere(event.message)) return;
+		const id = messageId(event.message);
+		dispatch({ type: "message-end", now: now(), messageId: id, message: event.message });
+	});
+	on("tool_execution_start", (event, ctx) => {
+		if (typeof event.toolCallId !== "string" || !acceptContext(ctx)) return;
+		dispatch({ type: "tool-start", now: now(), toolCallId: event.toolCallId, name: typeof event.toolName === "string" ? event.toolName : "", args: event.args });
+	});
+	on("tool_execution_end", (event, ctx) => {
+		if (typeof event.toolCallId !== "string" || !acceptContext(ctx)) return;
+		dispatch({ type: "tool-end", now: now(), toolCallId: event.toolCallId });
+	});
+	on("turn_end", (event, ctx) => {
+		if (!acceptContext(ctx)) return;
+		dispatch({ type: "turn-end", now: now(), turnId: turnId(event) });
+	});
+	on("agent_end", (_event, ctx) => {
+		if (!acceptContext(ctx)) return;
+		dispatch({ type: "request-end", now: now() });
+	});
+	on("agent_settled", (_event, ctx) => {
+		if (!acceptContext(ctx)) return;
+		try { if (ctx.isIdle() !== true) return; } catch { clearSession(); return; }
+		hostStatus = false;
+		dispatch({ type: "settled", now: now() });
+		reporter?.settled(ctx.sessionManager);
+	});
+	for (const eventName of ["auto_retry_start", "compaction_start"]) on(eventName, (_event, ctx) => {
+		if (!acceptContext(ctx)) return;
+		hostStatus = true;
+		state = reduceActivityState(state, { type: "request-start", now: now() });
+		state = { ...state, completion: undefined };
+		stopTimer(); indicator?.clear(); reporter?.working(ctx.sessionManager);
+	});
+	for (const eventName of ["auto_retry_end", "compaction_end", "model_select", "session_compact"]) on(eventName, (_event, ctx) => {
+		if (!acceptContext(ctx)) return;
+		if (render()) scheduleTick();
+	});
+	const registration: ActivitySpinnerRegistration = {
+		snapshot: () => state,
+		dispose() {
+			if (disposed) return;
+			disposed = true;
+			clearSession();
+			messageObjects = new WeakMap(); retiredContexts = new WeakSet();
+			messageKeys.clear(); messageTurns.clear(); ignoredMessageKeys.clear();
+			for (const unsubscribe of listeners.splice(0)) { try { unsubscribe(); } catch { /* One listener must not block the rest of cleanup. */ } }
+			if (Reflect.get(pi, REGISTRATION_KEY) === registration) Reflect.deleteProperty(pi, REGISTRATION_KEY);
+		},
+	};
+	Reflect.set(pi, REGISTRATION_KEY, registration);
+	return registration;
+}
