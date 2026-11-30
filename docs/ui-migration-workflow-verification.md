@@ -87,6 +87,10 @@ node --experimental-strip-types --test --test-concurrency=1 --test-reporter=tap 
 
 两版均在 [check-ui-migration.mts](../scripts/check-ui-migration.mts) 的完整包中真正键入 `/reload`：两名子 agent 在运行，检查器打开并关闭后仍有 `0/2 agents`；Pi 报告重载后放行，两次子请求完成、父会话收到一次结束交付。`/workflows` 显示双栏，选择第二名，`c` 进入含该 agent 提示与回复的完整会话，`Esc` 恢复 `Agents 2/2`，再逐级退出。计数核验与屏幕条件见 [PTY 记录](ui-migration-pty.md)。SDK 测试另行验证旧行停止刷新、稳定 ID、pause/resume 和完成后的第二次 reload。
 
+### 私有 Herdr Core 的 Workflow 键盘检查
+
+[check-native-session.mts](../scripts/check-native-session.mts) 的 `--run --only=herdr-workflow-keyboard` 在 Pi 1.6.1 与 1.7.0 **分别退出 0**。父会话报告 Herdr 后端，Workflow 子 agent 使用 in-process。实际完成的 journal 和子转录可读；当前帧里阶段与 agent 处于不同列。键入 `f` 遍历八个过滤器，同时检查列表数量、匹配行和空列表。展开详情并按 `End`，用 `c` 打开完整转录；`Esc` 后原详情仍展开、焦点在详情、滚动后的结果可见。最后回到相同 session ID、PID 与 cwd。数值型滚动偏移、非常窄的窗口和异常回退仍由前述组件测试覆盖；这里不采集桌面像素。
+
 ### 可复现的环境对照
 
 首次同一 66 项集合在两个宿主均为 65 passed / 1 failed（修正新增测试自身的等待竞争之后）。唯一失败是 `workflow-view-model.test.mts` 的 `real SDK progress reports effective child model and clamped effort without rewriting the requested value`，在第 199 行断言收到 `launched.isError === true`，而期望 `false`。
@@ -137,6 +141,6 @@ $env:npm_config_offline = "true"
 ## 仍需真机核验
 
 1. 图形终端实际连续 resize（120/80/40 列）、长列表焦点和详情滚动；覆盖固定宽度的组件测试不是频繁拖动窗口测试。
-2. PTY 已验证 `c` 和 `Esc` 回到同一名 agent。非零滚动位置、查看器挂载失败和 Ctrl+C 仅关闭检查器有组件/SDK 证据，但未在物理终端逐项复验。
+2. 两版 PTY 已验证 `c` / `Esc` 回到同一名 agent，并保留滚动后的可见结果与详情焦点。查看器挂载失败、精确滚动偏移和 Ctrl+C 仅关闭检查器仍是组件/SDK 证据，未在物理窗口逐项复验。
 3. 屏外行、终端原生 scrollback 及卡片/后台列表/检查器三个入口同时可见时的图形表现。
 4. 真正键入 `/reload` 的运行延续与单次交付已通过；会话切换或退出后的系统级 timer/句柄计数及极大转录的系统资源上限仍未测量。

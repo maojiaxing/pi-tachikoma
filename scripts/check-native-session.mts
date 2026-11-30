@@ -6,7 +6,7 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync, readFileSync, existsSync, symlinkSync, readdirSync, cpSync } from "node:fs";
 import { createServer } from "node:http";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
@@ -41,12 +41,7 @@ for (const dependency of ["acorn", "ajv"]) {
 		if (existsSync(join(candidate, "package.json"))) { source = candidate; break; }
 		const parent = dirname(ancestor); if (parent === ancestor) break; ancestor = parent;
 	}
-	// This checkout may live beneath C:/c/... while Pi's installed extension lives beneath C:/Users/....
-	if (!source) {
-		const candidate = join(homedir(), ".pi", "agent", "extensions", "pi-cockpit", "node_modules", dependency);
-		if (existsSync(join(candidate, "package.json"))) source = candidate;
-	}
-	assert.ok(source, `Missing existing ${dependency} dependency; do not install during acceptance`);
+	assert.ok(source, `Missing ${dependency} in the development dependency tree; do not use the live extension or install during acceptance`);
 	symlinkSync(source, target, "junction");
 }
 const stateFile = join(directory, "parent-state.json");
@@ -60,6 +55,9 @@ export default function(api){
 }`);
 const providerErrors: string[] = [];
 let childRequests = 0;
+const treeWrite = { prompt: "ACCEPTANCE_WRITE_IN_WORKTREE", path: "keep-this-change.txt", content: "Retain this native worktree write.\n", ack: "NATIVE_WORKTREE_WRITE_ACK" };
+const parentWrite = { prompt: "ACCEPTANCE_WRITE_AFTER_RETURN", path: "only-in-parent.txt", content: "Written by the restored parent.\n", ack: "NATIVE_RESTORED_PARENT_WRITE_ACK" };
+const writeRequests = new Map<string, number>();
 const sockets = new Set<import("node:http").ServerResponse>();
 const http = createServer(async (request, response) => {
 	try {
@@ -77,12 +75,23 @@ const http = createServer(async (request, response) => {
 			response.write(`data: ${JSON.stringify({ id: randomUUID(), object: "chat.completion.chunk", model: "fixture", choices: [{ index: 0, delta: { role: "assistant", content: "RESTART_CHILD_RUNNING" }, finish_reason: null }] })}\n\n`);
 			return;
 		}
-		if (!child && payload.messages.at(-1)?.role !== "tool") {
+		const probeWrite = !child ? [treeWrite, parentWrite].find(probe => probe.prompt === latest) : undefined;
+		if (probeWrite) {
+			const round = (writeRequests.get(latest) ?? 0) + 1; writeRequests.set(latest, round);
+			if (round === 1) {
+				assert.notEqual(payload.messages.at(-1)?.role, "tool");
+				calls = [{ name: "write", args: { path: probeWrite.path, content: probeWrite.content } }];
+			} else {
+				assert.equal(round, 2, "exactly one native write and one result per prompt");
+				const result = payload.messages.at(-1); assert.equal(result?.role, "tool");
+				assert.ok(JSON.stringify(result.content).includes(probeWrite.path), "the native result names the written file");
+			}
+		} else if (!child && payload.messages.at(-1)?.role !== "tool") {
 			if (latest === "ACCEPTANCE_WORKFLOW") calls = [{ name: "Workflow", args: { script: 'export const meta={name:"acceptance-keyboard",description:"Keyboard acceptance",phases:["Audit"]}; phase("Audit"); await agent("ACCEPTANCE_WORKFLOW_CHILD");' } }];
 			if (latest === "ACCEPTANCE_RESTART") calls = [{ name: "Agent", args: { name: "restart-watcher", description: "Full process restart probe", prompt: "ACCEPTANCE_RESTART_HOLD" } }];
 		}
 		const toolCalls = calls.map((call, index) => ({ index, id: randomUUID(), type: "function", function: { name: call.name, arguments: JSON.stringify(call.args) } }));
-		const message = { role: "assistant", content: calls.length ? null : child ? "WORKFLOW_CHILD_RESULT" : "ACCEPTANCE_PARENT_ACK", ...(calls.length ? { tool_calls: toolCalls } : {}) };
+		const message = { role: "assistant", content: calls.length ? null : child ? "WORKFLOW_CHILD_RESULT" : probeWrite?.ack ?? "ACCEPTANCE_PARENT_ACK", ...(calls.length ? { tool_calls: toolCalls } : {}) };
 		const base = { id: randomUUID(), object: "chat.completion.chunk", created: Math.floor(Date.now() / 1000), model: "fixture", usage: { prompt_tokens: 16, completion_tokens: 8, total_tokens: 24 } };
 		response.writeHead(200, { "content-type": "text/event-stream" });
 		response.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: message, finish_reason: null }] })}\n\n`);
@@ -130,35 +139,112 @@ try {
 		await wait(() => state().id !== original.id, "native new session id");
 		const entered = state(); assert.notEqual(resolve(entered.cwd), resolve(workspace));
 		assert.ok(entered.cwd.includes("worktrees")); assert.equal(entered.pid, original.pid);
-		await shows(/Entered worktree at/, "worktree entry feedback on the new context");
+		await shows(/Entered worktree\.[\s\S]*Workspace[\s\S]*State\s+active/, "worktree entry feedback on the new context");
 		await screen("worktree-entered");
 		await send("/exit-worktree remove");
 		await wait(() => state().id === original.id && !existsSync(entered.cwd), "native original session and clean worktree deletion");
 		assert.equal(resolve(state().cwd), resolve(workspace));
-		await shows(/Exited and removed worktree at/, "worktree removal feedback on the restored context");
+		await shows(/Returned to the original session\.[\s\S]*Worktree removed/, "worktree removal feedback on the restored context");
 		await screen("worktree-returned");
 		await send("/enter-worktree keyboard-dirty");
 		await wait(() => state().id !== original.id, "dirty worktree session");
 		const retained = state();
-		writeFileSync(join(retained.cwd, "keep-this-change.txt"), "User work must survive exit-worktree remove.\n");
+		await send(treeWrite.prompt); await shows(new RegExp(treeWrite.ack), "the native worktree write returned to the model");
+		assert.equal(writeRequests.get(treeWrite.prompt), 2);
+		assert.equal(readFileSync(join(retained.cwd, treeWrite.path), "utf8"), treeWrite.content);
+		assert.ok(!existsSync(join(workspace, treeWrite.path)), "a write in the entered worktree must not touch the parent");
 		await send("/exit-worktree remove");
 		await wait(() => state().id === original.id, "return from dirty worktree");
-		assert.ok(existsSync(join(retained.cwd, "keep-this-change.txt")));
-		await shows(/Exited worktree\. Your work is preserved at/, "retained worktree path feedback");
+		assert.equal(readFileSync(join(retained.cwd, treeWrite.path), "utf8"), treeWrite.content);
+		await shows(/Returned to the original session\.[\s\S]*Worktree retained/, "retained worktree path feedback");
 		await screen("worktree-retained");
+		await send(parentWrite.prompt); await shows(new RegExp(parentWrite.ack), "the restored parent's native write returned to the model");
+		assert.equal(writeRequests.get(parentWrite.prompt), 2);
+		assert.equal(readFileSync(join(workspace, parentWrite.path), "utf8"), parentWrite.content);
+		assert.ok(!existsSync(join(retained.cwd, parentWrite.path)), "the restored parent must not write into the retained worktree");
+		assert.equal(state().pid, original.pid); assert.equal(resolve(state().cwd), resolve(workspace));
+		writeFileSync(join(directory, "worktree-tool-cwd.json"), JSON.stringify({ parent: workspace, retained: retained.cwd,
+			worktreeFile: treeWrite.path, parentFile: parentWrite.path, modelRequestCounts: Object.fromEntries(writeRequests) }, null, 2));
 	});
 	await run("herdr-workflow-keyboard", async () => {
-		await send("/agent-backend"); await shows(/Herdr terminal/, "Herdr parent backend"); await screen("herdr-parent-backend");
+		// Inspect only the current screen: an earlier overlay in scrollback must not satisfy a transition.
+		const viewport = async () => (await core!.hc(["read", terminal])).replace(/[ \t]+/g, " ");
+		const displayed = async (pattern: RegExp, label: string): Promise<string> => {
+			let text = "";
+			await wait(async () => { text = await viewport(); return pattern.test(text); }, label);
+			writeFileSync(join(directory, `${label}.txt`), text);
+			return text;
+		};
+		// A trailing space bypasses slash-name completion, so Core's Enter executes the command.
+		await send("/agent-backend ");
+		const backend = await displayed(/Herdr backend available[\s\S]*Subagents and teammates[^\n]*Herdr terminal/, "herdr-parent-backend");
+		assert.match(backend, /Forks and workflow agents[^\n]*in-process/, "workflow workers keep their native in-process backend inside a real Herdr parent");
 		await send("ACCEPTANCE_WORKFLOW");
 		const workflowRoot = join(sessionDirectory, "workflows");
-		await wait(() => existsSync(workflowRoot) && readdirSync(workflowRoot, { recursive: true }).filter((path) => String(path).endsWith("run.json")).some((path) => JSON.parse(readFileSync(join(workflowRoot, String(path)), "utf8")).state === "completed"), "durable workflow completion");
+		let completedPath = "";
+		let completed: import("../src/agents/core/workflow/run-record.ts").WorkflowRecord | undefined;
+		await wait(() => {
+			if (!existsSync(workflowRoot)) return false;
+			for (const path of readdirSync(workflowRoot, { recursive: true }).filter((path) => String(path).endsWith("run.json"))) {
+				const filename = join(workflowRoot, String(path));
+				const record = JSON.parse(readFileSync(filename, "utf8")) as import("../src/agents/core/workflow/run-record.ts").WorkflowRecord;
+				if (record.meta.name === "acceptance-keyboard" && record.state === "completed") { completedPath = filename; completed = record; return true; }
+			}
+			return false;
+		}, "durable workflow completion");
+		assert.ok(completed);
+		assert.equal(completed.sessionId, original.id);
+		assert.equal(completed.agents.length, 1);
+		assert.equal(completed.agents[0].state, "completed");
+		assert.ok(completed.agents[0].transcriptFile && existsSync(completed.agents[0].transcriptFile), "completed worker has a real durable transcript");
+		writeFileSync(join(directory, "workflow-durable-completion.json"), JSON.stringify({ path: completedPath, record: completed }, null, 2));
 		await screen("workflow-parent-completed");
-		await send("/workflows"); await shows(/Audit[\s\S]*s save as command/, "workflow phases"); await screen("workflow-run");
-		await keys("enter"); await shows(/filter[\s\S]*esc/, "workflow phase agents"); await screen("workflow-phase");
-		await keys("f"); await shows(/running/, "running filter"); await screen("workflow-filter");
-		await keys("f", "f", "f", "enter"); await shows(/WORKFLOW_CHILD_RESULT/, "agent transcript"); await screen("workflow-agent");
-		await keys("enter"); await screen("workflow-agent-expanded");
-		await keys("esc", "esc", "esc"); await send("/acceptance-state"); await shows(/ACCEPTANCE_STATE_WRITTEN/, "back to parent prompt");
+		await send("/workflows ");
+		const overview = /Phases 1\/1[^\n]*[┬│|+][^\n]*Agents 1\/1 · all/;
+		const phases = await displayed(overview, "workflow-phases-and-agents");
+		assert.match(phases, /Audit 1\/1[^\n]*[│|][^\n]*Done/, "phase and completed agent appear in separate panes on the same row");
+		assert.match(phases, /S save command/);
+		await keys("right");
+		await displayed(/❯ Agents 1\/1 · all/, "workflow-agent-pane-focus");
+		for (const filter of ["running", "queued", "done", "failed", "blocked", "skipped", "interrupted", "all"] as const) {
+			await keys("f");
+			const populated = filter === "done" || filter === "all";
+			const text = await displayed(new RegExp(`Agents ${populated ? "1/1" : "0/0"} · ${filter}`), `workflow-filter-${filter}`);
+			assert.match(text, populated ? /Done/ : new RegExp(`No ${filter} agents\\.`), "filter changes both the pane count and its rows");
+		}
+		await keys("enter");
+		const detail = /Agents 1\/1 · all[^\n]*[┬│|+][^\n]*Prompt \/ Activity \/ Outcome/;
+		const collapsed = await displayed(detail, "workflow-agent-detail");
+		assert.match(collapsed, /Workflow acceptance-keyboard > Audit/);
+		assert.match(collapsed, /ACCEPTANCE_WORKFLOW_CHILD/);
+		assert.match(collapsed, /enter\/e expand/);
+		await keys("right");
+		await displayed(/↑↓ scroll[\s\S]*enter\/e collapse/, "workflow-agent-detail-expanded");
+		await keys("end");
+		const outcome = await displayed(/Outcome[\s\S]*WORKFLOW_CHILD_RESULT/, "workflow-agent-outcome");
+		assert.match(outcome, detail);
+		await displayed(/c conversation/, "workflow-conversation-available");
+		await keys("c");
+		await displayed(/Read-only conversation/, "workflow-conversation-opened");
+		await keys("end");
+		await displayed(/Read-only conversation[\s\S]*assistant[\s\S]*WORKFLOW_CHILD_RESULT/, "workflow-agent-transcript");
+		await keys("esc");
+		const restored = await displayed(detail, "workflow-agent-detail-restored");
+		assert.doesNotMatch(restored, /Read-only conversation/);
+		assert.match(restored, /↑↓ scroll[\s\S]*enter\/e collapse/, "returning from conversation restores the detail focus and expanded state");
+		assert.match(restored, /WORKFLOW_CHILD_RESULT/, "returning from conversation restores detail scroll");
+		await keys("left", "esc");
+		await displayed(overview, "workflow-phases-restored");
+		await keys("esc");
+		const beforeObservation = readFileSync(stateFile, "utf8");
+		await send("/acceptance-state ");
+		await wait(() => readFileSync(stateFile, "utf8") !== beforeObservation, "restored parent state observation");
+		const parent = await displayed(/ACCEPTANCE_STATE_WRITTEN/, "workflow-parent-prompt-restored");
+		assert.doesNotMatch(parent, /Phases 1\/1|Read-only conversation/);
+		assert.equal(state().id, original.id);
+		assert.equal(state().pid, original.pid);
+		assert.equal(resolve(state().cwd), resolve(workspace));
+		assert.deepEqual(providerErrors, []);
 	});
 	await run("full-parent-process-restart", async () => {
 		await send("ACCEPTANCE_RESTART"); await wait(() => childRequests === 1, "real Herdr child streaming");

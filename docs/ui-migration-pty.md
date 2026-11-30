@@ -33,7 +33,8 @@ node --experimental-strip-types scripts/check-ui-migration.mts --run --headless-
 ## 独立的 Agent 与主会话 worktree 验收
 
 - [check-agent-display.mts](../scripts/check-agent-display.mts) 只加载 Agent 入口。旧检查在 1.7.0 的真实屏幕上等不到旧 Workflow 文案而失败；实际卡片已显示 `0/2 agents`、阶段和两个运行中的 agent。按当前 UI 断言后，两版均退出 0：前台 agent 真正读取文件，后台 agent 收到一次请求并显示独立的行与完成通知，codemode 不能借脚本启动 Agent，双栏检查器可进入完整对话并返回。
-- [check-native-session.mts](../scripts/check-native-session.mts) 的 `--only=worktree-native-switching` 在 1.6.1、1.7.0 均退出 0。真正键入进入/退出命令，PID 不变、session ID 与 cwd 切换；退出干净工作树后恢复原会话并删除目录；脏工作树即使请求 `remove` 也保留文件。使用临时 Git 仓库，每版记录五次会话启动与三份终端文本快照（该脚本允许 scrollback；整包冒烟则只读当前帧）。首轮 1.7.0 因旧提示 `Entered worktree at` 超时，更新显示断言后通过；未删掉 session、cwd、PID 或文件断言。
+- [check-native-session.mts](../scripts/check-native-session.mts) 的 `--only=worktree-native-switching` 在 1.6.1、1.7.0 均退出 0。真正键入进入/退出命令，PID 不变、session ID 与 cwd 切换；干净工作树可删除。随后让模型用**原生 `write`** 写相对路径：第一个文件只在脏工作树，退出并请求 `remove` 后仍保留；第二个文件只在恢复后的父工作区。两次写入的原生结果都回到模型，每次各一轮调用、一轮结果。每版记录五次会话启动、三份终端文本快照及两个 cwd 的文件断言；这里的快照允许 scrollback，整包冒烟则只读当前帧。首轮 1.7.0 等待旧文案 `Entered worktree at` 曾超时，未将其记为通过。
+- 同一脚本的 `--only=herdr-workflow-keyboard` 使用**私有 Herdr Core 的父终端**，Workflow 子 agent 仍为 in-process。两版均退出 0：核对完成 journal 和子 agent 转录；用当前可见帧检查双栏及全部八个过滤器；在详情中展开、滚到结果后用 `c` 进入只读转录，`Esc` 后仍能看到原详情的滚动结果与焦点提示，最后回到同一父会话。未运行 Herdr 桌面 GUI，也未用这两个定向场景代替单独的父进程重启验收。
 
 ## 未据此验收
 
