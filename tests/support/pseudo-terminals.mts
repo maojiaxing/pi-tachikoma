@@ -17,8 +17,8 @@ const CORE_VARIABLES = ["HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SOCKET", "HC
 export interface PseudoTerminals {
 	/** Starts the Pi CLI with these arguments in a new terminal of that name. */
 	start(name: string, argumentsList: string[]): Promise<void>;
-	/** The terminal's screen and recent history as text. */
-	screen(name: string): Promise<string>;
+	/** Screen plus history (300 lines by default); pass 0 to assert on the visible frame only. */
+	screen(name: string, historyLines?: number): Promise<string>;
 	/** Pastes the text and presses Enter. */
 	send(name: string, text: string): Promise<void>;
 	/** Presses keys by name: `down`, `enter`, `esc`, `ctrl+c`, `x`. */
@@ -34,6 +34,8 @@ export interface PseudoTerminalOptions {
 	directory: string;
 	cliPath: string;
 	cwd: string;
+	/** Optional environment for the owned Core and its descendants. The original Core is only queried for its PID. */
+	coreEnvironment?: NodeJS.ProcessEnv;
 	/** Set for Pi inside each terminal, whatever environment Core passes on. */
 	environment: Record<string, string>;
 }
@@ -42,7 +44,7 @@ export interface PseudoTerminalOptions {
 export async function createPseudoTerminals(options: PseudoTerminalOptions): Promise<PseudoTerminals | undefined> {
 	const sessionName = `picm-term-${randomUUID().slice(0, 8)}`;
 	const userEnvironment = { ...process.env };
-	const environment: NodeJS.ProcessEnv = { ...process.env, HC_SESSION: sessionName, HC_SOCKET: String.raw`\\.\pipe` + "\\" + sessionName + ".sock" };
+	const environment: NodeJS.ProcessEnv = { ...(options.coreEnvironment ?? process.env), HC_SESSION: sessionName, HC_SOCKET: String.raw`\\.\pipe` + "\\" + sessionName + ".sock" };
 	for (const name of ["HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SCOPE", "HC_RUNTIME"]) delete environment[name];
 	const hc = async (argumentsList: string[], selected = environment): Promise<string> =>
 		(await executeFile("hc", argumentsList, { env: selected, timeout: 15_000, encoding: "utf8", windowsHide: true })).stdout;
@@ -69,7 +71,7 @@ export async function createPseudoTerminals(options: PseudoTerminalOptions): Pro
 			await hc(["run", "--json", "--bg", "--no-parent", "--no-notify", "--name", name, "--cwd", options.cwd, "--label", `picm_check_owner=${sessionName}`,
 				"--", process.execPath, launcher, ...argumentsList]);
 		},
-		screen: (name) => hc(["read", name, "--lines", "300"]),
+		screen: (name, historyLines = 300) => hc(["read", name, "--lines", String(historyLines)]),
 		async send(name, text) { await hc(["send", name, text]); },
 		async keys(name, ...keys) { await hc(["keys", name, ...keys]); },
 		async dispose() {
