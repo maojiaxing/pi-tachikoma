@@ -1,0 +1,80 @@
+{
+  "schemaVersion": 1,
+  "caseId": "parse-diff-disjoint-hunks",
+  "upstream": {
+    "repository": "https://github.com/FammasMaz/pi-cc-tools",
+    "commit": "c3062946d10a36a090be4c9afbd574dd8090a285",
+    "path": "extensions/index.ts",
+    "function": "parseDiff",
+    "sha256": "4f19fa9cbb792d184c02eb4c88da25301be2f3d9193d71281e6845d5215b4198"
+  },
+  "runtime": {
+    "diff": "9.0.0"
+  },
+  "input": {
+    "oldContent": "alpha\nold first\nbravo\ncharlie\ndelta\necho\nold last\nfoxtrot\ngolf\nhotel\niota",
+    "newContent": "alpha\nnew first\nbravo\ncharlie\ndelta\necho\nnew last\nfoxtrot\ngolf\nhotel\niota",
+    "ctxLines": 1
+  },
+  "output": {
+    "lines": [
+      {
+        "type": "ctx",
+        "oldNum": 1,
+        "newNum": 1,
+        "content": "alpha"
+      },
+      {
+        "type": "del",
+        "oldNum": 2,
+        "newNum": null,
+        "content": "old first"
+      },
+      {
+        "type": "add",
+        "oldNum": null,
+        "newNum": 2,
+        "content": "new first"
+      },
+      {
+        "type": "ctx",
+        "oldNum": 3,
+        "newNum": 3,
+        "content": "bravo"
+      },
+      {
+        "type": "sep",
+        "oldNum": null,
+        "newNum": 2,
+        "content": ""
+      },
+      {
+        "type": "ctx",
+        "oldNum": 6,
+        "newNum": 6,
+        "content": "echo"
+      },
+      {
+        "type": "del",
+        "oldNum": 7,
+        "newNum": null,
+        "content": "old last"
+      },
+      {
+        "type": "add",
+        "oldNum": null,
+        "newNum": 7,
+        "content": "new last"
+      },
+      {
+        "type": "ctx",
+        "oldNum": 8,
+        "newNum": 8,
+        "content": "foxtrot"
+      }
+    ],
+    "added": 2,
+    "removed": 2,
+    "chars": 146
+  }
+}
