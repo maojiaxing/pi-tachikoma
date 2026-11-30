@@ -33,7 +33,7 @@ node --experimental-strip-types scripts/check-ui-migration.mts --run --headless-
 ## 独立的 Agent 与主会话 worktree 验收
 
 - [check-agent-display.mts](../scripts/check-agent-display.mts) 只加载 Agent 入口。旧检查在 1.7.0 的真实屏幕上等不到旧 Workflow 文案而失败；实际卡片已显示 `0/2 agents`、阶段和两个运行中的 agent。按当前 UI 断言后，两版均退出 0：前台 agent 真正读取文件，后台 agent 收到一次请求并显示独立的行与完成通知，codemode 不能借脚本启动 Agent，双栏检查器可进入完整对话并返回。
-- [check-native-session.mts](../scripts/check-native-session.mts) 的 `--only=worktree-native-switching` 在 1.6.1、1.7.0 均退出 0。真正键入进入/退出命令，PID 不变、session ID 与 cwd 切换；退出干净工作树后恢复原会话并删除目录；脏工作树即使请求 `remove` 也保留文件。使用临时 Git 仓库，每版记录五次会话启动与三张可见屏幕记录。首轮 1.7.0 因旧提示 `Entered worktree at` 超时，更新显示断言后通过；未删掉 session、cwd、PID 或文件断言。
+- [check-native-session.mts](../scripts/check-native-session.mts) 的 `--only=worktree-native-switching` 在 1.6.1、1.7.0 均退出 0。真正键入进入/退出命令，PID 不变、session ID 与 cwd 切换；退出干净工作树后恢复原会话并删除目录；脏工作树即使请求 `remove` 也保留文件。使用临时 Git 仓库，每版记录五次会话启动与三份终端文本快照（该脚本允许 scrollback；整包冒烟则只读当前帧）。首轮 1.7.0 因旧提示 `Entered worktree at` 超时，更新显示断言后通过；未删掉 session、cwd、PID 或文件断言。
 
 ## 未据此验收
 

@@ -7,7 +7,7 @@
 - **纯函数测试**：验证视图数据、按键状态转换、布局输出和列宽约束。
 - **组件/适配器测试**：使用真实 Pi 组件及缓存数据源，宿主 UI、overlay、运行器等由测试桩提供；验证订阅、控制调用、状态恢复和销毁。
 - **引擎/SDK 测试**：`workflow-view-model.test.mts` 部分用真实 WorkflowEngine/WorkflowSuite；`workflow-suite.test.mts` 用真实 SDK 和本地脚本化 provider。它们仍不等于交互式真机验收。
-- **真机状态**：本轮未在真实交互终端完成 fullscreen/regular、键盘输入、resize、overlay 视觉遮挡或系统级资源观测。以下通过项均不表示真机验收通过。
+- **真实 CLI/PTY**：两版均已通过[整包终端检查](ui-migration-pty.md)。使用实际键盘输入、当前可见帧和 loopback 请求计数；涵盖同进程模式切换、双栏检查器、运行中 `/reload`、第二名 agent 的只读会话往返。它不是物理窗口、鼠标、持续 resize 或系统级资源观测。
 
 先前留存的 M6 隔离运行是 **127/127**；以下专项是独立复验，不合并计数。
 
@@ -71,6 +71,20 @@ node --experimental-strip-types --test --test-concurrency=1 --test-reporter=tap 
 
 修复后，Pi 1.7.0 上原 Herdr 用例 **1/1**，Workflow 卡片及绑定回归 **20/20**。再增加独立的非 Windows 专属生命周期回归后，`workflow-card-bindings.test.mts`、`workflow-navigation-regression.test.mts` 和 `workflow-registration.test.mts` 在两版上各 **11/11**。这是单独的复验，不改写首次完整测试的失败记录。
 
+### 完整包中运行的 Workflow 与两次 reload（M7）
+
+[package-workflow-reload.test.mts](../tests/terminal-ui/package-workflow-reload.test.mts) 使用实际 SDK 的 `session.reload()`、`InteractiveMode.getRegisteredToolDefinition()` 和原生工具行，以本地脚本化模型控制第一名 agent 的完成时机。Pi **1.6.1 与 1.7.0 各 1/1 通过**。观测顺序如下：
+
+1. 六个包入口实际加载；第一名 agent 已开始但尚未结束。重载后 agent ID、开始时间、attempt 不变，也没有第二次启动请求。
+2. 原生查找返回新的 Workflow renderer；新卡片显示实时状态，旧行不再刷新。暂停、恢复仍作用于同一条运行记录。
+3. 第二名 agent 正常结束，卡片变为 `2/2 agents · done`。完成后再次重载，两名 agent 总计仍是两次模型执行请求，父会话最终结果仍只有一份。
+
+复验：设置 `PI_PKG_ROOT` 后运行 `node --experimental-strip-types --test tests/terminal-ui/package-workflow-reload.test.mts`。这是实际的 SDK 生命周期与卡片组件测试；重绘请求由测试宿主接收，并非终端画面或系统资源的真机验收。
+
+### 同一条路径的真实键盘与可见帧
+
+两版均在 [check-ui-migration.mts](../scripts/check-ui-migration.mts) 的完整包中真正键入 `/reload`：两名子 agent 在运行，检查器打开并关闭后仍有 `0/2 agents`；Pi 报告重载后放行，两次子请求完成、父会话收到一次结束交付。`/workflows` 显示双栏，选择第二名，`c` 进入含该 agent 提示与回复的完整会话，`Esc` 恢复 `Agents 2/2`，再逐级退出。计数核验与屏幕条件见 [PTY 记录](ui-migration-pty.md)。SDK 测试另行验证旧行停止刷新、稳定 ID、pause/resume 和完成后的第二次 reload。
+
 ### 可复现的环境对照
 
 首次同一 66 项集合在两个宿主均为 65 passed / 1 failed（修正新增测试自身的等待竞争之后）。唯一失败是 `workflow-view-model.test.mts` 的 `real SDK progress reports effective child model and clamped effort without rewriting the requested value`，在第 199 行断言收到 `launched.isError === true`，而期望 `false`。
@@ -120,7 +134,7 @@ $env:npm_config_offline = "true"
 
 ## 仍需真机核验
 
-1. 实际 Pi 1.6.1/1.7.0 TUI 下，120/80/40 列切换与连续 resize，长列表选择和详情滚动是否保持。
-2. `c` 的 overlay 隐藏、返回焦点、原滚动位置与异常反馈是否符合真实宿主；Ctrl+C 只关闭检查器。
-3. fullscreen/regular 切换时屏外行、终端 scrollback 与卡片最终刷新；三个入口同时订阅的视觉一致性。
-4. 真实 `/reload`、session switch/shutdown 与未结束 workflow 的 UI 资源释放；系统级 timer/句柄和大转录资源上限。
+1. 图形终端实际连续 resize（120/80/40 列）、长列表焦点和详情滚动；覆盖固定宽度的组件测试不是频繁拖动窗口测试。
+2. PTY 已验证 `c` 和 `Esc` 回到同一名 agent。非零滚动位置、查看器挂载失败和 Ctrl+C 仅关闭检查器有组件/SDK 证据，但未在物理终端逐项复验。
+3. 屏外行、终端原生 scrollback 及卡片/后台列表/检查器三个入口同时可见时的图形表现。
+4. 真正键入 `/reload` 的运行延续与单次交付已通过；会话切换或退出后的系统级 timer/句柄计数及极大转录的系统资源上限仍未测量。

@@ -16,6 +16,12 @@ The package and local extension directory are now named `pi-cockpit`. Existing s
 
 ## Features
 
+### Conversation and activity display
+
+`extensions/terminal-ui.ts` adds compact tool rows, grouped calls, file diffs, and a `❯` prompt marker to the root TUI. Use Pi’s normal tool expansion shortcut (`Ctrl+O` by default); `Ctrl+Shift+O` toggles the extra output limit for expanded tools. Open a `read` image to see it at the current display width. The separate `extensions/spinner.ts` entry shows working status on the left of the input border while the HUD keeps the context meter on the right.
+
+Configure the display in `settings.json`. Live tool previews and Bash command preview lines are off by default. `bashIntent` defaults to `"model"`, which adds an optional `displaySummary` to the Bash tool; use `"off"` to keep the plain Bash schema. Reload Pi after changing this setting. RPC and print sessions keep the tool contract without installing terminal presentation. See the [terminal verification record](docs/ui-migration-terminal-verification.md) for tested versions and remaining platform checks. If you already load `pi-claude-code-ui`, review the [cutover and rollback checklist](docs/ui-migration-cutover.md) before switching; don't load both UI packages together.
+
 ### Context meter on the input border
 
 ```
@@ -139,7 +145,7 @@ Both removals have been performed on this machine, each with a settings and npm-
 
 `Workflow` runs deterministic JavaScript orchestration in a worker and executes its agents in process, including under Herdr. Use `script`, a saved `name`, or `scriptPath` (requires the active `read` tool). The first statement is literal `export const meta = { name, description, phases? }`; runtime globals are `agent`, `parallel`, `pipeline`, `phase`, `log`, and JSON `args`. Imports, filesystem/shell/network access and nondeterministic time/randomness are unavailable. The worker/VM is not a security sandbox; Pi tools, model scope and project trust remain the permission boundary.
 
-- `/workflows`: the run with its progress line, latest `log()` lines and a phase table (done, running, failed); Enter opens a phase's agents, then one agent's prompt, tool calls and result. `f` cycles the filter, `p` pauses or continues, `x` stops the selected agent or the run, `r` restarts a running agent, `s` saves the script as a command. With a single run the list of runs is skipped.
+- `/workflows`: inspect a run’s progress, logs, phases and agents. Enter opens the selected agent; `c` opens its conversation when available. `f` cycles filters and `p` pauses or resumes the run. `x` stops the **workflow**; in agent details, `s` skips the selected agent and `r` retries it when available. Use uppercase `S` to save the script. Closing the inspector does not stop the workflow.
 - `/workflow-authoring`: load the bundled script reference. Saved scripts live in trusted `.pi/workflows/` or `~/.pi/agent/workflows/` and become `/<name>` commands.
 - `/deep-research <question>`: bundled multi-angle research; requires an active web-search/fetch tool.
 - `ultracode` outside backticks opts a typed user prompt into orchestration; `/effort ultracode on|off` sets the session preference. `/effort <level>` delegates to Pi thinking.
@@ -151,9 +157,9 @@ For development from a checkout, install runtime dependencies with `npm ci --omi
 
 ## Tests
 
-Validation includes the Node test suite, two standalone HUD scripts, strict TypeScript checking, package-content inspection and opt-in real Pi/Core checks. Current results are recorded in the [implementation plan](docs/agent-suite-implementation-plan.md).
+Validation includes the Node test suite, two independent HUD checks, strict TypeScript checks, package inspection and opt-in Pi/Core runs. See the [UI regression record](docs/ui-migration-terminal-verification.md), the [CLI/PTY results and limits](docs/ui-migration-pty.md), and the [Agent Suite implementation plan](docs/agent-suite-implementation-plan.md).
 
-Run `npm test` with Node.js supporting `--experimental-strip-types`, and `npm run typecheck` for the strict TypeScript check (TypeScript comes from `npx`; `acorn`/`ajv` are runtime dependencies). Tests live in `tests/`, grouped like `src/`; `tests/architecture.test.mts` enforces file naming and the dependency direction between layers. `scripts/` holds only the manually run checks below. Managed Pi installations are detected automatically; for other layouts, set `PI_PKG_ROOT` to your installed `@earendil-works/pi-coding-agent` directory. Both flat and nested peer dependencies are supported.
+Run `npm test` with Node.js supporting `--experimental-strip-types`, and `npm run typecheck` for the strict TypeScript check (TypeScript comes from `npx`; see `package.json` and its lockfile for pinned runtime dependencies). Tests live in `tests/`, grouped like `src/`; `tests/architecture.test.mts` enforces file naming and the dependency direction between layers. `scripts/` holds only the manually run checks below. Managed Pi installations are detected automatically; for other layouts, set `PI_PKG_ROOT` to your installed `@earendil-works/pi-coding-agent` directory. Both flat and nested peer dependencies are supported.
 
 The tests use the real installed Editor/CustomEditor with deterministic timers and temporary imports. They cover stale-session cleanup, transient read/repaint recovery, 25 consecutive turns, percentages above 100, ANSI/Chinese/emoji working labels, widths 1–160, scrolling, unknown/zero usage, diagnostics redaction, RPC mode, hot reload and shutdown. Footer tests cover explicit `HERDR_ENV` priority, automatic Herdr Core detection, missing/empty markers, empty rendering at widths 1–160, and cleanup when the footer is recreated.
 
@@ -166,7 +172,9 @@ node --experimental-strip-types scripts/check-core-lifecycle.mts --run
 node --experimental-strip-types scripts/check-core-gui.mts --run
 ```
 
-`scripts/check-agent-display.mts --run` draws all of the above in the real terminal UI (a pseudo-terminal of a disposable Core, Windows with `hc`) and checks the screens: the cards for a waited-for and a background agent, the result notices, a refused `tools.Agent()` call from a codemode script, and the three levels of `/workflows`. `--screens` prints them.
+`node --experimental-strip-types scripts/check-ui-migration.mts --run` checks all six package entries with a loopback model. It exercises print/RPC, the working indicator and meter on the same border, a native regular-to-fullscreen switch, grouped reads, and the Workflow inspector across a live `/reload`. Use `--screens` for visible frames or `--headless-only` for print/RPC without Core.
+
+`scripts/check-agent-display.mts --run` focuses on the Agent extension alone: cards for foreground and background agents, result notices, refusal to start an Agent from codemode when that tool is available, and keyboard navigation of `/workflows`. `--screens` prints the terminal frames.
 
 `scripts/check-agent-panel.mts --run` presses real keys on the in-process agent list in the same kind of pseudo-terminal: Down selects a row, Enter opens the transcript and a typed line steers the running agent, ctrl+c interrupts its turn, `x` stops it and `x` again removes the row.
 
