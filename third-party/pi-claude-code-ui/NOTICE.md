@@ -29,6 +29,10 @@
 | `extensions/index.ts` | `src/terminal-ui/*`, `src/presentation.ts`, `extensions/terminal-ui.ts` | Decomposed by ownership; `/cc-tools`, `/cc-theme`, `/cc-spinner` commands omitted per migration scope |
 | `extensions/spinner.ts` | `src/activity/*`, `extensions/spinner.ts` | Decomposed into state, tokens, presentation, indicator, and Herdr state reporter; top-level Loader patch moved to controlled activation |
 
+## Behavioral reference fixtures
+
+The checked-in observations in `tests/fixtures/ui-migration/` come from the pinned `extensions/index.ts`, not from a second runtime extension. `scripts/ui-migration-oracle.mts` checks `parseDiff`. `scripts/ui-migration-display-oracle.mts` checks `formatElapsedSeconds` and the `applyClickSlop` press/move/release boundary. Each fixture records the source digest(s) and concrete output; ordinary verification works offline. Replaying the original functions requires an explicit matching upstream checkout. These examples are not a whole-UI equivalence claim.
+
 ## Dependency Baseline
 
 - Upstream `package-lock.json` pinned versions: `diff@9.0.0`, `@shikijs/cli@4.0.2`, `shiki@4.0.2`.

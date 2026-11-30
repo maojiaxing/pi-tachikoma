@@ -1,0 +1,110 @@
+{
+  "schemaVersion": 1,
+  "scope": "representative-observations-not-full-ui-parity",
+  "upstream": {
+    "repository": "https://github.com/FammasMaz/pi-cc-tools",
+    "commit": "c3062946d10a36a090be4c9afbd574dd8090a285",
+    "path": "extensions/index.ts",
+    "functions": [
+      {
+        "name": "formatElapsedSeconds",
+        "sha256": "681a3295108214ce402da43a8463c314949d6ed12b33590eee743ea664f7325d"
+      },
+      {
+        "name": "CLICK_SLOP_CELLS",
+        "sha256": "10113f74b7a8da30882960a7a53bcbfbec254837a40d2d9ed95cf78ecb2626ea"
+      },
+      {
+        "name": "mousePress",
+        "sha256": "d2a0d8e0c8f302d15db1acdc275a9e1fd2f37990f15196fe6f6f76877e92db44"
+      },
+      {
+        "name": "applyClickSlop",
+        "sha256": "cf7d05fc3b5e175fd2da15951fb71c2480688557011f2adf9be55b798dfaa0f9"
+      }
+    ]
+  },
+  "runtime": {
+    "node": "v24.16.0"
+  },
+  "input": {
+    "elapsedMs": 125000,
+    "pointerEvents": [
+      {
+        "button": 0,
+        "x": 10,
+        "y": 5
+      },
+      {
+        "button": 32,
+        "x": 11,
+        "y": 6
+      },
+      {
+        "button": 0,
+        "x": 11,
+        "y": 6,
+        "release": true
+      },
+      {
+        "button": 0,
+        "x": 10,
+        "y": 5
+      },
+      {
+        "button": 32,
+        "x": 12,
+        "y": 5
+      },
+      {
+        "button": 32,
+        "x": 10,
+        "y": 5
+      },
+      {
+        "button": 0,
+        "x": 10,
+        "y": 5,
+        "release": true
+      }
+    ]
+  },
+  "output": {
+    "elapsedLabel": "2m 5s",
+    "pointerEvents": [
+      {
+        "button": 0,
+        "x": 10,
+        "y": 5
+      },
+      null,
+      {
+        "button": 0,
+        "x": 10,
+        "y": 5,
+        "release": true
+      },
+      {
+        "button": 0,
+        "x": 10,
+        "y": 5
+      },
+      {
+        "button": 32,
+        "x": 12,
+        "y": 5
+      },
+      {
+        "button": 32,
+        "x": 10,
+        "y": 5
+      },
+      {
+        "button": 0,
+        "x": 10,
+        "y": 5,
+        "release": true
+      }
+    ]
+  }
+}
