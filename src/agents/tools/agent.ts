@@ -15,12 +15,13 @@ const AGENT_INPUT_SCHEMA = Type.Object({
 }, { additionalProperties: false });
 
 /** What a card shows of an Agent call, under this package's own names. */
-export interface AgentCallFields { description?: string; definitionName?: string; name?: string; prompt?: string; }
+export interface AgentCallFields { description?: string; definitionName?: string; name?: string; prompt?: string; isolation?: "worktree"; }
 
 /** Arguments that are still arriving from the model may lack any field. */
 export function agentCallFields(args: unknown): AgentCallFields {
 	const fields: Partial<Static<typeof AGENT_INPUT_SCHEMA>> = typeof args === "object" && args !== null ? args : {};
-	return { description: fields.description, definitionName: fields.subagent_type, name: fields.name, prompt: fields.prompt };
+	return { description: fields.description, definitionName: fields.subagent_type, name: fields.name, prompt: fields.prompt,
+		...(fields.isolation === "worktree" ? { isolation: fields.isolation } : {}) };
 }
 
 export function registerAgentTool(extensionApi: ExtensionAPI, suite: Pick<AgentSuite, "spawn">): void {
@@ -32,7 +33,7 @@ export function registerAgentTool(extensionApi: ExtensionAPI, suite: Pick<AgentS
 			const result = await suite.spawn({
 				onProgress: (record) => onUpdate?.({
 					content: [{ type: "text", text: record.activity ?? "" }],
-					details: { status: "running", agentId: record.id, name: record.name, agentType: record.definitionName, activity: record.activity, totalToolUseCount: record.toolCount, totalTokens: record.tokenCount, backend: record.backend },
+					details: { status: "running", agentId: record.id, name: record.name, agentType: record.definitionName, activity: record.activity, totalToolUseCount: record.toolCount, totalTokens: record.tokenCount, backend: record.backend, worktree: record.worktree },
 				}),
 				description: parameters.description, prompt: parameters.prompt, definitionName: parameters.subagent_type,
 				model: parameters.model, effort: parameters.effort, background: parameters.run_in_background, name: parameters.name, isolation: parameters.isolation,
@@ -41,7 +42,7 @@ export function registerAgentTool(extensionApi: ExtensionAPI, suite: Pick<AgentS
 			if (result.launched) {
 				return {
 					content: [{ type: "text", text: `Agent "${record.name}" (${record.id}) is running in the background. Its result arrives as a message when it finishes; do not poll or guess it, and do not launch a replacement for it. Address it as "${record.id}" in SendMessage or TaskStop.` }],
-					details: { status: "async_launched", agentId: record.id, name: record.name, agentType: record.definitionName, description: record.description, prompt: parameters.prompt, outputFile: record.outputFile, resolvedModel: record.model, backend: record.backend },
+					details: { status: "async_launched", agentId: record.id, name: record.name, agentType: record.definitionName, description: record.description, prompt: parameters.prompt, outputFile: record.outputFile, resolvedModel: record.model, backend: record.backend, worktree: record.worktree },
 				};
 			}
 			const { outcome } = result;

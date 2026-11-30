@@ -11,7 +11,9 @@ export function registerWorkflowTool(api: ExtensionAPI, workflows: WorkflowSuite
 			const run = await workflows.start(input, context);
 			const details = { status: "async_launched", taskId: run.taskId, runId: run.id, workflowName: run.meta.name, scriptPath: run.scriptPath, transcriptDir: run.directory };
 			// The card shows the phases; the model is told what it was told before.
-			return { content: [{ type: "text", text: JSON.stringify(details) }], details: { ...details, description: run.meta.description, phases: run.meta.phases } };
+			return { content: [{ type: "text", text: JSON.stringify(details) }], details: { ...details, description: run.meta.description, phases: run.meta.phases,
+				// A durable snapshot draws cleanly even when the originating session's engine is gone.
+				record: structuredClone(run) } };
 		},
 	});
 }

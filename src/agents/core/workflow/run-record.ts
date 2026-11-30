@@ -1,9 +1,10 @@
 /** Serializable workflow state. Live execution handles stay in the engine. */
-import type { ThinkingLevel } from "../../contracts.ts";
+import type { ThinkingLevel, WorktreeRecord } from "../../contracts.ts";
 import type { WorkflowMeta } from "./script-meta.ts";
 
 export type WorkflowState = "running" | "paused" | "stopping" | "completed" | "failed" | "stopped";
 export type WorkflowAgentState = "queued" | "running" | "completed" | "failed" | "stopped" | "replayed";
+export type WorkflowStopReason = "skipped" | "stopped" | "interrupted" | "failed";
 export interface WorkflowAgentOptions {
 	label?: string;
 	phase?: string;
@@ -21,7 +22,16 @@ export interface WorkflowAgentRecord {
 	label: string;
 	phase: string;
 	state: WorkflowAgentState;
-	attempts: number;
+	/** Absent in older journals; a missing count is not an inferred first attempt. */
+	attempts?: number;
+	actualModel?: string;
+	actualEffort?: string;
+	stopReason?: WorkflowStopReason;
+	/** Only a recorded dependency/admission reason may place an agent in the blocked filter. */
+	blockedReason?: string;
+	pausedMs?: number;
+	pausedSince?: number;
+	worktree?: WorktreeRecord;
 	startedAt?: number;
 	endedAt?: number;
 	agentId?: string;
@@ -39,6 +49,9 @@ export interface WorkflowRecord {
 	ownerPid: number;
 	meta: WorkflowMeta;
 	state: WorkflowState;
+	stopReason?: WorkflowStopReason;
+	pausedMs?: number;
+	pausedSince?: number;
 	directory: string;
 	scriptPath: string;
 	args: unknown;
@@ -55,6 +68,10 @@ export interface WorkflowAgentProgress {
 	transcriptFile?: string;
 	toolCount?: number;
 	tokenCount?: number;
+	actualModel?: string;
+	actualEffort?: string;
+	stopReason?: WorkflowStopReason;
+	worktree?: WorktreeRecord;
 	/** Output and completed tools renew the stall window. A running tool suspends it. */
 	activity?: boolean;
 	waitingOnTool?: boolean;

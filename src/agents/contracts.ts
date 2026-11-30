@@ -17,6 +17,9 @@ export interface SpawnRequest {
 export type SpawnResult = { launched: true; record: AgentRecord } | { launched: false; record: AgentRecord; outcome: AgentOutcome };
 export interface AgentProgress {
 	agentId?: string; transcriptFile?: string; toolCount?: number; tokenCount?: number; activity?: boolean; waitingOnTool?: boolean;
+	/** Effective child configuration and an owned-workspace snapshot, never part of its output value. */
+	actualModel?: string; actualEffort?: string; worktree?: WorktreeRecord;
+	stopReason?: "skipped" | "stopped" | "interrupted" | "failed";
 }
 export interface ChildAgentBinding {
 	id: string; name: string; kind: AgentKind; depth: number;
@@ -33,6 +36,15 @@ export interface WorktreeRecord {
 	repository: string;
 	baseCommit: string;
 	state: "active" | "retained" | "removed";
+}
+
+/** A copied, read-only workspace identity. Availability belongs to the presentation data source. */
+export interface AgentWorktreeView {
+	readonly path: string;
+	readonly branch: string;
+	readonly repository: string;
+	readonly baseRef: string;
+	readonly recordState: WorktreeRecord["state"];
 }
 
 /**
@@ -177,7 +189,8 @@ export type AgentEvent =
 	| { type: "activity"; activity: string }
 	| { type: "tool"; toolName: string }
 	| { type: "usage"; tokenCount: number; toolCount?: number }
-	| { type: "session"; sessionFile: string };
+	| { type: "session"; sessionFile: string }
+	| { type: "configuration"; model?: string; thinkingLevel?: ThinkingLevel };
 
 export interface AgentMessage {
 	/** Display name of the sender: `main`, or an agent's name. */
@@ -237,9 +250,10 @@ export interface AgentView {
 	endedAt?: number;
 	error?: string;
 	sessionFile?: string;
+	readonly worktree?: AgentWorktreeView;
 }
 
-/** Everything a presenter draws, produced by the domain layer. Presenters add nothing to it. */
+/** The registry snapshot. Presenters may enrich copied data with external observations, never mutate records. */
 export interface SuiteSnapshot {
 	agents: AgentView[];
 	tasks?: Array<{ id: string; subject: string; description: string; activeForm?: string; status: "pending" | "in_progress" | "completed"; owner?: string; blockedBy: string[] }>;

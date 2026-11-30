@@ -61,6 +61,7 @@ export class InProcessHandle implements AgentHandle {
 	async begin(open: () => Promise<ChildSession>, prompt: string): Promise<void> {
 		this.child = await open();
 		const session = this.session = this.child.session;
+		this.emitConfiguration();
 		if (session.sessionFile) this.emit({ type: "session", sessionFile: session.sessionFile });
 		this.unsubscribe = session.subscribe((event) => this.translate(event));
 		void this.turn(prompt);
@@ -103,7 +104,16 @@ export class InProcessHandle implements AgentHandle {
 		for (const listener of [...this.listeners]) listener(event);
 	}
 
+	private emitConfiguration(): void {
+		if (!this.session) return;
+		const model = this.session.model;
+		const event: AgentEvent = { type: "configuration", ...(model ? { model: model.provider + "/" + model.id } : {}), thinkingLevel: this.session.thinkingLevel };
+		const previous = this.replayed.get("configuration");
+		if (previous?.type === "configuration" && previous.model === event.model && previous.thinkingLevel === event.thinkingLevel) return;
+		this.emit(event);
+	}
 	private translate(event: AgentSessionEvent): void {
+		if (event.type === "message_end" || event.type === "turn_end") this.emitConfiguration();
 		if (event.type === "message_update" || event.type === "message_end") this.emit({ type: "progress", waitingOnTool: this.activeTools > 0 });
 		if (event.type === "tool_execution_end") { this.activeTools = Math.max(0, this.activeTools - 1); this.emit({ type: "progress", waitingOnTool: this.activeTools > 0 }); }
 		if (event.type === "tool_execution_start") {

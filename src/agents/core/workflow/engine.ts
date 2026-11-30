@@ -75,7 +75,7 @@ export class WorkflowEngine {
 		writeFileSync(scriptPath, options.script);
 		this.record = { version: 1, id, taskId: "workflow-" + id, sessionId: options.sessionId, ownerPid: process.pid,
 			meta: script.meta, state: "running", directory, scriptPath, args, resumeFromRunId: options.previous?.id,
-			startedAt: Date.now(), agents: [], logs: [] };
+			startedAt: Date.now(), pausedMs: 0, agents: [], logs: [] };
 		this.launch = options.launch;
 		this.onChange = options.onChange;
 		this.replay = createWorkflowReplay(options.previous);
@@ -96,28 +96,37 @@ export class WorkflowEngine {
 	pause(): void {
 		if (this.record.state !== "running") return;
 		this.record.state = "paused";
+		const now = Date.now();
+		this.record.pausedSince = now;
+		for (const call of this.record.agents) if (["queued", "running"].includes(call.state)) call.pausedSince = now;
 		this.changed(true);
 	}
 	resume(): void {
 		if (this.record.state !== "paused") return;
+		const now = Date.now();
+		this.endPause(this.record, now);
+		for (const call of this.record.agents) if (["queued", "running"].includes(call.state)) this.endPause(call, now);
 		this.record.state = "running";
 		this.wake();
 		this.changed(true);
 	}
 	async stop(): Promise<WorkflowRecord> { await this.finish("stopped"); return this.settled; }
-	stopAgent(index: number): void {
-		const call = this.record.agents[index];
+	stopAgent(index: number, reason: "stopped" | "skipped" = "stopped"): void {
+		const call = this.record.agents.find((agent) => agent.index === index);
 		if (!call || !["queued", "running"].includes(call.state)) return;
 		call.state = "stopped";
+		call.stopReason = reason;
+		call.endedAt = Date.now();
+		this.endPause(call, call.endedAt);
 		this.attempts.get(index)?.controller.abort();
 		this.wake();
 		this.changed(true);
 	}
 	restartAgent(index: number): void {
 		const attempt = this.attempts.get(index);
-		const call = this.record.agents[index];
+		const call = this.record.agents.find((agent) => agent.index === index);
 		if (!attempt || !call || call.state !== "running") throw new Error("Only a running workflow agent can be restarted.");
-		if (call.attempts > MAX_RESTARTS) throw new Error("A workflow agent can restart at most five times.");
+		if ((call.attempts ?? 0) > MAX_RESTARTS) throw new Error("A workflow agent can restart at most five times.");
 		attempt.restart = true;
 		attempt.controller.abort();
 	}
@@ -144,12 +153,16 @@ export class WorkflowEngine {
 		// Reject contradictions before any agent starts for this call.
 		if (options.schema) compileOutputSchema(options.schema);
 		const call: WorkflowAgentRecord = { index, prompt: message.prompt, options, label: options.label || "agent-" + (index + 1),
-			phase: options.phase || "Agents", state: "queued", attempts: 0, toolCount: 0, tokenCount: 0 };
+			phase: options.phase || "Agents", state: "queued", attempts: 0, pausedMs: 0, toolCount: 0, tokenCount: 0 };
+		if (this.record.state === "paused") call.pausedSince = Date.now();
 		this.record.agents.push(call);
 		const cached = this.replay(index, call.prompt, options);
 		if (!this.record.meta.phases.includes(call.phase)) this.record.meta.phases.push(call.phase);
 		if (cached.cached) {
-			Object.assign(call, { state: "replayed", result: cached.value, endedAt: Date.now() });
+			// A replay is historical work, not a new zero-token attempt with a newly estimated duration.
+			this.record.agents[index] = { ...cached.record, index, prompt: call.prompt, options: call.options,
+				label: call.label, phase: call.phase, state: "replayed",
+				...(cached.record.worktree ? { worktree: { ...cached.record.worktree } } : {}) };
 			this.reply({ seq: message.seq, value: cached.value });
 			this.changed(); return;
 		}
@@ -184,8 +197,9 @@ export class WorkflowEngine {
 			for (let attemptIndex = 0; attemptIndex <= MAX_RESTARTS; attemptIndex++) {
 				if (this.finishing || call.state === "stopped") return null;
 				call.state = "running";
+				delete call.stopReason;
 				call.startedAt ??= Date.now();
-				call.attempts++;
+				call.attempts = (call.attempts ?? 0) + 1;
 				let lastActivity = Date.now(), waitingOnTool = false, stalled = false;
 				const attempt: Attempt = { controller: new AbortController(), restart: false };
 				this.attempts.set(call.index, attempt);
@@ -197,7 +211,10 @@ export class WorkflowEngine {
 				const progress = (event: WorkflowAgentProgress): void => {
 					if (event.activity || event.waitingOnTool === false) lastActivity = Date.now();
 					if (event.waitingOnTool !== undefined) waitingOnTool = event.waitingOnTool;
-					for (const key of ["agentId", "transcriptFile", "toolCount", "tokenCount"] as const) if (event[key] !== undefined) Object.assign(call, { [key]: event[key] });
+					if (this.attempts.get(call.index) !== attempt) return;
+					for (const key of ["agentId", "transcriptFile", "toolCount", "tokenCount", "actualModel", "actualEffort"] as const) if (event[key] !== undefined) Object.assign(call, { [key]: event[key] });
+					if (event.worktree) call.worktree = { ...event.worktree };
+					if (event.stopReason && call.state !== "stopped") call.stopReason = event.stopReason;
 					this.changed();
 				};
 				try {
@@ -207,12 +224,16 @@ export class WorkflowEngine {
 					const issue = schema && answer.value === undefined ? "The agent must call StructuredOutput with its final JSON value." : schema?.check(answer.value);
 					if (issue) { call.error = "Output schema validation failed: " + issue; if (attemptIndex < MAX_RESTARTS) continue; throw new Error(call.error); }
 					call.state = "completed"; call.result = answer.value; call.endedAt = Date.now(); call.error = undefined;
+					delete call.stopReason;
+					this.endPause(call, call.endedAt);
 					this.changed();
 					return answer.value;
 				} catch (error) {
 					if (this.finishing || (call.state as string) === "stopped") return null;
 					if ((stalled || attempt.restart) && attemptIndex < MAX_RESTARTS) continue;
 					call.state = "failed"; call.endedAt = Date.now();
+					call.stopReason ??= "failed";
+					this.endPause(call, call.endedAt);
 					call.error = stalled ? "agent stalled on all 6 attempts" : error instanceof Error ? error.message : String(error);
 					this.changed(true);
 					throw new Error(call.error);
@@ -222,19 +243,32 @@ export class WorkflowEngine {
 		} finally { this.active--; this.wake(); }
 	}
 
+	private endPause(record: WorkflowRecord | WorkflowAgentRecord, now: number): void {
+		if (record.pausedSince === undefined) return;
+		record.pausedMs = (record.pausedMs ?? 0) + Math.max(0, now - record.pausedSince);
+		delete record.pausedSince;
+	}
 	private async finish(state: WorkflowState, value?: unknown, error?: string): Promise<void> {
 		if (this.finishing || isWorkflowFinished(this.record.state)) return;
 		this.finishing = true;
 		if (this.replyTimer) clearImmediate(this.replyTimer);
 		this.replyTimer = undefined;
 		this.replies.length = 0;
+		const stoppingAt = Date.now();
+		this.endPause(this.record, stoppingAt);
+		for (const call of this.record.agents) if (["queued", "running"].includes(call.state)) this.endPause(call, stoppingAt);
 		this.record.state = "stopping";
 		this.wake();
 		for (const attempt of this.attempts.values()) attempt.controller.abort();
 		await this.worker.terminate();
 		await Promise.allSettled([...this.pending]);
-		for (const call of this.record.agents) if (["running", "queued"].includes(call.state)) { call.state = "stopped"; call.endedAt = Date.now(); }
+		for (const call of this.record.agents) if (["running", "queued"].includes(call.state)) {
+			call.state = "stopped"; call.endedAt = Date.now();
+			call.stopReason = state === "stopped" ? "stopped" : "interrupted";
+			this.endPause(call, call.endedAt);
+		}
 		this.record.state = state;
+		if (state === "stopped" || state === "failed") this.record.stopReason = state;
 		this.record.result = value;
 		this.record.error = error;
 		this.record.endedAt = Date.now();

@@ -13,6 +13,8 @@ export function buildSnapshot(records: AgentRecord[]): SuiteSnapshot {
 		descendantCount: countDescendants(record, records), state: record.state, idleSince: record.idleSince, activity: record.activity,
 		toolCount: record.toolCount, tokenCount: record.tokenCount, startedAt: record.startedAt, endedAt: record.endedAt,
 		error: record.error, sessionFile: record.sessionFile,
+		...(record.worktree ? { worktree: Object.freeze({ path: record.worktree.path, branch: record.worktree.branch,
+			repository: record.worktree.repository, baseRef: record.worktree.baseCommit, recordState: record.worktree.state }) } : {}),
 	}));
 	return { agents };
 }

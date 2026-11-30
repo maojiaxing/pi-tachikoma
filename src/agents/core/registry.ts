@@ -190,5 +190,8 @@ function applyEvent(record: AgentRecord, event: AgentEvent): void {
 		if (event.toolCount !== undefined) record.toolCount = event.toolCount;
 	} else if (event.type === "session") {
 		record.sessionFile = event.sessionFile;
+	} else if (event.type === "configuration") {
+		if (event.model !== undefined) record.model = event.model;
+		if (event.thinkingLevel !== undefined) record.thinkingLevel = event.thinkingLevel;
 	}
 }
