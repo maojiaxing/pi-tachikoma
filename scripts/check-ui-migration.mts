@@ -5,7 +5,8 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { join } from "node:path";
+import { isolatedPiEnvironment } from "./support/isolated-pi-environment.mts";
 import { createTestHarness, resolvePiRoot } from "../tests/support/harness.mts";
 import { createPseudoTerminals, waitUntil, type PseudoTerminals } from "../tests/support/pseudo-terminals.mts";
 
@@ -26,19 +27,6 @@ const entries = ["context-meter", "footer", "agents", "command-aliases", "termin
 const json = (path: string, value: unknown) => writeFileSync(path, JSON.stringify(value, null, 2) + "\n", { flag: "wx" });
 const messageText = (m: Message): string => typeof m.content === "string" ? m.content : Array.isArray(m.content)
 	? m.content.map(v => v && typeof v === "object" && typeof v.text === "string" ? v.text : "").join("") : "";
-
-/** Whitelist executable/OS prerequisites, not the environment of the developer's current Pi session. */
-function environment(root: string, agentDir: string): NodeJS.ProcessEnv {
-	const env: NodeJS.ProcessEnv = {};
-	for (const key of ["PATH", "SystemRoot", "WINDIR", "ComSpec", "PATHEXT", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "LANG", "LC_ALL", "SHELL", "TERM"]) {
-		if (process.env[key]) env[key] = process.env[key];
-	}
-	env.PATH = [dirname(process.execPath), env.PATH].filter(Boolean).join(delimiter);
-	for (const key of ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "HERDR_APP_HOME"]) {
-		const path = join(root, key === "USERPROFILE" ? "home" : key.toLowerCase()); mkdirSync(path, { recursive: true }); env[key] = path;
-	}
-	return { ...env, PI_CODING_AGENT_DIR: agentDir, PI_CODING_AGENT_SESSION_DIR: join(root, "sessions"), PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", NO_PROXY: "127.0.0.1,localhost" };
-}
 
 /** The only model endpoint, bound to an ephemeral loopback port; every unexpected request fails the check. */
 function loopback() {
@@ -217,7 +205,7 @@ const agent = join(root, "agent"), workspace = join(root, "workspace"), settings
 const fixture = loopback(); let term: PseudoTerminals | undefined;
 try {
 	assert.deepEqual(JSON.parse(readFileSync(join(harness.directory, "package.json"), "utf8")).pi.extensions, entries);
-	mkdirSync(agent); mkdirSync(workspace); const env = environment(root, agent); const endpoint = await fixture.start();
+	mkdirSync(agent); mkdirSync(workspace); const env = isolatedPiEnvironment(root, agent); const endpoint = await fixture.start();
 	json(settings, { defaultProvider: provider, defaultModel: model, defaultProjectTrust: "never", lastChangelogVersion: manifest.version,
 		quietStartup: true, cacheWarming: "off", retry: { enabled: false }, compaction: { enabled: false }, theme: "dark", terminalTheme: true,
 		themeAdaptive: false, tuiMode: "regular", bashOutputMode: "preview", bashCollapsedLines: 4 });
