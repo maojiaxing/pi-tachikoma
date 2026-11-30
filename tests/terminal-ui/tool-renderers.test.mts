@@ -6,7 +6,8 @@ import { test, type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
 import type { Theme, ToolRendererResolver, ToolRenderers, ToolRenderResultOptions } from "@earendil-works/pi-coding-agent";
 import type { Component, TUI } from "@earendil-works/pi-tui";
-import { stripAnsi } from "../../src/terminal-ui/render/text.ts";
+import { copyTextForLines, stripAnsi } from "../../src/terminal-ui/render/text.ts";
+import type { PreferencesSnapshot } from "../../src/terminal-ui/preferences.ts";
 import { createTestHarness } from "../support/harness.mts";
 
 type RenderCall = NonNullable<ToolRenderers["renderCall"]>;
@@ -16,7 +17,7 @@ type RenderedResult = Parameters<RenderResult>[0];
 const names = ["read", "bash", "grep", "find", "ls", "write", "edit"] as const;
 const ownedNames = new Set(["Agent", "Workflow", "EnterWorktree", "ExitWorktree"]);
 
-async function fixture(t: TestContext, codeToAnsi: (source: string) => Promise<string> = async source => source) {
+async function fixture(t: TestContext, codeToAnsi: (source: string) => Promise<string> = async source => source, settings: Partial<PreferencesSnapshot> = {}) {
 	const harness = createTestHarness();
 	t.after(() => harness.dispose());
 	const local = (path: string) => pathToFileURL(join(harness.directory, "src", "terminal-ui", path)).href;
@@ -34,7 +35,7 @@ async function fixture(t: TestContext, codeToAnsi: (source: string) => Promise<s
 	const theme = themeModule.theme as Theme;
 	const preferences = preferencesModule.resolvePreferences({
 		bashOutputMode: "preview", readOutputMode: "preview", searchOutputMode: "preview", mcpOutputMode: "preview",
-		liveToolPreview: true, liveToolPreviewLines: 3, previewLines: 3, diffCollapsedLines: 20,
+		liveToolPreview: true, liveToolPreviewLines: 3, previewLines: 3, diffCollapsedLines: 20, ...settings,
 	});
 	const palettes = paletteModule.createPaletteStore(preferences);
 	const palette = palettes.snapshot(theme, preferences);
@@ -191,6 +192,35 @@ test("raw tool errors remain visible and image results keep an explicit fallback
 	const imageText = f.plain(image);
 	assert.match(imageText, /Image loaded \[image\/png\]/);
 	assert.match(imageText, /photo\.png|image fallback|preview unavailable/i);
+});
+
+test("native search listings keep the configured preview window, tree branches and selectable paths", async t => {
+	const f = await fixture(t, undefined, { showTruncationHints: true }); // A three-line window in this session.
+	const show = (name: string, value: string) => f.renderResult(name, result([{ type: "text", text: value }]), f.context({}, { expanded: true }), { expanded: true, isPartial: false });
+	const paths = "src/\npackage.json\n中文 file.ts\nunshown.ts";
+	const ls = show("ls", paths), tree = f.plain(ls);
+	assert.match(tree, /4 entries/); assert.match(tree, /├──[^\n]*src\//); assert.match(tree, /└──[^\n]*… 1 more entries/);
+	assert.doesNotMatch(tree, /unshown\.ts/);
+	const copied = copyTextForLines(ls.render(120));
+	assert.match(copied, /中文 file\.ts/); assert.doesNotMatch(copied, /[├└]──|[\uE000-\uF8FF]/u, "tree chrome and file icons are not paths");
+	assert.match(f.plain(show("ls", "one.ts\ntwo.ts")), /└──[^\n]*two\.ts/);
+	const find = f.plain(show("find", paths)); assert.match(find, /4 files/); assert.match(find, /… 1 more files/); assert.doesNotMatch(find, /unshown\.ts/);
+	for (const name of ["read", "grep"]) {
+		const rendered = f.plain(show(name, "first\nsecond\nthird\nFOURTH_NOT_REQUESTED"));
+		assert.match(rendered, /third/); assert.match(rendered, /1 more lines?/); assert.doesNotMatch(rendered, /FOURTH_NOT_REQUESTED/);
+	}
+});
+
+test("a native empty search or absent read payload is never reported as one successful item", async t => {
+	const f = await fixture(t);
+	for (const [name, sentinel] of [["grep", "No matches found"], ["find", "No files found matching pattern"], ["ls", "(empty directory)"]]) {
+		const native = result([{ type: "text", text: sentinel }]);
+		const text = f.plain(f.renderResult(name, native, f.context({}, { expanded: false })));
+		assert.ok(text.includes(sentinel), `keep Pi's native ${name} message`); assert.doesNotMatch(text, /1 (matches|files|entries)/);
+	}
+	const showRead = (value: RenderedResult) => f.plain(f.renderResult("read", value, f.context({}, { expanded: false })));
+	assert.match(showRead(result([])), /No text content/);
+	assert.match(showRead(result([{ type: "text", text: "" }])), /1 lines? loaded/, "an actual empty text block is still a readable file");
 });
 
 test("historical edit, write and bash file-edit previews render only persisted diffs, even with no worktree", async (t) => {

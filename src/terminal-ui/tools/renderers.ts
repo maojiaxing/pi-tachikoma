@@ -3,7 +3,7 @@ import type { Theme, ToolRenderers, ToolRendererResolver } from "@earendil-works
 import { getCapabilities, getImageDimensions, imageFallback, type Component } from "@earendil-works/pi-tui";
 import { buildBashCommandPresentation, buildBashPreview } from "../bash/command.ts";
 import { scrubMagicContextForDisplay, stripTransientMagicContextTags } from "../messages/math.ts";
-import { copySkip, dirIcon, fileIcon, shortPath, withBranch } from "../render/text.ts";
+import { copySkip, dirIcon, fileIcon, RESET, shortPath, withBranch } from "../render/text.ts";
 import { buildPreviewText, collectNonEmptyLines, formatElapsedSeconds, getTextContent, liveLineCountTrailing, makeText, runningPreviewBlock, toolHeader, toolOutputDetailHint, toolStatusDot } from "../render/tool-text.ts";
 import { arg, callLabel, fields } from "./call-label.ts";
 import { DiffRow, diffSections } from "./diff-row.ts";
@@ -76,16 +76,31 @@ function textResult(name: string, result: ToolResult, theme: Theme, ctx: RowCont
 			return [title, ...notes].join("\n");
 		}
 		if (prefs.readOutputMode === "hidden") return "";
+		if (!result.content.some(block => block.type === "text")) return theme.fg("error", "No text content");
 		const lines = text.split("\n"), title = `${lines.length} lines loaded${truncated}`;
-		return prefs.readOutputMode === "summary" ? title : expanded ? `${title}\n${more(lines)}` : title + hint();
+		if (prefs.readOutputMode === "summary" || !expanded) return title + (prefs.readOutputMode === "preview" ? hint() : "");
+		return `${title}\n${buildPreviewText(lines, false, theme, prefs.previewLines, lines.length, line => theme.fg("dim", line || " "), hints)}`;
 	}
 	if (name === "ls" || name === "find" || name === "grep") {
 		if (prefs.searchOutputMode === "hidden") return "";
-		const lines = raw.split("\n").filter((line) => line.trim());
-		const title = lines.length ? `${lines.length} ${name === "ls" ? "entries" : name === "find" ? "files" : "matches"}${truncated}` : name === "ls" ? "empty directory" : "no matches";
-		if (prefs.searchOutputMode === "count" || !lines.length) return title;
-		if (!expanded) return title + hint();
-		return `${title}\n${buildPreviewText(lines, true, theme, prefs.previewLines, lines.length, name === "ls" ? (line) => `${line.endsWith("/") ? dirIcon() : fileIcon(line)}${line}` : undefined, hints)}`;
+		// Pi reports no hits as a successful single text block. Never count that message as a pathname or match.
+		const empty = name === "ls" ? "(empty directory)" : name === "find" ? "No files found matching pattern" : "No matches found";
+		if (raw === empty) return empty;
+		const lines = raw.split("\n").filter(line => line.trim());
+		if (!lines.length) return name === "ls" ? "empty directory" : name === "find" ? "no files found" : "no matches";
+		const unit = name === "ls" ? "entries" : name === "find" ? "files" : "matches";
+		const title = `${lines.length} ${unit}${truncated}`;
+		if (prefs.searchOutputMode === "count" || !expanded) return title + (prefs.searchOutputMode === "preview" ? hint() : "");
+		if (name === "grep") return `${title}\n${buildPreviewText(lines, false, theme, prefs.previewLines, lines.length, line => theme.fg("dim", line), hints)}`;
+		const limit = Math.min(lines.length, prefs.previewLines);
+		const tree = (last: boolean) => `${env.palette.fgRule}${last ? "└──" : "├──"}${RESET} `;
+		const rows = lines.slice(0, limit).map((path, i) => {
+			const directory = name === "ls" && path.endsWith("/");
+			const prefix = (name === "ls" ? tree(i === lines.length - 1) : "  ") + (directory ? dirIcon() : fileIcon(path));
+			return copySkip(prefix) + (directory ? theme.fg("accent", theme.bold(path)) : theme.fg("dim", path));
+		});
+		if (limit < lines.length) rows.push(copySkip(name === "ls" ? tree(true) : "  ") + theme.fg("muted", `… ${lines.length - limit} more ${unit}`));
+		return [title, ...rows].join("\n");
 	}
 	const lines = raw ? raw.split("\n") : [];
 	if (name === "mcp" || name.startsWith("mcp__")) {
