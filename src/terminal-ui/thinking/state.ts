@@ -5,7 +5,7 @@ import { Markdown, type DefaultTextStyle, type MarkdownOptions, type MarkdownThe
 import type { ThinkingMode } from "../preferences.ts";
 import { stripTransientMagicContextTags } from "../messages/math.ts";
 import { sanitizeRenderedTextBlockLines } from "../messages/components.ts";
-import { clampLineWidth, copySkip, padToWidth, RESET, stripAnsi } from "../render/text.ts";
+import { brightenAnsi, clampLineWidth, copySkip, padToWidth, RESET, stripAnsi } from "../render/text.ts";
 export type { ThinkingMode } from "../preferences.ts";
 
 export interface ThinkingContentBlock {
@@ -461,14 +461,6 @@ export function stripWorkedDurationLine(text: string): string {
 }
 export function hasWorkedDurationLine(message: ThinkingMessage): boolean {
 	return contentBlocks(message).some((block) => block.type === "text" && block.text?.split(/\r?\n/).some(isWorkedDurationLine));
-}
-function brightenAnsi(ansi: string): string {
-	const rgb = /^\x1b\[38;2;(\d+);(\d+);(\d+)m$/.exec(ansi);
-	if (!rgb) return "\x1b[97m";
-	const channels = rgb.slice(1).map(Number);
-	const maximum = Math.max(...channels);
-	const scale = maximum === 0 ? 1 : Math.min(1.12, 255 / maximum);
-	return `\x1b[38;2;${channels.map((channel) => Math.round(channel * scale)).join(";")}m`;
 }
 function readTheme(theme?: ThinkingTheme | (() => ThinkingTheme)): ThinkingTheme {
 	return typeof theme === "function" ? theme() : theme ?? { dimAnsi: DEFAULT_DIM_ANSI };

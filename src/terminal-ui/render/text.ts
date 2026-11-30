@@ -3,6 +3,14 @@ import { posix, win32 } from "node:path";
 import { sliceByColumn, stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 
 export { sliceByColumn, truncateToWidth, visibleWidth, wrapTextWithAnsi };
+/** Lift truecolor foregrounds without clipping a channel or changing their hue. */
+export function brightenAnsi(ansi: string): string {
+	const rgb = /^\x1b\[38;2;(\d+);(\d+);(\d+)m$/.exec(ansi);
+	if (!rgb) return "\x1b[97m";
+	const channels = rgb.slice(1).map(Number), maximum = Math.max(...channels);
+	const scale = maximum === 0 ? 1 : Math.min(1.12, 255 / maximum);
+	return `\x1b[38;2;${channels.map(channel => Math.round(channel * scale)).join(";")}m`;
+}
 export const RESET = "\x1b[0m";
 export const TRANSPARENT_BG = "\x1b[49m";
 export const TRANSPARENT_RESET = `${RESET}${TRANSPARENT_BG}`;

@@ -3,7 +3,7 @@ import type { Component, TuiMouseEvent, TuiMouseEventResult } from "@earendil-wo
 import { buildBashCommandPresentation } from "../bash/command.ts";
 import { detectBashFileEdit } from "../bash/file-edit.ts";
 import {
-	alignTrailingMarkedLine, branchGlyph, clampLineWidth, CLIP_MARK, copySkip, isBlankLine,
+	alignTrailingMarkedLine, branchGlyph, brightenAnsi, clampLineWidth, CLIP_MARK, copySkip, isBlankLine,
 	shortPath, stripAnsi, TRAILING_MARK, TRANSPARENT_RESET, truncateToWidth, visibleWidth, WRAP_MARK, type BranchPalette,
 } from "../render/text.ts";
 import { formatElapsedSeconds, paintStatusDot, toolOutputDetailHint, type DetailHintOptions, type ToolRenderState } from "../render/tool-text.ts";
@@ -268,7 +268,7 @@ function sameToolSnapshot(first: ToolSnapshot, next: ToolSnapshot): boolean {
 		&& first.argValues.every(([key, value], index) => key === next.argValues[index][0] && value === next.argValues[index][1])
 		&& first.blocks.length === next.blocks.length && first.blocks.every((block, index) => block.block === next.blocks[index].block && block.text === next.blocks[index].text);
 }
-interface MouseLayoutEntry { top: number; height: number; }
+interface MouseLayoutEntry { top: number; height: number; title: number; }
 
 export class ToolGroupComponent implements Component {
 	readonly [TOOL_GROUP_MARKER] = true;
@@ -285,7 +285,7 @@ export class ToolGroupComponent implements Component {
 	private mouseLayout: MouseLayoutEntry[] = [];
 	private layoutWidth = 0;
 	private layoutHeight = 0;
-	private hovered = false;
+	private hoveredTop: number | undefined;
 	private runStartedAt?: number;
 	private disposed = false;
 
@@ -319,7 +319,7 @@ export class ToolGroupComponent implements Component {
 		for (const tool of tools) this.options.onToolParentChange?.(tool, this.parent);
 		this.options.onMembershipChange?.(this, false);
 		this.host.releaseClickHover?.(this);
-		this.hovered = false;
+		this.hoveredTop = undefined;
 		this.mouseLayout = [];
 		this.layoutHeight = 0;
 		this.runStartedAt = undefined;
@@ -344,19 +344,18 @@ export class ToolGroupComponent implements Component {
 		else this.members.find((tool) => tool.ui?.requestRender)?.ui?.requestRender?.();
 	}
 	private clearHover(): void {
-		if (this.disposed || !this.hovered) return;
-		this.hovered = false;
+		if (this.disposed || this.hoveredTop === undefined) return;
+		this.hoveredTop = undefined;
 		this.requestRender();
 	}
 	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
 		if (this.disposed) return undefined;
 		const inBounds = event.x >= 0 && event.x < this.layoutWidth && event.y >= 0 && event.y < this.layoutHeight;
-		const target = inBounds && this.mouseLayout.some((entry) => event.y >= entry.top && event.y < entry.top + entry.height);
+		const target = inBounds ? this.mouseLayout.find(entry => event.y >= entry.top && event.y < entry.top + entry.height) : undefined;
 		if (event.type === "move") {
 			if (target) this.host.claimClickHover?.(this, () => this.clearHover());
-			const next = !!target;
-			if (this.hovered === next) return undefined;
-			this.hovered = next;
+			if (this.hoveredTop === target?.top) return undefined;
+			this.hoveredTop = target?.top;
 			return { handled: true, render: true };
 		}
 		if (event.type !== "click" || event.button !== "left" || (event.clickCount ?? 1) !== 1 || !target) return undefined;
@@ -368,13 +367,12 @@ export class ToolGroupComponent implements Component {
 		this.requestRender();
 		return { handled: true, render: true };
 	}
-	private withHover(lines: readonly string[], snapshot: GroupRenderSnapshot): readonly string[] {
-		if (!this.hovered || !lines.length || !this.mouseLayout.length) return lines;
+	private withHover(lines: readonly string[]): readonly string[] {
+		if (this.hoveredTop === undefined) return lines;
+		const target = this.mouseLayout.find(entry => entry.top === this.hoveredTop);
+		if (!target || target.title >= lines.length) return lines;
 		const copy = [...lines];
-		const header = this.mouseLayout[0];
-		const index = header.top + Math.min(1, Math.max(0, header.height - 1));
-		const ansi = snapshot.palette?.hoverAnsi ?? DEFAULT_PALETTE.hoverAnsi;
-		copy[index] = `${ansi ?? ""}${copy[index]}${TRANSPARENT_RESET}`;
+		copy[target.title] = copy[target.title].replace(/\x1b\[38;2;\d+;\d+;\d+m/g, brightenAnsi);
 		return copy;
 	}
 	render(width: number): readonly string[] {
@@ -406,7 +404,7 @@ export class ToolGroupComponent implements Component {
 			tool.result?.content?.some(block => record(block) && block.type === "image")));
 		const tools = cacheable ? this.members.map(toolSnapshot) : undefined;
 		if (tools && this.cachedLines && this.cachedWidth === safeWidth && this.cachedKey === cacheKey && this.cachedTools?.length === tools.length
-			&& this.cachedTools.every((tool, index) => sameToolSnapshot(tool, tools[index]))) return this.withHover(this.cachedLines, snapshot);
+			&& this.cachedTools.every((tool, index) => sameToolSnapshot(tool, tools[index]))) return this.withHover(this.cachedLines);
 		const overall = getToolGroupOverallStatus(this.members, snapshot);
 		const pending = this.members.filter((tool) => getToolStatusForGroup(tool, snapshot) === "pending");
 		const light = statusLight(overall, snapshot, pending.length > 0 && pending.every((tool) => agentFamily(nameOf(tool))));
@@ -416,7 +414,9 @@ export class ToolGroupComponent implements Component {
 		const subject = this.expanded ? "" : repeatedSubject(this.members, sameName, snapshot);
 		const lines: string[] = [];
 		this.mouseLayout = [];
-		const recordLines = (row: readonly string[]): void => { this.mouseLayout.push({ top: lines.length, height: row.length }); lines.push(...row); };
+		const recordLines = (row: readonly string[], titleOffset = 0): void => {
+			this.mouseLayout.push({ top: lines.length, title: lines.length + titleOffset, height: row.length }); lines.push(...row);
+		};
 		if (!this.expanded && sameName && subject) {
 			const entryLine = getCollapsedToolEntryLine({ tools: this.members, name: sameName, subject }, Math.max(0, safeWidth - 3), undefined, snapshot);
 			recordLines([clampLineWidth(`${copySkip(` ${light} `)}${entryLine}${toolOutputDetailHint(undefined, false, true, snapshot)}`, safeWidth)]);
@@ -430,7 +430,7 @@ export class ToolGroupComponent implements Component {
 				const activeLine = stripAnsi(getCompactToolLine(pending[pending.length - 1], Math.max(0, safeWidth - 5), undefined, false, snapshot)).trim().replace(/\s+\(\d+ lines?\)$/, "");
 				header.push(clampLineWidth(`${copySkip(`   ${branchGlyph("└", palette)} `)}${palette.dimAnsi ?? ""}${activeLine}${TRANSPARENT_RESET}`, safeWidth));
 			}
-			recordLines(header);
+			recordLines(header, 1);
 			if (this.expanded) for (let index = 0; index < this.members.length; index++) {
 				const tool = this.members[index];
 				recordLines(formatBranchedToolLines(getExpandedToolGroupLines(tool, Math.max(0, safeWidth - 7), sameName ? getToolGroupLabel(this.members) : undefined), index, this.members.length, safeWidth, getToolStatusForGroup(tool, snapshot), { ...snapshot, agentBreathe: agentFamily(nameOf(tool)) }));
@@ -440,7 +440,7 @@ export class ToolGroupComponent implements Component {
 		this.layoutHeight = lines.length;
 		if (tools) { this.cachedWidth = safeWidth; this.cachedKey = cacheKey; this.cachedTools = tools; this.cachedLines = lines; }
 		else this.invalidate();
-		return this.withHover(lines, snapshot);
+		return this.withHover(lines);
 	}
 	dispose(): void {
 		if (this.disposed) return;

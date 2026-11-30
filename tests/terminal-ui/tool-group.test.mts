@@ -386,6 +386,24 @@ test("move hover is host-claimed, brighten-only and released at disposal without
 	assert.equal(requested, 1);
 });
 
+test("moving between expanded group members highlights only the pointed member, not the group header", () => {
+	const paint = "\x1b[38;2;100;50;20m";
+	const one = new ToolRow("read", { path: "first.ts" }), two = new ToolRow("bash", { command: "second" });
+	one.callRendererComponent = new ToolText(`${paint}first-row\x1b[0m`);
+	two.callRendererComponent = new ToolText(`${paint}second-row\x1b[0m`);
+	const { manager, group } = groupRows([one, two]);
+	try {
+		group.setExpanded(true); const original = group.render(120);
+		const first = original.findIndex(line => line.includes("first-row")), second = original.findIndex(line => line.includes("second-row"));
+		assert.ok(first >= 0 && second > first);
+		for (const which of [first, second]) {
+			assert.equal(group.handleMouse(mouse("move", which))?.render, true);
+			const lines = group.render(120);
+			assert.deepEqual(lines.flatMap((line, i) => line === original[i] ? [] : [i]), [which]);
+			assert.ok(lines[which].includes("\x1b[38;2;112;56;22m"));
+		}
+	} finally { manager.dispose(); }
+});
 test("hover survives zero-width layout and restores its mouse cache when width returns", () => {
 	const { manager, group } = groupRows([new ToolRow("read"), new ToolRow("bash")]);
 	group.render(120);
