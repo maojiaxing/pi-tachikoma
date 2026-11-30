@@ -1,6 +1,6 @@
 # pi-cockpit Agent Suite 设计：对齐 Claude Code 的子 agent / Agent Teams / Workflow
 
-状态：设计稿，未实现。实施顺序、目录、命名见[实施计划](agent-suite-implementation-plan.md)，两者不一致时以实施计划为准。核对基准：Claude Code 官方文档（文中出现的最高版本号为 v2.1.327）、本机 Pi 1.6.0、pi-cockpit 1.0.0。
+这是以 Pi 1.6.0 为基准的原始设计稿，不是当前发布状态。原实施顺序见[同期计划](agent-suite-implementation-plan.md)；本稿示意图中的 `domain/` 后来迁为 `src/agents/core/`。现行目录、UI 和验证结果见 [UI 迁移计划](ui-migration-plan.md)。原设计核对基准：Claude Code 官方文档（文中出现的最高版本号为 v2.1.327）、Pi 1.6.0、pi-cockpit 1.0.0。
 
 文中三种标记：**[CC]** 为官方文档核实的事实，**[设计]** 为本方案的取舍，**[待验证]** 为动手前必须先试的假设。
 
