@@ -1,5 +1,5 @@
 /** Durable tool/entry cards share the same live snapshots and redraw policy. */
-import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import type { Component, TUI } from "@earendil-works/pi-tui";
 import type { WorkflowSuite } from "../../workflow-suite.ts";
 import { isWorkflowFinished, type WorkflowRecord } from "../../core/workflow/run-record.ts";
@@ -26,6 +26,8 @@ export class WorkflowCardBindings {
 	private unsubscribe: (() => void) | undefined;
 	private timer: ReturnType<typeof setInterval> | undefined;
 	private tui: TUI | undefined;
+	private modeUi: ExtensionContext["ui"] | undefined;
+	private modeWidget: object | undefined;
 	private initialSetting: unknown;
 	private settingChanged = false;
 	private lastMode: boolean | undefined;
@@ -45,18 +47,26 @@ export class WorkflowCardBindings {
 			this.redraws = new WorkflowCardRedraws(() => this.isLive());
 			this.views.clear(); this.displayedViews.clear(); this.active.clear(); this.settingChanged = false; this.lastMode = undefined;
 			this.initialSetting = api.getSettings().tuiMode;
-			if (context.hasUI && context.mode === "tui") {
-				// A zero-row public widget supplies the actual renderer (including --tui overrides).
-				// It adds no transcript entry or model instruction and does no work in render().
-				context.ui.setWidget(MODE_WIDGET_KEY, (tui) => { this.tui = tui; return { render: () => [], invalidate() {} }; }, { placement: "belowEditor" });
-			}
+			if (!context.hasUI || context.mode !== "tui") return;
+			this.modeUi = context.ui;
 			this.unsubscribe = suite?.subscribe(() => this.refresh());
 			this.refresh();
 		});
-		api.on("session_shutdown", (_event, context) => {
-			this.dispose();
-			if (context.hasUI && context.mode === "tui") context.ui.setWidget(MODE_WIDGET_KEY, undefined);
-		});
+		api.on("session_shutdown", () => this.dispose());
+	}
+	private setModeProbe(needed: boolean): void {
+		const ui = this.modeUi;
+		if (!ui || needed === !!this.modeWidget) return;
+		if (!needed) { this.modeWidget = undefined; this.tui = undefined; ui.setWidget(MODE_WIDGET_KEY, undefined); return; }
+		const token = {}; this.modeWidget = token;
+		// Only live workflows need the actual renderer (which includes CLI mode overrides).
+		// Install in a suite update, never during rendering or in an otherwise sidebar-only session.
+		try {
+			ui.setWidget(MODE_WIDGET_KEY, tui => {
+				if (this.modeWidget === token) this.tui = tui;
+				return { render: () => [], invalidate() {} };
+			}, { placement: "belowEditor" });
+		} catch (error) { this.modeWidget = undefined; this.tui = undefined; throw error; }
 	}
 	private isLive(): boolean {
 		const setting = this.api.getSettings().tuiMode;
@@ -75,7 +85,7 @@ export class WorkflowCardBindings {
 		this.views.set(runId, view); return view;
 	}
 	private track(view: WorkflowView | undefined, invalidate: () => void): void {
-		if (!view || this.disposed || isWorkflowFinished(view.state) || !this.suite?.find(view.id)) return;
+		if (!view || this.disposed || !this.modeUi || isWorkflowFinished(view.state) || !this.suite?.find(view.id)) return;
 		this.redraws.track(view.id, () => {
 			this.displayedViews.set(view.id, this.views.get(view.id) ?? view);
 			invalidate();
@@ -106,10 +116,12 @@ export class WorkflowCardBindings {
 	}
 	refresh(): void {
 		if (this.disposed) return;
+		const records = this.suite?.list() ?? [];
+		const needsMode = records.some(record => !isWorkflowFinished(record.state) && !!this.suite?.find(record.id));
+		if (needsMode) this.setModeProbe(true);
 		const liveMode = this.isLive();
 		if (this.lastMode !== undefined && liveMode !== this.lastMode) this.redraws.redrawAll();
 		this.lastMode = liveMode;
-		const records = this.suite?.list() ?? [];
 		for (const id of this.active) if (!records.some((record) => record.id === id)) { this.active.delete(id); this.redraws.flush(id); }
 		for (const record of records) {
 			if (!this.active.has(record.id) && !this.views.has(record.id)) continue;
@@ -118,11 +130,13 @@ export class WorkflowCardBindings {
 			else this.redraws.request(record.id);
 		}
 		if (!this.active.size && this.timer) { clearInterval(this.timer); this.timer = undefined; }
+		if (!needsMode) this.setModeProbe(false); // Keep the real renderer until the final flush.
 	}
 	dispose(): void {
 		this.disposed = true;
 		this.unsubscribe?.(); this.unsubscribe = undefined;
 		if (this.timer) clearInterval(this.timer); this.timer = undefined;
-		this.redraws.dispose(); this.active.clear(); this.tui = undefined;
+		this.redraws.dispose(); this.active.clear();
+		try { this.setModeProbe(false); } finally { this.tui = undefined; this.modeUi = undefined; }
 	}
 }
