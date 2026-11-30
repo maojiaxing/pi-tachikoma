@@ -7,7 +7,7 @@
 | M0–M2 | `diff@9.0.0`、Shiki `4.0.2` 与第三方来源已固定。配置/意图/主题/文本基础 84 项、diff/消息/分组基础 185 项在对应提交通过。`parseDiff` 有离线固定观测与可选上游重放，不代表全部 UI 已完成逐项比对。 |
 | M2c–M3 | 七个原生工具使用 SDK 执行定义及运行时 `ctx.cwd`；展示快照用于历史 diff。根会话的消息、分组、编辑器和图片使用实例级适配。专属卡片改用 resolver，两种入口顺序均已验证；全屏交互与组合验证另记。 |
 | M4 | Spinner、HUD、Herdr 状态适配已接入；Pi 1.6.1 的相关 98 项回归通过。Pi 1.7.0 独立 HUD 检查通过。未据此确认真实 Herdr GUI。 |
-| M5–M6 | 已接入 Worktree 信息、Workflow 稳定索引操作、版本 1 journal 读取、卡片、检查器与会话导航。按键、尺寸、历史和订阅的证据见 Workflow 验证记录。 |
+| M5–M6 | Worktree 信息、Workflow 稳定索引操作、版本 1 journal、卡片、检查器与会话导航已接入。两版各 **2/2** 的[工作树 SDK 专项](ui-migration-terminal-verification.md)验证隔离 Agent 实际写入并恢复到同一树，以及 Workflow 真正读写后返回不含展示元数据的 schema 值。 |
 | M7 | 六入口开发包在 Pi 1.7.0 的完整 `npm test` 为 **849/849，0 跳过**，两个 HUD 独立脚本也通过。Pi 1.6.1、1.7.0 分别通过严格类型检查和真实 CLI/PTY（含同进程切换、运行中 `/reload`、完整对话往返）。两版专项不相加，不将 Core PTY 当作桌面 GUI。 |
 | M8 | [切换与回退清单](ui-migration-cutover.md)已备审，**未执行**。系统剪贴板、真实图片协议、macOS 本地 intent、图形终端与 Herdr GUI 单列，不以自动回归代替。线上安装、设置、已有会话与工作树未切换。 |
 

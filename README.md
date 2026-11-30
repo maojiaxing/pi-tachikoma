@@ -184,6 +184,8 @@ The lifecycle check starts a disposable Core with private session/socket/state p
 
 `scripts/check-team-system.mts --run` exercises three teammates on each backend with local scripted models: authenticated senders, task dependencies and claims, shutdown approval, and parent cleanup.
 
+`node --experimental-strip-types scripts/check-worktree-isolation.mts --run` uses the real SDK and a temporary Git repository, not a terminal. It checks that a resumed Agent reads its previous file in the **same** worktree, and that a Workflow can use an isolated workspace without adding display metadata to its structured result. On Windows, use Git for Windows: `git rev-parse --show-toplevel` must resolve to the same path in native Node.
+
 `scripts/check-native-session.mts --run` sends real keys through a private Core to enter and exit a worktree and browse Workflow phases and transcripts. It also restarts the Pi parent process in the same Core terminal, verifies restored agent records and monitoring, and requires one confirmed result delivery. A different terminal or a restarted Core does not satisfy the saved binding. The fixtures use a short session directory to avoid Windows path length failures.
 
 `scripts/check-herdr-startup-timing.mjs --run --user-core-pid <PID>` measures CLI detection, dispatch, ownership, heartbeat and active milestones with controlled Node children on a private Core. It checks the existing user's Core identity through process metadata only; it does not control that Core. These measurements do not represent full Pi/MCP/provider initialization.

@@ -79,7 +79,9 @@ node --experimental-strip-types --test --test-concurrency=1 --test-reporter=tap 
 2. 原生查找返回新的 Workflow renderer；新卡片显示实时状态，旧行不再刷新。暂停、恢复仍作用于同一条运行记录。
 3. 第二名 agent 正常结束，卡片变为 `2/2 agents · done`。完成后再次重载，两名 agent 总计仍是两次模型执行请求，父会话最终结果仍只有一份。
 
-复验：设置 `PI_PKG_ROOT` 后运行 `node --experimental-strip-types --test tests/terminal-ui/package-workflow-reload.test.mts`。这是实际的 SDK 生命周期与卡片组件测试；重绘请求由测试宿主接收，并非终端画面或系统资源的真机验收。
+复验：设置 `PI_PKG_ROOT` 后运行 `node --experimental-strip-types --test tests/terminal-ui/package-workflow-reload.test.mts`。这是实际的 SDK 生命周期与卡片组件测试；重绘请求由测试宿主接收，并非终端画面或系统资源的真机验收。最终再与 `package-integration.test.mts` 合跑，Pi **1.6.1 和 1.7.0 各 5/5，0 跳过**，包含两种装载顺序及 print 工具权限检查。
+
+另有[真实隔离工作树的 SDK 检查](../scripts/check-worktree-isolation.mts)：Workflow 子 agent 真正写、读文件并完成结构化返回；工作树元数据进入 journal 与检查器，未进入模型结果。它使用 in-process 后端，不是 Herdr GUI。
 
 ### 同一条路径的真实键盘与可见帧
 

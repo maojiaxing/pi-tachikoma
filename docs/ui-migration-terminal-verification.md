@@ -23,6 +23,15 @@ node --experimental-strip-types scripts/ui-migration-display-oracle.mts --upstre
 
 上述卡片与工具回归完成后，两版全树严格类型检查均通过。类型检查不证明终端鼠标事件、系统剪贴板或平台集成。
 
+## 其余终端行为的复验入口
+
+| 计划项 | 可复核的测试与边界 |
+| --- | --- |
+| CC-02、CC-11：非内置工具与缓存 | [工具 renderer](../tests/terminal-ui/tool-renderers.test.mts) 和[工具组](../tests/terminal-ui/tool-group.test.mts)检查普通/自定义行、partial→final 和尺寸/状态失效，不把测试数据当作真实远端 MCP 服务。 |
+| CC-04、CC-08：思考、消息与 Markdown | [Thinking](../tests/terminal-ui/thinking.test.mts)、[消息](../tests/terminal-ui/messages.test.mts)、[数学标记](../tests/terminal-ui/math.test.mts)验证显示模式、早停、代码围栏与只改显示不改模型历史。图片协议另有下文的设备限制。 |
+| CC-05～07：diff、Shell 与 intent | [diff 数据](../tests/terminal-ui/diff-model.test.mts)和[布局](../tests/terminal-ui/diff-layout.test.mts)验证历史内容与横竖布局；[Shell 文件操作识别](../tests/terminal-ui/bash-file-edit.test.mts)、[本地 intent](../tests/terminal-ui/bash-intent.test.mts)和[会话输入](../tests/terminal-ui/session-inputs.test.mts)验证保守识别、降级及 RTK 关联。没有在 Windows 上冒充 Apple 模型执行。 |
+| CC-10、CC-13：主题、配置与入口 | [调色板](../tests/terminal-ui/palette.test.mts)、[终端焦点](../tests/terminal-ui/terminal-theme.test.mts)与[配置](../tests/terminal-ui/preferences.test.mts)验证优先级、托管和恢复；[真实包注册](../tests/terminal-ui/package-integration.test.mts)检查六入口和单一快捷键。配置实际触发主题切换见 [PTY 记录](ui-migration-pty.md)。 |
+
 ## 全屏鼠标、复制与行生命周期（CC-03/04/09/11）
 
 - 在两版 SDK 上，`host-chat.test.mts` 与 `tool-group.test.mts` 的行级检查各 **37/37**。原生工具单击展开时传出的是工具行坐标，而非嵌套 `MouseRegion` 坐标；已处理的子动作和键盘展开不触发滚动定位。思考和工具组分别传出所属行。实际复现过指向第二个展开成员却高亮组标题的问题；修复后只提亮命中的成员，移开时恢复。
@@ -45,6 +54,15 @@ node --experimental-strip-types --test tests/terminal-ui/fullscreen-selection.te
 
 Pi 1.7.0 上将上述 **4 个 Activity 文件、2 个 HUD `.test.mts` 文件、4 个 Worktree 文件**合跑，**123/123 通过，0 跳过**。两个 HUD standalone 不包含在这 123 项内。
 
+## 隔离子工作树：执行与显示分开验证
+
+[check-worktree-isolation.mts](../scripts/check-worktree-isolation.mts) 用临时 Git 仓库、实际 Pi SDK、in-process 后端和确定性模型驱动两个场景：Pi **1.6.1、1.7.0 各 2/2，退出 0**。每版观测到 11 次子模型请求、7 次原生读写、1 次 `StructuredOutput`；不计入默认 849 项，不使用 Core 或 PTY。
+
+- **Agent**：原生 `write/read` 确实在隔离树中执行。结束后保留工作树；按同一个 ID `SendMessage` 恢复到同一分支、cwd 和会话文件，读到之前的文件，再写入第二个文件。主树中均不存在，fixture 初始提交之外没有提交业务改动。
+- **Workflow**：隔离 agent 写、读并返回结构化值。journal 和 view-model 含实际 worktree 路径与 retained 状态；执行结果和父会话收到的结果正文均精确为 `{"answer":42,"readBack":"ISOLATED_WORKFLOW_CONTENT"}`，没有拼入展示文字。检查器的路径/状态来自真实 journal 驱动的组件，这一项不是 PTY 画面。主会话 enter/exit 的实际键盘和文件保留另见 [CLI/PTY 记录](ui-migration-pty.md)。
+
+复验：`node --experimental-strip-types scripts/check-worktree-isolation.mts --run`。Windows 使用 **Git for Windows**；先确认 `git rev-parse --show-toplevel` 与原生 Node 指向同一目录。首轮用 MSYS Git 返回 `/tmp/…`，原生 Node 却解释为 `C:\tmp\…`，退出 1；这是迁移前已有的路径不兼容，未改生产工作树策略。脚本对不一致路径提前停止，不把换用原生 Git 的通过算作 MSYS 通过。
+
 ## 组合验收：三次运行分别记录
 
 | Pi 1.7.0 的默认 `npm test` | 结果 |
@@ -57,9 +75,11 @@ Pi 1.7.0 上将上述 **4 个 Activity 文件、2 个 HUD `.test.mts` 文件、4
 
 ## 发布包检查（未安装）
 
-在临时目录运行离线 `npm pack`，实际 tar 的文件清单与 `npm pack --dry-run --json` 一致。从六个 manifest 入口遍历，**143 个可达文件**，检查 **427 个相对 import 和 6 个 `import.meta.url` 资源引用**，无缺失；目录型资源（例如包含 `SKILL.md` 的 `skills/workflow-authoring`）按目录内容验证，不当作缺后缀的 TS 导入。Swift helper 源码随 Bash intent 模块内嵌。两份固定上游观测、第三方声明与 SA 的 MIT LICENSE 均入包。
+在临时目录运行离线 `npm pack`，实际 tar 的文件清单与 `npm pack --dry-run --json` 一致。用 TypeScript 5.9.3 的语法树从六个 manifest 入口遍历，**143 个静态可达文件、427 个相对 import、6 个字面量 `import.meta.url` 资源引用**，无缺失。目录型资源（例如 `skills/workflow-authoring`）按目录内容验证，而非当作 TS 导入。
 
-用户 HTML 草稿、旧 renderer 桥、`src/agents/domain/` 和 `node_modules` 均不在包中。`diff@9.0.0`、`shiki@4.0.2`、`@shikijs/cli@4.0.2` 的 manifest 与 lock 一致。该检查验证**归档内容与可达路径**，不代表安装升级或用户配置变更；生成的临时 tar 已移除。
+另有两处非字面量引用，不计入上面的静态数字：内置 `batch` 的资源目录对应包内 `skills/batch/SKILL.md`；Herdr 子进程加载 `launch.cliPath`，来自选定的外部 Pi SDK，不应复制进包。Swift helper 源码随 Bash intent 模块内嵌。两份固定上游观测、第三方声明与 SA 的 MIT LICENSE 均入包。
+
+用户 HTML 草稿、旧 renderer 桥、`src/agents/domain/` 和 `node_modules` 均不在包中。`diff@9.0.0`、`shiki@4.0.2`、`@shikijs/cli@4.0.2` 的 manifest 与 lock 一致。另在临时目录解开真实 tar，**仅链接预先安装的依赖**，从解包后的文件运行 `check-ui-migration.mts --run --headless-only`；Pi 1.6.1、1.7.0 的实际 print/RPC 均退出 0。这不是联网安装、依赖安装器验证或交互 GUI 验收。临时 tar、依赖链接和解包目录均已移除；未修改用户安装。
 
 ## 根会话中的 `read` 图片（CC-08）
 
