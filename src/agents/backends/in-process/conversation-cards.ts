@@ -4,13 +4,16 @@
  * Results from both executors are drawn here.
  */
 import { basename } from "node:path";
-import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, Theme, ToolRenderers } from "@earendil-works/pi-coding-agent";
 import { Container, Spacer, Text } from "@earendil-works/pi-tui";
-import type { AgentState, BackendKind } from "../../contracts.ts";
+import type { AgentState, AgentWorktreeView, BackendKind, WorktreeRecord } from "../../contracts.ts";
+import type { WorkflowSuite } from "../../workflow-suite.ts";
+import { WorkflowCardBindings } from "../../presentation/workflow/card-bindings.ts";
+import { buildWorktreeView, type WorktreeView } from "../../presentation/worktree/view.ts";
+import { renderWorktreeBadge, renderWorktreeCompletionNotice, renderWorkspaceDetails } from "../../presentation/worktree/details.ts";
 import { AGENT_MESSAGE_TYPE } from "../../core/mailbox.ts";
 import { AGENT_RESULT_MESSAGE_TYPE, type AgentResultDetails } from "../../core/notifications.ts";
 import { agentCallFields, type AgentCallFields } from "../../tools/agent.ts";
-import { keepOwnToolCards, type RenderedResult } from "./own-tool-cards.ts";
 import { stateGlyph, usageSummary } from "./ui/glyphs.ts";
 
 const BRANCH = "  ⎿  ";
@@ -26,7 +29,7 @@ interface AgentCardDetails {
 	status?: "running" | "async_launched" | AgentState; name?: string; agentType?: string; activity?: string; partial?: boolean; backend?: BackendKind;
 	totalToolUseCount?: number; totalTokens?: number; totalDurationMs?: number;
 	/** Why a failed agent failed. */
-	error?: string;
+	error?: string; worktree?: WorktreeRecord | AgentWorktreeView | WorktreeView;
 }
 interface WorkflowCallArguments { script?: string; scriptPath?: string; name?: string; }
 interface WorkflowCardDetails { status?: string; workflowName?: string; phases?: string[]; }
@@ -58,10 +61,27 @@ function hint(view: CardView, theme: Theme): string {
 export function agentCallText(args: AgentCallFields, theme: Theme, view: CardView): string {
 	const title = `${theme.fg("toolTitle", theme.bold(args.definitionName || "Agent"))}(${args.description ?? ""})`;
 	const name = args.name ? theme.fg("dim", ` @${args.name}`) : "";
-	return view.expanded && args.prompt ? `${title}${name}\n${theme.fg("dim", indented(args.prompt))}` : `${title}${name}`;
+	const badge = renderWorktreeBadge(undefined, args.isolation === "worktree");
+	const workspace = badge ? theme.fg("dim", ` ${badge}`) : "";
+	return view.expanded && args.prompt ? `${title}${name}${workspace}\n${theme.fg("dim", indented(args.prompt))}` : `${title}${name}${workspace}`;
+}
+
+function worktreeView(value: WorktreeRecord | AgentWorktreeView | WorktreeView | undefined): WorktreeView | undefined {
+	if (!value) return undefined;
+	return "availability" in value ? value : buildWorktreeView(value);
+}
+
+function workspaceCardText(workspace: WorktreeView | undefined, theme: Theme): string {
+	if (!workspace) return "";
+	const lines = [renderWorktreeBadge(workspace), ...(workspace.recordState === "active" ? [] : renderWorktreeCompletionNotice(workspace))];
+	return "\n" + theme.fg("dim", lines.map((line) => INDENT + line).join("\n"));
 }
 
 export function agentResultText(result: { content: unknown; details?: unknown }, theme: Theme, view: CardView): string {
+	const details = fields<AgentCardDetails>(result.details);
+	return agentResultBody(result, theme, view) + workspaceCardText(worktreeView(details.worktree), theme);
+}
+function agentResultBody(result: { content: unknown; details?: unknown }, theme: Theme, view: CardView): string {
 	const details = fields<AgentCardDetails>(result.details);
 	const body = textOf(result.content);
 	const usage = usageSummary({ toolCount: details.totalToolUseCount, tokenCount: details.totalTokens, durationMs: details.totalDurationMs });
@@ -84,17 +104,33 @@ export function agentResultText(result: { content: unknown; details?: unknown },
 	return details.status === "failed" ? `${summary}${hint(view, theme)}\n${theme.fg("error", `${INDENT}${firstLine(details.error ?? body)}`)}` : `${summary}${hint(view, theme)}`;
 }
 
+/** The small result shape shared by native renderers and the historical Agent field adapter. */
+export interface RenderedResult { content: unknown; details?: unknown; }
+
 /**
- * An Agent result under the names pi-claude-code-ui reads, which are those of pi-subagents. That extension
- * draws the Agent row when it is loaded, so the row looks like the other tool rows.
+ * An Agent result under the names pi-claude-code-ui reads, which are those of pi-subagents. The adapter is
+ * applied only at a native resolver boundary; the stored result and background notification details stay intact.
  */
 export function restyledAgentResult(result: RenderedResult): RenderedResult {
 	const details = fields<AgentCardDetails>(result.details);
 	if (!details.status) return result;
 	const status = details.status === "async_launched" ? "background" : details.partial ? "steered" : details.status;
-	// A result stored before `error` was recorded says why it failed only in its text.
+	// A result stored before `error` was recorded says why without being opened.
 	const error = details.status === "failed" ? details.error ?? firstLine(textOf(result.content)) : undefined;
 	return { ...result, details: { ...details, status, toolUses: details.totalToolUseCount, durationMs: details.totalDurationMs, ...(error ? { error } : {}) } };
+}
+
+/**
+ * Compose a downstream native renderer without reaching into ToolExecutionComponent. This is the supported
+ * resolver-chain seam and works regardless of whether a general renderer was registered before or after us.
+ */
+export function adaptAgentRenderer(renderer: ToolRenderers): ToolRenderers {
+	if (!renderer.renderResult) return renderer;
+	const renderResult = renderer.renderResult;
+	return { ...renderer, renderResult: (result, options, theme, context) => {
+		const adapted = restyledAgentResult({ content: result.content, details: result.details });
+		return renderResult({ ...result, details: adapted.details }, options, theme, context);
+	} };
 }
 
 /** The workflow's name is in `name`, in the script's `meta`, or in the file the script is read from. */
@@ -115,7 +151,8 @@ export function workflowResultText(result: { content: unknown; details?: unknown
 export function agentNoticeText(content: unknown, details: AgentResultDetails, theme: Theme, view: CardView): string {
 	const usage = usageSummary({ toolCount: details.toolCount, tokenCount: details.tokenCount, durationMs: details.durationMs });
 	const title = `${stateGlyph(details.status, 0, theme)} Agent "${theme.bold(details.name)}" ${details.partial ? "stopped at its turn limit" : details.status}${usage ? theme.fg("dim", ` (${usage})`) : ""}`;
-	return view.expanded ? `${title}\n${indented(textOf(content))}\n${theme.fg("dim", `${INDENT}${details.outputFile}`)}` : `${title}${hint(view, theme)}`;
+	const workspace = workspaceCardText(worktreeView(details.worktree), theme);
+	return (view.expanded ? `${title}\n${indented(textOf(content))}\n${theme.fg("dim", `${INDENT}${details.outputFile}`)}` : `${title}${hint(view, theme)}`) + workspace;
 }
 
 export function workflowNoticeText(content: unknown, details: WorkflowResultDetails, theme: Theme, view: CardView): string {
@@ -146,14 +183,30 @@ function notice(text: string, outputPad: number): Container {
 	return container;
 }
 
-export function registerConversationCards(extensionApi: ExtensionAPI): void {
-	// Extensions load in no fixed order, so the cards are claimed again once all of them have.
-	const keepCards = (): void => { keepOwnToolCards({ own: ["Workflow"], restyled: { Agent: restyledAgentResult } }); };
-	keepCards();
-	extensionApi.on("session_start", keepCards);
-	extensionApi.on("before_agent_start", keepCards);
+export function worktreeResultText(toolName: "EnterWorktree" | "ExitWorktree", result: { content: unknown; details?: unknown }, theme: Theme, view: CardView): string {
+	const details = fields<{ workspace?: WorktreeRecord | AgentWorktreeView | WorktreeView; cancelled?: boolean; cwdSwitched?: boolean; commandRequired?: boolean; command?: string; cwd?: string; sessionFile?: string }>(result.details);
+	const workspace = worktreeView(details.workspace);
+	const title = theme.fg("toolTitle", theme.bold(toolName === "EnterWorktree" ? "Enter worktree" : "Exit worktree"));
+	if (!result.details) return `${title}\n${BRANCH}${theme.fg(view.isError ? "error" : "muted", firstLine(textOf(result.content)) || "Workspace unavailable")}`;
+	const state = details.commandRequired ? "No session or cwd switch was performed" : details.cancelled ? "Session switch cancelled · cwd unchanged"
+		: details.cwdSwitched ? "Session switched" : "No session or cwd switch was performed";
+	const lines = [title, `${BRANCH}${state}`];
+	if (details.commandRequired && details.command) lines.push(`${INDENT}Use ${details.command} in the terminal.`);
+	if (details.cwd) lines.push(`${INDENT}Current workspace: ${details.cwd}`);
+	if (details.sessionFile) lines.push(`${INDENT}${details.cwdSwitched ? "Session" : "Requested session"}: ${details.sessionFile}`);
+	lines.push(...renderWorkspaceDetails(workspace).map((line) => INDENT + line));
+	if (workspace && workspace.recordState !== "active") lines.push(...renderWorktreeCompletionNotice(workspace).map((line) => INDENT + line));
+	return lines.join("\n");
+}
+
+export function registerConversationCards(extensionApi: ExtensionAPI, workflows?: WorkflowSuite): void {
+	const workflowCards = new WorkflowCardBindings(extensionApi, workflows);
 	extensionApi.registerToolRenderer((toolName, next) => {
 		if (toolName === "Agent") {
+			const delegated = next();
+			// Pi returns the registered ToolDefinition even when it has no renderer. Only a real native
+			// renderer owns the Agent row; otherwise this resolver supplies the package fallback.
+			if (delegated && (delegated.renderCall || delegated.renderResult)) return adaptAgentRenderer(delegated);
 			return {
 				renderCall: (args, theme, context) => new Text(agentCallText(agentCallFields(args), theme, { expanded: context.expanded }), 0, 0),
 				renderResult: (result, _options, theme, context) => new Text(agentResultText(result, theme,
@@ -163,8 +216,13 @@ export function registerConversationCards(extensionApi: ExtensionAPI): void {
 		if (toolName === "Workflow") {
 			return {
 				renderCall: (args, theme) => new Text(workflowCallText(fields<WorkflowCallArguments>(args), theme), 0, 0),
-				renderResult: (result, _options, theme, context) => new Text(workflowResultText(result, theme, { expanded: context.expanded, isError: context.isError }), 0, 0),
+				renderResult: (result, _options, theme, context) => workflowCards.toolResult(result.details, theme, context.expanded, context.invalidate)
+					?? new Text(workflowResultText(result, theme, { expanded: context.expanded, isError: context.isError }), 0, 0),
 			};
+		}
+		if (toolName === "EnterWorktree" || toolName === "ExitWorktree") {
+			return { renderResult: (result, _options, theme, context) => new Text(worktreeResultText(toolName, result, theme,
+				{ expanded: context.expanded, isError: context.isError }), 0, 0) };
 		}
 		return next();
 	});

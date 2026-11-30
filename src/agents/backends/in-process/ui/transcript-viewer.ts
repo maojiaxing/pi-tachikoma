@@ -2,6 +2,8 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { Input, matchesKey, truncateToWidth, type Component } from "@earendil-works/pi-tui";
 import type { AgentView } from "../../../contracts.ts";
+import { renderWorkspaceDetails } from "../../../presentation/worktree/details.ts";
+import { buildWorktreeView, inspectWorktree, type WorktreeView } from "../../../presentation/worktree/view.ts";
 import { agentMetrics, wrapText } from "./glyphs.ts";
 
 const MINIMUM_BODY_ROWS = 5;
@@ -18,6 +20,9 @@ export interface TranscriptViewerOptions {
 	onMessage: (text: string) => void;
 	onInterrupt: () => void;
 	onClose: () => void;
+	/** Inspection runs outside render; callers may request a redraw when the cached snapshot changes. */
+	onWorkspaceChange?: () => void;
+	inspectWorkspace?: typeof inspectWorktree;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -65,12 +70,62 @@ export class TranscriptViewer implements Component {
 	private readonly input: Input;
 	/** Lines scrolled up from the end; zero follows new output. */
 	private scrollOffset = 0;
+	private workspace: WorktreeView | undefined;
+	private workspaceKey: string | undefined;
+	private workspaceRefresh: ReturnType<typeof setTimeout> | undefined;
+	private disposed = false;
+	private externalDispose: (() => void) | undefined;
+	private readonly disposeViewer = (): void => {
+		if (this.disposed) return;
+		this.disposed = true;
+		if (this.workspaceRefresh) clearTimeout(this.workspaceRefresh);
+		this.workspaceRefresh = undefined;
+		this.workspace = undefined;
+		this.workspaceKey = undefined;
+		const dispose = this.externalDispose;
+		this.externalDispose = undefined;
+		dispose?.();
+	};
+
+	// Existing modal hosts attach their own disposer with Object.assign. Compose it rather than
+	// allowing it to replace workspace cleanup; closing also cancels any pending refresh.
+	get dispose(): () => void { return this.disposeViewer; }
+	set dispose(callback: () => void) {
+		if (callback === this.disposeViewer) return;
+		if (this.disposed) callback();
+		else this.externalDispose = callback;
+	}
+
+	private async refreshWorkspace(): Promise<void> {
+		if (this.disposed) return;
+		const identity = this.options.agent()?.worktree;
+		const key = identity ? JSON.stringify(identity) : undefined;
+		if (key !== this.workspaceKey) {
+			this.workspaceKey = key;
+			this.workspace = identity ? buildWorktreeView(identity) : undefined;
+		}
+		try {
+			if (identity) {
+				const inspected = await (this.options.inspectWorkspace ?? inspectWorktree)(identity);
+				if (!this.disposed && key === JSON.stringify(this.options.agent()?.worktree)) {
+					this.workspace = inspected;
+					this.options.onWorkspaceChange?.();
+				}
+			}
+		} catch { /* Keep the last observation (initially unknown); never infer clean after an error. */ }
+		finally {
+			if (!this.disposed) {
+				this.workspaceRefresh = setTimeout(() => { void this.refreshWorkspace(); }, 2_000);
+				this.workspaceRefresh.unref();
+			}
+		}
+	}
 
 	constructor(options: TranscriptViewerOptions) {
 		this.options = options;
 		this.input = new Input({ prompt: "> " });
 		this.input.focused = true;
-		this.input.onEscape = () => options.onClose();
+		this.input.onEscape = () => { this.dispose(); options.onClose(); };
 		this.input.onSubmit = (value) => {
 			const text = value.trim();
 			if (!text) return;
@@ -78,6 +133,7 @@ export class TranscriptViewer implements Component {
 			this.scrollOffset = 0;
 			options.onMessage(text);
 		};
+		void this.refreshWorkspace();
 	}
 
 	render(width: number): string[] {
@@ -87,7 +143,10 @@ export class TranscriptViewer implements Component {
 		const title = agent
 			? [agent.name, agent.definitionName === agent.name ? "" : agent.definitionName, agent.model, agent.state, ...agentMetrics(agent, Date.now())].filter(Boolean).join(" · ")
 			: "This agent is no longer listed";
-		const bodyRows = Math.max(MINIMUM_BODY_ROWS, this.options.terminalRows() - CHROME_ROWS);
+		const workspace = agent?.worktree && JSON.stringify(agent.worktree) === this.workspaceKey ? this.workspace : undefined;
+		// Workspace paths can be very long; one row per field keeps the conversation input visible.
+		const workspaceLines = renderWorkspaceDetails(workspace).map((line) => truncateToWidth(line, width));
+		const bodyRows = Math.max(MINIMUM_BODY_ROWS, this.options.terminalRows() - CHROME_ROWS - workspaceLines.length);
 		const all = transcriptLines(this.options.messages(), theme, width);
 		this.scrollOffset = Math.min(this.scrollOffset, Math.max(0, all.length - bodyRows));
 		const end = all.length - this.scrollOffset;
@@ -95,13 +154,14 @@ export class TranscriptViewer implements Component {
 		while (body.length < bodyRows) body.push("");
 		const scrolled = this.scrollOffset ? ` · scrolled up ${this.scrollOffset} lines` : "";
 		return [
-			truncateToWidth(theme.fg("accent", title), width), rule, ...body, rule, ...this.input.render(width),
+			truncateToWidth(theme.fg("accent", title), width), ...workspaceLines.map((line) => theme.fg("muted", line)), rule, ...body, rule, ...this.input.render(width),
 			truncateToWidth(theme.fg("dim", `⏎ send · ctrl+c interrupt · pgup/pgdn scroll · esc back${scrolled}`), width),
 		];
 	}
 
 	handleInput(data: string): void {
-		const page = Math.max(1, this.options.terminalRows() - CHROME_ROWS - 1);
+		if (this.disposed) return;
+		const page = Math.max(1, this.options.terminalRows() - CHROME_ROWS - renderWorkspaceDetails(this.workspace).length - 1);
 		if (matchesKey(data, "pageUp")) this.scrollOffset += page;
 		else if (matchesKey(data, "pageDown")) this.scrollOffset = Math.max(0, this.scrollOffset - page);
 		else if (matchesKey(data, "ctrl+c")) this.options.onInterrupt();

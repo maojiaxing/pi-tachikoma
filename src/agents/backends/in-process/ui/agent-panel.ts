@@ -2,6 +2,8 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import type { AgentView, SuiteSnapshot } from "../../../contracts.ts";
+import { renderWorktreeBadge } from "../../../presentation/worktree/details.ts";
+import { buildWorktreeView } from "../../../presentation/worktree/view.ts";
 import { agentMetrics, padToWidth, stateGlyph } from "./glyphs.ts";
 
 export const PANEL_ROW_LIMIT = 8;
@@ -65,7 +67,7 @@ export function renderAgentPanel(view: PanelView, theme: Theme, width: number): 
 		const indent = agent.parentId && rows.some((row) => row.id === agent.parentId) ? "└ " : "";
 		const hidden = agent.descendantCount && !rows.some((row) => row.parentId === agent.id) ? theme.fg("dim", ` (+${agent.descendantCount})`) : "";
 		const name = padToWidth(`${indent}${agent.name}`, NAME_COLUMN_WIDTH);
-		lines.push(`${cursor}${stateGlyph(agent.state, view.frame, theme)} ${name} ${theme.fg("dim", describe(agent, view.now))}${hidden}`);
+		lines.push(`${cursor}${stateGlyph(agent.state, view.frame, theme)} ${name}${agent.worktree ? ` ${theme.fg("dim", renderWorktreeBadge(buildWorktreeView(agent.worktree)))}` : ""} ${theme.fg("dim", describe(agent, view.now))}${hidden}`);
 	}
 	if (folded) lines.push(theme.fg("muted", `  ◌ ${idle.length} idle teammates · ↓ expand`));
 	if (shown.length > visible.length) lines.push(theme.fg("dim", `  … ${shown.length - visible.length} more · /list-agents shows all`));

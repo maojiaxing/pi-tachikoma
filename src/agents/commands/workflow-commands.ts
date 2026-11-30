@@ -1,8 +1,9 @@
 /** Workflow navigation and saved commands always belong to the initiating Pi terminal. */
 import { readFileSync } from "node:fs";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { WorkflowView, workflowSummary } from "../backends/in-process/ui/workflow-view.ts";
-import { isWorkflowFinished } from "../core/workflow/run-record.ts";
+import { showWorkflowRuns } from "../presentation/workflow/navigation.ts";
+import { WORKFLOW_ENTRY_TYPE, formatCompactTokens, type WorkflowEntryData } from "../presentation/workflow/card.ts";
+import { buildWorkflowView } from "../presentation/workflow/view-model.ts";
 import { readWorkflowSettings } from "../core/workflow/settings.ts";
 import type { WorkflowSuite } from "../workflow-suite.ts";
 
@@ -19,6 +20,11 @@ export function registerWorkflowCommands(api: ExtensionAPI, suite: WorkflowSuite
 	let automatic = false;
 	let interactivePrompt = false;
 	let interactiveOptIn = false;
+	let unsubscribe: (() => void) | undefined;
+	const appendLaunch = (run: Awaited<ReturnType<WorkflowSuite["start"]>>): void => {
+		// A custom entry is durable UI data, not an extra model message/instruction.
+		api.appendEntry<WorkflowEntryData>(WORKFLOW_ENTRY_TYPE, { runId: run.id, record: structuredClone(run) });
+	};
 	api.on("input", (event) => {
 		interactivePrompt = event.source === "interactive" && !event.text.trimStart().startsWith("/");
 		interactiveOptIn = interactivePrompt && hasUltracode(event.text);
@@ -55,7 +61,7 @@ export function registerWorkflowCommands(api: ExtensionAPI, suite: WorkflowSuite
 		if (!question.trim()) { context.ui.notify("Usage: /deep-research <question>", "info"); return; }
 		const webTool = api.getActiveTools().some((name) => /web.?search|search.?web|fetch.?content|source.?check/i.test(name));
 		if (!webTool) { context.ui.notify("/deep-research needs a web search tool, which is not enabled in this session.", "warning"); return; }
-		try { const run = await suite.start({ name: "deep-research", args: question.trim() }, context); context.ui.notify(STARTED("deep-research") + " · " + run.id, "info"); }
+		try { const run = await suite.start({ name: "deep-research", args: question.trim() }, context); appendLaunch(run); context.ui.notify(STARTED("deep-research") + " · " + run.id, "info"); }
 		catch (error) { context.ui.notify(String(error), "error"); }
 	} });
 	const registerSaved = (context: ExtensionContext): void => {
@@ -64,7 +70,7 @@ export function registerWorkflowCommands(api: ExtensionAPI, suite: WorkflowSuite
 			if (registered.has(saved.name) || RESERVED.has(saved.name) || api.getCommands().some((command) => command.name === saved.name)) continue;
 			registered.add(saved.name);
 			api.registerCommand(saved.name, { description: saved.script.meta.description, async handler(args, ctx) {
-				try { const run = await suite.start({ name: saved.name, args }, ctx); ctx.ui.notify(STARTED(run.meta.name), "info"); }
+				try { const run = await suite.start({ name: saved.name, args }, ctx); appendLaunch(run); ctx.ui.notify(STARTED(run.meta.name), "info"); }
 				catch (error) { ctx.ui.notify(error instanceof Error ? error.message : String(error), "error"); }
 			} });
 		}
@@ -72,34 +78,24 @@ export function registerWorkflowCommands(api: ExtensionAPI, suite: WorkflowSuite
 	const update = (context: ExtensionContext): void => {
 		if (!context.hasUI || context.mode !== "tui") return;
 		const active = suite.list().filter((run) => ["running", "paused", "stopping"].includes(run.state));
-		context.ui.setWidget("pi-cockpit:workflows", active.length ? active.map((run) => `${workflowSummary(run, 80)} · /workflows`) : undefined);
+		context.ui.setWidget("pi-cockpit:workflows", active.length ? active.map((run) => {
+			const view = buildWorkflowView(run, Date.now());
+			return `${view.name} · ${view.state} · ${view.counts.done}/${view.counts.total} agents · ${formatCompactTokens(view.tokenCount)} tokens${view.scale.warning ? " · Large workflow" : ""} · /workflows`;
+		}) : undefined);
 	};
-	api.on("session_start", (_event, context) => { registerSaved(context); suite.onChange(() => update(context)); update(context); });
-	api.on("session_shutdown", (_event, context) => { if (context.hasUI && context.mode === "tui") context.ui.setWidget("pi-cockpit:workflows", undefined); });
+	api.on("session_start", (_event, context) => { registerSaved(context); unsubscribe?.(); unsubscribe = suite.subscribe(() => update(context)); update(context); });
+	api.on("session_shutdown", (_event, context) => { unsubscribe?.(); unsubscribe = undefined; if (context.hasUI && context.mode === "tui") context.ui.setWidget("pi-cockpit:workflows", undefined); });
 	api.registerCommand("workflows", { description: "Browse running and completed workflows; pause, resume, stop or save them", async handler(args, context) {
 		try {
 			const [action, target] = args.trim().split(/\s+/);
 			if (action && target && ["pause", "resume", "stop"].includes(action)) {
-				const run = suite.find(target); if (!run) throw new Error("Unknown workflow: " + target);
-				if (action === "stop") await run.stop(); else if (action === "pause") run.pause(); else run.resume();
+				const run = suite.list().find((item) => item.id === target || item.taskId === target); if (!run) throw new Error("Unknown workflow: " + target);
+				const result = action === "stop" ? await suite.stopWorkflow(run.id) : action === "pause" ? suite.pause(run.id) : suite.resume(run.id);
+				if (result.status !== "applied") { context.ui.notify(result.message, "warning"); return; }
 				context.ui.notify(suite.summary(), "info"); return;
 			}
 			if (!context.hasUI || context.mode !== "tui") { context.ui.notify(suite.summary(), "info"); return; }
-			await context.ui.custom((tui, theme, _keys, done) => {
-				// Spinners and elapsed times move only while a run is unfinished; a view of finished runs is not redrawn on a clock.
-				const timer = setInterval(() => { if (suite.list().some((run) => !isWorkflowFinished(run.state))) tui.requestRender(); }, 200);
-				const view = new WorkflowView({ theme, terminalRows: () => tui.terminal.rows, onClose: () => { clearInterval(timer); done(undefined); }, actions: {
-					list: () => suite.list(), pause: (id) => suite.find(id)?.pause(), resume: (id) => suite.find(id)?.resume(), stop: (id) => suite.stop(id),
-					stopAgent: (id, index) => suite.find(id)?.stopAgent(index), restartAgent: (id, index) => { try { suite.find(id)?.restartAgent(index); } catch (error) { context.ui.notify(String(error), "error"); } },
-					async save(id) {
-						const choice = await context.ui.select("Save workflow as a command", ["Project", "User"]);
-						if (!choice) return;
-						try { const saved = suite.save(id, context, choice === "Project" ? "project" : "user"); registerSaved(context); context.ui.notify("Saved /" + saved.name + " to " + saved.path, "info"); }
-						catch (error) { context.ui.notify(String(error), "error"); }
-					},
-				} });
-				return { render: (width) => view.render(width), handleInput: (key) => { view.handleInput(key); tui.requestRender(); }, invalidate: () => view.invalidate(), dispose: () => clearInterval(timer) };
-			});
+			await showWorkflowRuns(suite, context, { onSaved: () => registerSaved(context) });
 		} catch (error) { context.ui.notify(error instanceof Error ? error.message : String(error), "error"); }
 	} });
 }

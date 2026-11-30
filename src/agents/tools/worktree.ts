@@ -1,11 +1,13 @@
 /** Worktree files are created by Git; Pi's native session switch owns the cwd change. */
-import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { WorktreeRecord } from "../contracts.ts";
 import { createWorktree, finishWorktree } from "../core/worktree.ts";
+import { renderWorkspaceDetails, renderWorktreeCompletionNotice } from "../presentation/worktree/details.ts";
+import { inspectWorktree } from "../presentation/worktree/view.ts";
 
 const KEY = "pi-cockpit:worktree-session";
 const UI_KEY = Symbol.for("pi-cockpit:worktree-current-context");
@@ -17,9 +19,22 @@ function switchContext(context: ExtensionContext): CommandContext {
 	if (!("switchSession" in context) || typeof context.switchSession !== "function") throw new Error("Pi changes cwd through session switching. Use /enter-worktree or /exit-worktree in the terminal.");
 	return context as CommandContext;
 }
+function isRecord(value: unknown): value is Record<string, unknown> { return value !== null && typeof value === "object"; }
 function current(context: ExtensionContext): WorkingCopy | undefined {
 	const entry = context.sessionManager.getEntries().filter((entry) => entry.type === "custom" && entry.customType === KEY).at(-1);
-	return entry?.type === "custom" ? entry.data as WorkingCopy : undefined;
+	const data: unknown = entry?.type === "custom" ? entry.data : undefined;
+	if (!isRecord(data) || typeof data.returnSession !== "string" || !data.returnSession || !isRecord(data.workspace)) return undefined;
+	const workspace = data.workspace;
+	if (!["path", "branch", "repository", "baseCommit"].every((key) => typeof workspace[key] === "string" && workspace[key]) || !["active", "retained", "removed"].includes(String(workspace.state))) return undefined;
+	return data as unknown as WorkingCopy;
+}
+function ownsWorkspace(saved: WorkingCopy, cwd: string): boolean {
+	// A deleted workspace must not prevent returning to the original session. Avoid realpath on missing paths.
+	if (resolve(saved.workspace.path) === resolve(cwd)) return true;
+	try { return realpathSync(saved.workspace.path) === realpathSync(cwd); } catch { return false; }
+}
+function removeSessionClone(path: string): void {
+	try { unlinkSync(path); } catch { /* A failed/cancelled switch must not mask the original outcome. */ }
 }
 
 export function registerWorktreeTools(api: ExtensionAPI): void {
@@ -38,46 +53,64 @@ export function registerWorktreeTools(api: ExtensionAPI): void {
 		const previous = context.sessionManager.getSessionFile();
 		if (!previous || !existsSync(previous)) throw new Error("A persisted session is required before entering a worktree.");
 		const workspace = await createWorktree(context.cwd, name ?? "session");
-		const directory = join(context.sessionManager.getSessionDir(), "worktree-sessions");
-		mkdirSync(directory, { recursive: true });
-		const id = randomUUID();
-		const sessionPath = join(directory, `${id}.jsonl`);
-		const entries = structuredClone(context.sessionManager.getBranch());
-		const leaf = entries.at(-1)?.id ?? null;
-		const metadata = { type: "custom", customType: KEY, id: randomUUID().slice(0, 8), parentId: leaf, timestamp: new Date().toISOString(), data: { workspace, returnSession: previous } };
-		const header = { type: "session", version: 3, id, timestamp: new Date().toISOString(), cwd: workspace.path, parentSession: previous };
-		writeFileSync(sessionPath, [header, ...entries, metadata].map((entry) => JSON.stringify(entry)).join("\n") + "\n", { mode: 0o600 });
+		let sessionPath: string | undefined;
 		try {
+			const directory = join(context.sessionManager.getSessionDir(), "worktree-sessions");
+			mkdirSync(directory, { recursive: true });
+			const id = randomUUID();
+			sessionPath = join(directory, `${id}.jsonl`);
+			const entries = structuredClone(context.sessionManager.getBranch());
+			const leaf = entries.at(-1)?.id ?? null;
+			const metadata = { type: "custom", customType: KEY, id: randomUUID().slice(0, 8), parentId: leaf, timestamp: new Date().toISOString(), data: { workspace, returnSession: previous } };
+			const header = { type: "session", version: 3, id, timestamp: new Date().toISOString(), cwd: workspace.path, parentSession: previous };
+			writeFileSync(sessionPath, [header, ...entries, metadata].map((entry) => JSON.stringify(entry)).join("\n") + "\n", { mode: 0o600 });
 			const result = await commands.switchSession(sessionPath);
-			if (result.cancelled) await finishWorktree(workspace);
-			return { cancelled: result.cancelled, workspace, sessionFile: sessionPath };
-		} catch (error) { await finishWorktree(workspace); throw error; }
+			const actual = result.cancelled ? await finishWorktree(workspace) : workspace;
+			if (result.cancelled) removeSessionClone(sessionPath);
+			return { cancelled: result.cancelled, cwdSwitched: !result.cancelled, workspace: actual, sessionFile: sessionPath };
+		} catch (error) {
+			await finishWorktree(workspace);
+			if (sessionPath) removeSessionClone(sessionPath);
+			throw error;
+		}
 	};
 	const exit = async (action: "keep" | "remove", context: ExtensionContext) => {
 		const commands = switchContext(context);
 		const saved = current(context);
-		if (!saved || realpathSync(saved.workspace.path) !== realpathSync(context.cwd)) throw new Error("This is not a managed worktree session.");
-		if (!existsSync(saved.returnSession)) throw new Error("The original session file is missing; the worktree is retained.");
+		if (!saved || !ownsWorkspace(saved, context.cwd)) throw new Error("This is not a managed worktree session.");
+		if (!existsSync(saved.returnSession)) throw new Error(`The original session file is missing: ${saved.returnSession}. No switch or removal was performed; workspace path: ${saved.workspace.path}.`);
 		const result = await commands.switchSession(saved.returnSession);
-		if (result.cancelled || action === "keep") return { cancelled: result.cancelled, workspace: { ...saved.workspace, state: "retained" as const }, sessionFile: saved.returnSession };
-		return { cancelled: false, workspace: await finishWorktree(saved.workspace), sessionFile: saved.returnSession };
+		// Cancellation leaves both cwd and the suite-owned record unchanged; it is not a successful exit/keep.
+		const workspace = result.cancelled ? saved.workspace : action === "keep" ? { ...saved.workspace, state: "retained" as const } : await finishWorktree(saved.workspace);
+		return { cancelled: result.cancelled, cwdSwitched: !result.cancelled, workspace, sessionFile: saved.returnSession };
 	};
-	api.registerTool({ name: "EnterWorktree", label: "Enter worktree", description: "Enter an isolated working copy. Pi's tool context cannot switch sessions: use /enter-worktree to change the terminal's cwd. For an agent, use Agent isolation: worktree.", parameters: Type.Object({ name: Type.Optional(Type.String()) }),
-		async execute(_id, { name }, _signal, _update, context) { const value = await enter(name, context); return { content: [{ type: "text", text: JSON.stringify(value) }], details: value }; } });
+	const commandRequired = async (command: string, context: ExtensionContext) => {
+		const saved = current(context);
+		const workspace = saved && ownsWorkspace(saved, context.cwd) ? await inspectWorktree(saved.workspace) : undefined;
+		const details = { commandRequired: true, cwdSwitched: false, command, cwd: context.cwd, ...(workspace ? { workspace } : {}) };
+		return { content: [{ type: "text" as const, text: [`No session or cwd switch was performed. Use ${command} in the terminal.`, ...renderWorkspaceDetails(workspace)].join("\n") }], details };
+	};
+	api.registerTool({ name: "EnterWorktree", label: "Enter worktree", description: "Pi's tool context cannot switch sessions. Use /enter-worktree to change the terminal's cwd. For an agent, use Agent isolation: worktree.", parameters: Type.Object({ name: Type.Optional(Type.String()) }),
+		async execute(_id, _args, _signal, _update, context) { return commandRequired("/enter-worktree", context); } });
 	api.registerTool({ name: "ExitWorktree", label: "Exit worktree", description: "Return to the original session with /exit-worktree keep or /exit-worktree remove. Modified files or new commits are retained; discard_changes is not supported.", parameters: Type.Object({ action: Type.Union([Type.Literal("keep"), Type.Literal("remove")]), discard_changes: Type.Optional(Type.Boolean()) }),
-		async execute(_id, { action, discard_changes }, _signal, _update, context) { if (discard_changes) throw new Error("Modified worktrees are retained; discard_changes is not supported."); const value = await exit(action, context); return { content: [{ type: "text", text: JSON.stringify(value) }], details: value }; } });
+		async execute(_id, { action, discard_changes }, _signal, _update, context) {
+			if (discard_changes) throw new Error("Modified worktrees are retained; discard_changes is not supported.");
+			return commandRequired(`/exit-worktree ${action}`, context);
+		} });
 	api.registerCommand("enter-worktree", { description: "Create an isolated worktree and switch this session into it", handler: async (args, context) => {
 		await context.waitForIdle();
 		const result = await enter(args.trim() || undefined, context);
-		if (result.cancelled) context.ui.notify("Worktree switch cancelled.", "info");
-		else notifyCurrent(result.sessionFile, `Entered worktree at ${result.workspace.path} on branch ${result.workspace.branch}.`);
+		const workspace = await inspectWorktree(result.workspace);
+		if (result.cancelled) context.ui.notify(["Worktree switch cancelled; cwd unchanged.", ...renderWorktreeCompletionNotice(workspace)].join("\n"), "info");
+		else notifyCurrent(result.sessionFile, ["Entered worktree.", ...renderWorkspaceDetails(workspace)].join("\n"));
 	} });
 	api.registerCommand("exit-worktree", { description: "Return to the original session, keeping or removing the worktree", handler: async (args, context) => {
 		await context.waitForIdle();
 		const action = args.trim() || "keep";
 		if (action !== "keep" && action !== "remove") throw new Error("Usage: /exit-worktree [keep|remove]");
 		const result = await exit(action, context);
-		if (result.cancelled) context.ui.notify("Worktree switch cancelled; worktree retained.", "info");
-		else notifyCurrent(result.sessionFile, result.workspace.state === "removed" ? `Exited and removed worktree at ${result.workspace.path}.` : `Exited worktree. Your work is preserved at ${result.workspace.path} on branch ${result.workspace.branch}.`);
+		const workspace = await inspectWorktree(result.workspace);
+		if (result.cancelled) context.ui.notify(["Worktree switch cancelled; cwd and workspace state unchanged.", ...renderWorkspaceDetails(workspace)].join("\n"), "info");
+		else notifyCurrent(result.sessionFile, ["Returned to the original session.", ...renderWorktreeCompletionNotice(workspace), ...renderWorkspaceDetails(workspace)].join("\n"));
 	} });
 }

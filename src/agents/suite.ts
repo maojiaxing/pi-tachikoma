@@ -250,13 +250,15 @@ export class AgentSuite implements SuiteActions {
 				throw error;
 			}
 			registry.attach(record, handle);
-			request.workflow?.onProgress({ agentId: record.id, transcriptFile: record.sessionFile });
+			request.workflow?.onProgress({ agentId: record.id, transcriptFile: record.sessionFile, actualModel: record.model,
+				actualEffort: record.thinkingLevel, ...(record.worktree ? { worktree: { ...record.worktree } } : {}) });
 			let workflowTools = 0;
 			const detachProgress = request.workflow ? handle.onEvent((event) => {
 				if (event.type === "progress") request.workflow!.onProgress({ activity: true, waitingOnTool: event.waitingOnTool });
 				else if (event.type === "tool") request.workflow!.onProgress({ toolCount: ++workflowTools });
 				else if (event.type === "usage") request.workflow!.onProgress({ tokenCount: event.tokenCount, activity: true });
 				else if (event.type === "session") request.workflow!.onProgress({ transcriptFile: event.sessionFile });
+				else if (event.type === "configuration") request.workflow!.onProgress({ actualModel: event.model, actualEffort: event.thinkingLevel });
 			}) : undefined;
 			// The registry's own listener, attached above, has updated the record by the time this one runs.
 			const detachCallerProgress = foreground && request.onProgress ? handle.onEvent((event) => {
@@ -270,6 +272,9 @@ export class AgentSuite implements SuiteActions {
 			try {
 				const outcome = await handle.settled;
 				await this.finishWorkspace(record);
+				request.workflow?.onProgress({ actualModel: record.model, actualEffort: record.thinkingLevel,
+					...(record.worktree ? { worktree: { ...record.worktree } } : {}),
+					...(outcome.status !== "completed" ? { stopReason: outcome.status } : {}) });
 				return { launched: false, record, outcome };
 			}
 			finally { signal?.removeEventListener("abort", stopOnAbort); detachProgress?.(); detachCallerProgress?.(); }
@@ -543,7 +548,7 @@ export function registerAgentSuite(extensionApi: ExtensionAPI, settings: AgentSe
 	const suite: AgentSuite = new AgentSuite(extensionApi, settings, {
 		herdrAvailable,
 		executors: { "in-process": createInProcessExecutor(), ...(herdrAvailable ? { herdr: createHerdrExecutor(createHerdrHost(extensionApi)) } : {}) },
-		presenters: [createInProcessPresenter((): SuiteActions => suite), ...(herdrAvailable ? [createHerdrPresenter()] : [])],
+		presenters: [createInProcessPresenter((): SuiteActions => suite, () => workflows), ...(herdrAvailable ? [createHerdrPresenter()] : [])],
 	}, origin);
 	extensionApi.on("session_start", (_event, context) => suite.bind(context));
 	extensionApi.on("session_shutdown", async (event) => {
@@ -553,7 +558,6 @@ export function registerAgentSuite(extensionApi: ExtensionAPI, settings: AgentSe
 	extensionApi.on("before_agent_start", (event, context) => {
 		event.systemPromptOptions.sections[AGENT_PROMPT_SECTION] = suite.promptSection(context);
 	});
-	registerConversationCards(extensionApi);
 	registerAgentTool(extensionApi, suite);
 	registerSendMessageTool(extensionApi, suite);
 	// Even when new workflows are disabled, reload must rebind existing runs so they can finish or stop.
@@ -575,6 +579,8 @@ export function registerAgentSuite(extensionApi: ExtensionAPI, settings: AgentSe
 		if (readWorkflowSettings(undefined).enabled) registerWorkflowTool(extensionApi, workflows);
 		registerWorkflowCommands(extensionApi, workflows);
 	}
+	// Bind journals/live engines before card/list subscriptions are attached at session_start.
+	registerConversationCards(extensionApi, workflows);
 	registerTaskStopTool(extensionApi, suite, workflows);
 	registerListAgentsTool(extensionApi, suite);
 	registerAgentCommands(extensionApi, suite);

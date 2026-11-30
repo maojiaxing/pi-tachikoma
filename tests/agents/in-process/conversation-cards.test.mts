@@ -98,62 +98,92 @@ test("a message from another agent is a one-line preview without the wrapper wri
 	assert.equal(cards.teammateIdleText("researcher is idle.\n\nFinal answer.", theme, collapsed), "◌ researcher is idle. · ctrl+o to expand");
 });
 
-test("beside an extension that redraws tool rows, Workflow keeps its card and Agent is drawn by that extension from a result in its names", async (testContext) => {
-	const harness = createTestHarness();
-	testContext.after(() => harness.dispose());
-	harness.copyExtension("agents.ts", "agents.ts");
-	const sdk: typeof import("@earendil-works/pi-coding-agent") = await import(harness.moduleUrl("@earendil-works/pi-coding-agent"));
-	const { keepOwnToolCards }: typeof import("../../../src/agents/backends/in-process/own-tool-cards.ts") = await import(pathToFileURL(join(harness.directory, "src/agents/backends/in-process/own-tool-cards.ts")).href);
+test("native renderer resolver supplies Agent fallback for Pi's truthy definition without renderers", async (testContext) => {
 	const cards = await loadCards(testContext);
-	const options = { own: ["Workflow"], restyled: { Agent: cards.restyledAgentResult } };
-	type Renderer = (result: { content: unknown; details?: unknown }) => unknown;
-	const prototype = sdk.ToolExecutionComponent.prototype as unknown as Record<string | symbol, unknown> & Record<"getCallRenderer" | "getResultRenderer", (this: unknown) => Renderer | undefined>;
-	const restyledMark = Symbol.for("pi-claude-style-tools:patched-tool-execution");
-	const original = { getCallRenderer: prototype.getCallRenderer, getResultRenderer: prototype.getResultRenderer };
-	testContext.after(() => { Object.assign(prototype, original); delete prototype[restyledMark]; });
-	const own = { renderCall: (): string => "own call", renderResult: (): string => "own result" };
-	const row = (toolName: string): typeof prototype => Object.assign(Object.create(prototype), { toolName, toolDefinition: own });
-
-	keepOwnToolCards(options);
-	assert.equal(row("Agent").getResultRenderer(), own.renderResult, "without such an extension the Agent row is this package's card");
-
-	// As pi-claude-code-ui does: it marks the row component and passes a tool's own renderers over for its own.
-	const drawn: unknown[] = [];
-	const foreign: Renderer = (result) => { drawn.push(result.details); return "foreign"; };
-	prototype.getCallRenderer = () => foreign;
-	prototype.getResultRenderer = () => foreign;
-	prototype[restyledMark] = true;
-	keepOwnToolCards(options);
-	assert.equal(row("Workflow").getCallRenderer(), own.renderCall);
-	assert.equal(row("Workflow").getResultRenderer(), own.renderResult);
-	assert.equal(row("web_search").getResultRenderer(), foreign, "a tool of another package stays as the other extension draws it");
-	assert.equal(row("Agent").getCallRenderer(), foreign);
-	assert.equal(row("Agent").getResultRenderer()!({ content: [], details: { status: "async_launched", agentId: "5feaaead" } }), "foreign");
-	assert.deepEqual(drawn, [{ status: "background", agentId: "5feaaead", toolUses: undefined, durationMs: undefined }]);
-	const guarded = prototype.getResultRenderer;
-	keepOwnToolCards(options);
-	assert.equal(prototype.getResultRenderer, guarded, "asking again adds no further layer");
-	// A reload can replace the other extension's methods after our old wrapper was installed.
-	const reloadedDrawn: unknown[] = [];
-	const reloadedForeign: Renderer = (result) => { reloadedDrawn.push(result.details); return "reloaded foreign"; };
-	prototype.getCallRenderer = () => reloadedForeign;
-	prototype.getResultRenderer = () => reloadedForeign;
-	const reloaded = await import(`${pathToFileURL(join(harness.directory, "src/agents/backends/in-process/own-tool-cards.ts")).href}?reload`);
-	reloaded.keepOwnToolCards(options);
-	assert.equal(row("Workflow").getResultRenderer(), own.renderResult);
-	assert.equal(row("Agent").getCallRenderer(), reloadedForeign);
-	assert.equal(row("Agent").getResultRenderer()!({ content: [], details: { status: "completed", totalToolUseCount: 4 } }), "reloaded foreign");
-	assert.deepEqual(reloadedDrawn, [{ status: "completed", totalToolUseCount: 4, toolUses: 4, durationMs: undefined }]);
+	const agentDefinition = { name: "Agent" } as import("@earendil-works/pi-coding-agent").ToolRenderers;
+	const resolvers: import("@earendil-works/pi-coding-agent").ToolRendererResolver[] = [];
+	const messages = new Map<string, import("@earendil-works/pi-coding-agent").MessageRenderer>();
+	const extensionApi = {
+		registerEntryRenderer() {}, on() {}, registerMessageRenderer(name: string, renderer: import("@earendil-works/pi-coding-agent").MessageRenderer) { messages.set(name, renderer); },
+		registerToolRenderer(resolver: import("@earendil-works/pi-coding-agent").ToolRendererResolver) { resolvers.push(resolver); },
+	} as unknown as import("@earendil-works/pi-coding-agent").ExtensionAPI;
+	cards.registerConversationCards(extensionApi);
+	assert.equal(resolvers.length, 1);
+	let nextCalls = 0;
+	const native = resolvers[0]("Agent", () => { nextCalls++; return agentDefinition; });
+	assert.equal(nextCalls, 1);
+	assert.equal(typeof native?.renderCall, "function", "the registered Agent definition is truthy but has no renderer");
+	assert.equal(typeof native?.renderResult, "function", "Pi's definition must not suppress the package fallback");
+	const call = native!.renderCall!({ description: "Review auth", subagent_type: "Explore" } as never, theme,
+		{ expanded: false } as never);
+	assert.match(call.render(100).join("\n"), /Explore\(Review auth\)/);
+	const result = native!.renderResult!({ content: [{ type: "text", text: "background result" }], details: { status: "async_launched", backend: "in-process" } } as never,
+		{ expanded: false, isPartial: false } as never, theme, { expanded: false, isError: false, keyHint: () => "expand" } as never);
+	assert.match(result.render(100).join("\n"), /Running in the background/);
 });
 
-test("an Agent result is put into the names pi-claude-code-ui reads", async (testContext) => {
+test("native resolver preserves downstream Agent renderers and adapts only the displayed result", async (testContext) => {
+	const cards = await loadCards(testContext);
+	const resolvers: import("@earendil-works/pi-coding-agent").ToolRendererResolver[] = [];
+	const rawApi = { registerEntryRenderer() {}, on() {}, registerMessageRenderer() {}, registerToolRenderer(resolver: import("@earendil-works/pi-coding-agent").ToolRendererResolver) { resolvers.push(resolver); } };
+	const extensionApi = rawApi as unknown as import("@earendil-works/pi-coding-agent").ExtensionAPI;
+	cards.registerConversationCards(extensionApi);
+	const rendered: unknown[] = [];
+	const foreign: import("@earendil-works/pi-coding-agent").ToolRenderers = {
+		renderCall: () => ({ render: () => ["foreign Agent"] } as never),
+		renderResult: (result) => { rendered.push(result); return { render: () => ["foreign result"] } as never; },
+	};
+	const native = resolvers[0]("Agent", () => foreign)!;
+	assert.equal(native.renderCall, foreign.renderCall, "the downstream call renderer remains the owner");
+	const details = { status: "async_launched", backend: "herdr", name: "scout" };
+	const original = { content: [{ type: "text", text: "running" }], details };
+	const component = native.renderResult!(original as never, { expanded: false, isPartial: false } as never, theme, {} as never);
+	assert.deepEqual(component.render(80), ["foreign result"]);
+	assert.equal(rendered.length, 1);
+	assert.deepEqual((rendered[0] as { content: unknown }).content, original.content);
+	assert.deepEqual((rendered[0] as { details: unknown }).details, { status: "background", backend: "herdr", name: "scout", toolUses: undefined, durationMs: undefined });
+	assert.deepEqual(original.details, details, "the persisted result details are never rewritten");
+	const historical = { content: [{ type: "text", text: "finished" }], details: { status: "completed", totalToolUseCount: 4, totalTokens: 900, totalDurationMs: 1200 } };
+	native.renderResult!(historical as never, { expanded: true, isPartial: false } as never, theme, {} as never);
+	assert.deepEqual((rendered[1] as { details: unknown }).details,
+		{ status: "completed", totalToolUseCount: 4, totalTokens: 900, totalDurationMs: 1200, toolUses: 4, durationMs: 1200 });
+	assert.deepEqual(historical.details, { status: "completed", totalToolUseCount: 4, totalTokens: 900, totalDurationMs: 1200 });
+});
+
+test("Workflow and worktree cards are native semantic owners; background history notices remain registered", async (testContext) => {
+	const cards = await loadCards(testContext);
+	const resolvers: import("@earendil-works/pi-coding-agent").ToolRendererResolver[] = [];
+	const messages = new Map<string, import("@earendil-works/pi-coding-agent").MessageRenderer>();
+	const extensionApi = { registerEntryRenderer() {}, on() {}, registerMessageRenderer(name: string, renderer: import("@earendil-works/pi-coding-agent").MessageRenderer) { messages.set(name, renderer); },
+		registerToolRenderer(resolver: import("@earendil-works/pi-coding-agent").ToolRendererResolver) { resolvers.push(resolver); } } as unknown as import("@earendil-works/pi-coding-agent").ExtensionAPI;
+	cards.registerConversationCards(extensionApi);
+	let calls = 0;
+	const workflow = resolvers[0]("Workflow", () => { calls++; return undefined; });
+	const enter = resolvers[0]("EnterWorktree", () => { calls++; return undefined; });
+	const exit = resolvers[0]("ExitWorktree", () => { calls++; return undefined; });
+	assert.equal(calls, 0, "private cards do not defer their semantics to a generic renderer");
+	assert.equal(typeof workflow?.renderCall, "function");
+	assert.equal(typeof enter?.renderResult, "function");
+	assert.equal(typeof exit?.renderResult, "function");
+	assert.ok(messages.has("pi-cockpit:agent-result"));
+	assert.ok(messages.has("pi-cockpit:workflow-result"));
+	const renderMessage = (type: string, content: string, details: unknown): string => messages.get(type)!({ content, details } as never,
+		{ expanded: false, outputPad: 0, keyHint: () => "ctrl+o to expand" } as never, theme)!.render(120).join("\n");
+	assert.match(renderMessage("pi-cockpit:agent-result", "Agent \"reviewer\" completed.\n\nHistorical answer", {
+		agentId: "agent-id", name: "reviewer", definitionName: "Explore", status: "completed", partial: false, outputFile: "/tmp/result.txt", toolCount: 4, tokenCount: 1200, durationMs: 900,
+	}), /Agent \"reviewer\" completed/);
+	assert.match(renderMessage("pi-cockpit:workflow-result", "Workflow audit completed.\n\nReport", { state: "completed", workflowName: "audit", agentCount: 2, durationMs: 2000 }),
+		/Workflow \"audit\" completed/);
+});
+
+test("the historical Agent field adapter still handles legacy results without mutating them", async (testContext) => {
 	const cards = await loadCards(testContext);
 	const restyled = (details: Record<string, unknown>, text = ""): unknown => cards.restyledAgentResult({ content: [{ type: "text", text }], details }).details;
 	assert.deepEqual(restyled({ status: "completed", totalToolUseCount: 3, totalTokens: 4200, totalDurationMs: 9000 }),
 		{ status: "completed", totalToolUseCount: 3, totalTokens: 4200, totalDurationMs: 9000, toolUses: 3, durationMs: 9000 });
-	assert.equal((restyled({ status: "completed", partial: true }) as { status: string }).status, "steered", "that extension's name for an agent cut off at its turn limit");
+	assert.equal((restyled({ status: "completed", partial: true }) as { status: string }).status, "steered");
 	assert.equal((restyled({ status: "failed", error: "401 Unauthorized" }, "partial answer") as { error: string }).error, "401 Unauthorized");
-	assert.equal((restyled({ status: "failed" }, "The model request failed.\n\nagentId: 1a2b3c4d") as { error: string }).error, "The model request failed.", "a result stored without its error");
+	assert.equal((restyled({ status: "failed" }, "The model request failed.\n\nagentId: 1a2b3c4d") as { error: string }).error, "The model request failed.");
 	assert.equal((restyled({ status: "stopped" }) as { status: string }).status, "stopped");
 	const refused = { content: [{ type: "text", text: "Unknown agent type" }], details: undefined };
 	assert.equal(cards.restyledAgentResult(refused), refused, "a call that never became an agent is left as it is");

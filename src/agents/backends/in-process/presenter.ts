@@ -7,6 +7,9 @@ import { panelRows, renderAgentPanel } from "./ui/agent-panel.ts";
 import { BackgroundList, type BackgroundListResult } from "./ui/background-list.ts";
 import { TranscriptViewer } from "./ui/transcript-viewer.ts";
 import { TaskList } from "./ui/task-list.ts";
+import type { WorkflowSuite } from "../../workflow-suite.ts";
+import { buildWorkflowView } from "../../presentation/workflow/view-model.ts";
+import { showWorkflowDialog } from "../../presentation/workflow/navigation.ts";
 
 const PANEL_WIDGET_KEY = "pi-cockpit:agent-panel";
 const CLOCK_INTERVAL_MS = 1000;
@@ -27,12 +30,13 @@ function savedMessages(sessionFile: string | undefined): unknown[] {
 	catch { return []; }
 }
 
-export function createInProcessPresenter(actions: () => SuiteActions): AgentPresenter {
+export function createInProcessPresenter(actions: () => SuiteActions, workflows?: () => WorkflowSuite | undefined): AgentPresenter {
 	let snapshot: SuiteSnapshot = { agents: [] };
 	let context: ExtensionContext | undefined;
 	let installed = false;
 	let focused = false;
 	let selectedId: string | undefined;
+	let backgroundSelectedId: string | undefined;
 	let frame = 0;
 	let viewOpen = false;
 	let requestRender: (() => void) | undefined;
@@ -107,24 +111,30 @@ export function createInProcessPresenter(actions: () => SuiteActions): AgentPres
 	};
 
 	const openTranscript = async (current: ExtensionContext, agentId: string): Promise<void> => {
-		let saved: unknown[] | undefined;
+		let cachedMessages: readonly unknown[] = [];
+		let loadedSessionFile: string | undefined;
+		const refreshMessages = (): void => {
+			const live = liveMessages(current, agentId);
+			if (live) { loadedSessionFile = undefined; cachedMessages = live; return; }
+			const sessionFile = snapshot.agents.find((agent) => agent.id === agentId)?.sessionFile;
+			if (sessionFile !== loadedSessionFile) { loadedSessionFile = sessionFile; cachedMessages = savedMessages(sessionFile); }
+		};
 		viewOpen = true;
 		try {
 			await current.ui.custom<void>((tui, theme, _keybindings, done) => {
+				// SessionManager.open() is deliberately outside the component's render path.
+				refreshMessages();
 				const viewer = new TranscriptViewer({
 					theme,
 					agent: () => snapshot.agents.find((agent) => agent.id === agentId),
-					messages: () => {
-						const live = liveMessages(current, agentId);
-						if (live) { saved = undefined; return live; }
-						return saved ??= savedMessages(snapshot.agents.find((agent) => agent.id === agentId)?.sessionFile);
-					},
+					messages: () => cachedMessages,
 					terminalRows: () => tui.terminal.rows,
 					onMessage: (text) => { void actions().message(agentId, text).catch((error: unknown) => current.ui.notify(error instanceof Error ? error.message : String(error), "error")); },
 					onInterrupt: () => { void actions().interrupt(agentId); },
 					onClose: () => done(),
+					onWorkspaceChange: () => tui.requestRender(),
 				});
-				const refresh = setInterval(() => tui.requestRender(), VIEW_REFRESH_INTERVAL_MS);
+				const refresh = setInterval(() => { refreshMessages(); tui.requestRender(); }, VIEW_REFRESH_INTERVAL_MS);
 				refresh.unref();
 				return Object.assign(viewer, { dispose: () => clearInterval(refresh) });
 			});
@@ -144,21 +154,32 @@ export function createInProcessPresenter(actions: () => SuiteActions): AgentPres
 	};
 	const openBackgroundList = async (current: ExtensionContext): Promise<void> => {
 		viewOpen = true;
-		let result: BackgroundListResult;
 		try {
-			result = await current.ui.custom<BackgroundListResult>((tui, theme, _keybindings, done) => {
-				const list = new BackgroundList({
-					theme, snapshot: () => snapshot,
-					onStop: (agentId) => { void actions().stop(agentId); },
-					onDismiss: (agentId) => actions().dismiss(agentId),
-					onClose: done,
+			// A modal result reopens the same list after its child closes, preserving stable selection.
+			for (;;) {
+				const result = await current.ui.custom<BackgroundListResult>((tui, theme, _keybindings, done) => {
+					const workflowSuite = workflows?.();
+					const list = new BackgroundList({
+						theme, snapshot: () => snapshot, selectedId: backgroundSelectedId,
+						workflows: () => workflowSuite?.list().map((run) => buildWorkflowView(run, Date.now(), { live: !!workflowSuite.find(run.id) })) ?? [],
+						onSelection: (id) => { backgroundSelectedId = id; },
+						onStop: (agentId) => { void actions().stop(agentId); },
+						onDismiss: (agentId) => actions().dismiss(agentId),
+						onStopWorkflow: (id) => { void workflowSuite?.stopWorkflow(id); },
+						onClose: (selection) => { backgroundSelectedId = list.getSelection(); done(selection); },
+					});
+					const unsubscribe = workflowSuite?.subscribe(() => tui.requestRender());
+					const refresh = setInterval(() => { list.tick(); tui.requestRender(); }, CLOCK_INTERVAL_MS);
+					refresh.unref();
+					return Object.assign(list, { dispose: () => { clearInterval(refresh); unsubscribe?.(); } });
 				});
-				const refresh = setInterval(() => { list.tick(); tui.requestRender(); }, CLOCK_INTERVAL_MS);
-				refresh.unref();
-				return Object.assign(list, { dispose: () => clearInterval(refresh) });
-			});
+				if (!result) break;
+				if ("workflow" in result) {
+					const workflowSuite = workflows?.();
+					if (workflowSuite) await showWorkflowDialog(workflowSuite, result.workflow, current);
+				} else await actions().open({ agent: result.open });
+			}
 		} finally { viewOpen = false; }
-		if (result) await actions().open({ agent: result.open });
 	};
 
 	return {
