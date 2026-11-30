@@ -67,10 +67,12 @@ export function createTestHarness() {
 		symlinkSync(tuiRoot, join(modules, "pi-tui"), linkType);
 		symlinkSync(aiRoot, join(modules, "pi-ai"), linkType);
 		symlinkSync(typeboxRoot, join(directory, "node_modules", "typebox"), linkType);
-		for (const dependency of ["acorn", "ajv"]) {
+		for (const dependency of ["acorn", "ajv", "diff", "shiki"]) {
 			const root = join(pluginRoot, "node_modules", dependency);
 			if (existsSync(root)) symlinkSync(root, join(directory, "node_modules", dependency), linkType);
 		}
+		const shikiScope = join(pluginRoot, "node_modules", "@shikijs");
+		if (existsSync(shikiScope)) symlinkSync(shikiScope, join(directory, "node_modules", "@shikijs"), linkType);
 		writeFileSync(join(directory, "package.json"), JSON.stringify({ type: "module" }));
 		const peerRoots = new Map([[packageName, piRoot], ["@earendil-works/pi-tui", tuiRoot], ["@earendil-works/pi-ai", aiRoot]]);
 		// Each bundle is a full copy of the package code, so its modules keep their own state.
