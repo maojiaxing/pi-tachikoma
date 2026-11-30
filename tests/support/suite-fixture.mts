@@ -49,6 +49,8 @@ export interface SuiteFixtureOptions {
 	prepare?(directories: { agentDirectory: string; cwd: string }): string[] | void;
 	/** User turns the conversation already holds when Pi starts, as when it is continued. */
 	history?: string[];
+	/** Discover every entry in the isolated copy's pi.extensions, instead of agents.ts alone. */
+	loadPackage?: boolean;
 	/** Another extension loaded beside this package, as the user's own extensions are. */
 	otherExtension?(extensionApi: ExtensionAPI): void;
 	/** Loads the codemode, tool_search and MCP extensions, which the Pi CLI adds by itself and an SDK session does not. */
@@ -68,7 +70,7 @@ export async function createSuiteFixture(testContext: TestContext, options: Suit
 	const preparedExtensions = options.prepare?.({ agentDirectory: process.env.PI_CODING_AGENT_DIR!, cwd: harness.directory }) ?? [];
 	const sdk: typeof import("@earendil-works/pi-coding-agent") = await import(harness.moduleUrl("@earendil-works/pi-coding-agent"));
 	const ai: typeof import("@earendil-works/pi-ai") = await import(harness.moduleUrl("@earendil-works/pi-ai"));
-	const extensionPath = fileURLToPath(harness.copyExtension("agents.ts", "agents.ts"));
+	const extensionPath = options.loadPackage ? harness.directory : fileURLToPath(harness.copyExtension("agents.ts", "agents.ts"));
 	let nextCalls: Array<{ name: string; parameters: ToolCall["arguments"] }> = [];
 	/** What each agent request saw: the user texts and tool results of its conversation. */
 	const agentRequests: FixtureAgentRequest[] = [];
@@ -143,10 +145,12 @@ export async function createSuiteFixture(testContext: TestContext, options: Suit
 	const notifications: string[] = [];
 	/** Widget content by key, as the UI host last received it. */
 	const widgets = new Map<string, unknown>();
+	const footers: Array<Parameters<ExtensionUIContext["setFooter"]>[0]> = [];
 	const uiContext = new Proxy({
 		onTerminalInput: () => () => {},
 		getEditorText: () => "",
 		notify(message: string) { notifications.push(message); },
+		setFooter(factory: Parameters<ExtensionUIContext["setFooter"]>[0]) { footers.push(factory); },
 		setWidget(key: string, content: unknown) { if (content === undefined) widgets.delete(key); else widgets.set(key, content); },
 	} as unknown as ExtensionUIContext, { get: (target, key) => Reflect.get(target, key) ?? (() => {}) });
 	const extensionErrors: string[] = [];
@@ -171,7 +175,7 @@ export async function createSuiteFixture(testContext: TestContext, options: Suit
 		await session.prompt("go");
 	};
 	return {
-		harness, session, runtime, call, toolResults, resultMessages, agentRequests, parentSystemPrompts, extensionErrors, notifications, widgets, releaseWaiting,
+		harness, session, runtime, call, toolResults, resultMessages, agentRequests, parentSystemPrompts, extensionErrors, notifications, widgets, footers, releaseWaiting,
 		setAgentResponder(responder: (request: FixtureAgentRequest) => FixtureAgentResponse | undefined) { agentResponder = responder; },
 		activeTools: () => session.getActiveToolNames(),
 		/** Runs a slash command and returns what it told the user. */

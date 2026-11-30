@@ -20,6 +20,7 @@
     "workflows",
     "README.md",
     "docs",
+    "!docs/eli5-pi-subagents-cc-ui.html",
     "scripts",
     "tests",
     "third-party",
@@ -34,7 +35,9 @@
       "./extensions/context-meter.ts",
       "./extensions/footer.ts",
       "./extensions/agents.ts",
-      "./extensions/command-aliases.ts"
+      "./extensions/command-aliases.ts",
+      "./extensions/terminal-ui.ts",
+      "./extensions/spinner.ts"
     ]
   },
   "peerDependencies": {
