@@ -1,5 +1,5 @@
-/** Pure activity text, palette resolution and cell-width layout. No settings reads in render paths. */
-import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+/** Pure activity text and palette resolution. No settings reads in render paths. */
+import { truncateToWidth } from "@earendil-works/pi-tui";
 import type { SpinnerSettings } from "./settings.ts";
 import { isActivityWorking, SHOW_TIMER_AFTER_MS, type ActivityState } from "./state.ts";
 
@@ -34,7 +34,7 @@ export function resolveActivityPalette(settings: SpinnerSettings, theme?: Activi
 export function colorSpinnerFrames(frames: readonly string[], palette: ActivityPalette): string[] {
 	return frames.map((frame) => `${palette.glyph}${frame}${ANSI_RESET}`);
 }
-/** Compact, single-line tool names must not carry terminal control sequences into the border. */
+/** Compact, single-line tool names must not carry terminal control sequences into the activity row. */
 function oneLine(text: string): string {
 	return text.split(/\r?\n/, 1)[0]?.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "").replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").replace(/[\x00-\x1f\x7f]/g, "").trim() ?? "";
 }
@@ -94,15 +94,4 @@ export function formatActivityMessage(state: ActivityState, options: ActivityPre
 	const latest = running.at(-1);
 	const verb = latest ? `${describeToolActivity(latest.name, latest.args)}${running.length > 1 ? ` (+${running.length - 1} more)` : ""}` : state.verb;
 	return `${palette.verb}${verb}…${ANSI_RESET}${status.length > 0 ? `${palette.status} (${status.join(" · ")})${ANSI_RESET}` : ""}`;
-}
-/** Same meter reservation as context-meter: right label plus four cells, at least eight left. */
-export function layoutActivityBorder(left: string, meter: string, width: number, border: (text: string) => string = (text) => text): string {
-	width = Number.isFinite(width) ? Math.max(0, Math.floor(width)) : 0;
-	if (width === 0) return "";
-	const suffix = meter && width - visibleWidth(meter) - 4 >= 8 ? ` ${meter} ${border("──")}` : "";
-	const prefixWidth = width - visibleWidth(suffix);
-	const leftBudget = Math.max(0, prefixWidth - 5);
-	const label = left && leftBudget > 0 ? truncateToWidth(left, leftBudget, "…") : "";
-	const prefix = label ? `${border("─")} ${label} ` : "";
-	return `${prefix}${border("─".repeat(Math.max(0, prefixWidth - visibleWidth(prefix))))}${suffix}`;
 }

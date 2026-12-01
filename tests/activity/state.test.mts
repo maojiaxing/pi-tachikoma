@@ -2,12 +2,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { CustomEditor } from "@earendil-works/pi-coding-agent";
-import { Editor, Loader, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { createActivityIndicator, type ActivityScheduler } from "../../src/activity/indicator.ts";
+import { createActivityIndicator, type ActivityIndicatorUI, type ActivityScheduler } from "../../src/activity/indicator.ts";
 import { registerActivitySpinner } from "../../src/activity/register.ts";
 import { createActivityState, isActivityWorking, nextActivityDelay, reduceActivityState } from "../../src/activity/state.ts";
-import { DEFAULT_VERB_COLOR } from "../../src/activity/presentation.ts";
 import { runInChildSessionContext } from "../../src/shared/child-session-context.ts";
 
 test("one request retains tokens and elapsed time across turns; agent_end retains completion", () => {
@@ -101,9 +98,29 @@ function fakeClock() {
 		throw new Error("timer loop did not converge");
 	} };
 }
+function widgetHost() {
+	const tui = { stopped: false, requestRender() { renders++; } };
+	const visibility: boolean[] = [];
+	let widget: ReturnType<NonNullable<Parameters<ActivityIndicatorUI["setWidget"]>[1]>> | undefined;
+	let placement: string | undefined;
+	let writes = 0;
+	let renders = 0;
+	const ui: ActivityIndicatorUI = {
+		setWorkingVisible(visible) { visibility.push(visible); },
+		setWidget(_key, factory, options) {
+			widget?.dispose();
+			placement = options?.placement;
+			widget = factory?.(tui as never);
+			writes++;
+		},
+	};
+	return { tui, ui, visibility, widget: () => widget, placement: () => placement, writes: () => writes, renders: () => renders,
+		text: () => widget?.render(120).join("").trim() ?? "" };
+}
 function hostFixture() {
 	const clock = fakeClock();
 	const handlers = new Map<string, Set<(event: Record<string, unknown>, ctx: ExtensionContext) => void>>();
+	const hosts = new Map<string, ReturnType<typeof widgetHost>>();
 	let subscriptions = 0;
 	const reports: string[] = [];
 	const pi = { on(name: string, handler: (event: Record<string, unknown>, ctx: ExtensionContext) => void) {
@@ -113,27 +130,22 @@ function hostFixture() {
 	const context = (id: string, mode = "tui", hasUI = true) => {
 		let active = true;
 		let idle = true;
-		let text = "";
-		let writes = 0;
-		let indicators = 0;
 		let accent = "\x1b[31m";
+		const host = hosts.get(id) ?? widgetHost();
+		hosts.set(id, host);
 		const ctx = {
 			get hasUI() { if (!active) throw new Error("This extension ctx is stale after session replacement or reload."); return hasUI; },
 			mode, cwd: process.cwd(),
-			ui: { get theme() { if (!active) throw new Error("stale theme"); return { getFgAnsi: () => accent }; },
-				setWorkingMessage(message?: string) { if (!active) throw new Error("stale UI"); text = message ?? ""; writes++; },
-				setWorkingIndicator() { if (!active) throw new Error("stale UI"); indicators++; },
-			},
-			sessionManager: { getSessionId: () => id, getSessionFile: () => `/sessions/${id}.jsonl` }, isIdle: () => idle,
+			ui: { ...host.ui, get theme() { if (!active) throw new Error("stale theme"); return { getFgAnsi: () => accent }; } },
+			sessionManager: { getSessionId: () => id, getSessionFile: () => "/sessions/" + id + ".jsonl" }, isIdle: () => idle,
 		} as unknown as ExtensionContext;
-		return { ctx, text: () => text.replace(/\x1b\[[0-9;]*m/g, ""), raw: () => text, writes: () => writes, indicators: () => indicators,
+		return { ctx, text: () => host.text().replace(/\x1b\[[0-9;]*m/g, ""), raw: host.text, writes: () => host.writes() + host.renders(), indicators: () => host.visibility.length,
 			stale() { active = false; }, idle(value: boolean) { idle = value; }, theme(value: string) { accent = value; } };
 	};
 	const options = {
-		now: clock.now, scheduler: clock.scheduler, random: () => 0,
+		now: clock.now, scheduler: clock.scheduler, random: () => 0, frames: ["✻"],
 		settings: { read: () => ({ adaptive: true, verbColor: "borderAccent", statusColor: "muted", terminalTheme: true }), invalidate() {} },
-		createIndicator: (onDetached: () => void) => createActivityIndicator({ scheduler: clock.scheduler, loaderPrototype: {}, editorPrototypes: [], onDetached }),
-		createReporter: () => ({ start(_manager?: unknown, _reason?: string, state = "idle") { reports.push(`start:${state}`); }, working() { reports.push("working"); }, settled() { reports.push("idle"); }, async flush() {}, dispose() { reports.push("dispose"); } }),
+		createReporter: () => ({ start(_manager?: unknown, _reason?: string, state = "idle") { reports.push("start:" + state); }, working() { reports.push("working"); }, settled() { reports.push("idle"); }, async flush() {}, dispose() {} }),
 	};
 	const registration = registerActivitySpinner(pi, options);
 	return { clock, handlers, reports, pi, options, registration, context, subscriptions: () => subscriptions,
@@ -147,7 +159,7 @@ test("root event wiring retains completion through agent_end and reports idle on
 	assert.equal(f.clock.tasks.size, 0, "no idle polling");
 	root.idle(false);
 	f.emit("agent_start", root.ctx); f.emit("turn_start", root.ctx, { turnIndex: 0 });
-	assert.match(root.text(), /^Accomplishing…/);
+	assert.match(root.text(), /^✻ Accomplishing…/);
 	const message = { role: "assistant", timestamp: 1, content: [] };
 	f.emit("message_start", root.ctx, { message });
 	f.emit("message_update", root.ctx, { message, assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: "x".repeat(400) } });
@@ -260,202 +272,75 @@ test("working refresh follows same-object theme changes; retries/compaction reta
 	f.emit("auto_retry_end", root.ctx); f.clock.tick(5_000);
 	assert.equal(root.text(), "");
 	f.emit("agent_start", root.ctx); f.emit("turn_start", root.ctx, { turnIndex: 0 });
-	assert.match(root.text(), /^Accomplishing…/);
+	assert.match(root.text(), /^✻ Accomplishing…/);
 	f.emit("compaction_start", root.ctx);
 	assert.equal(root.text(), "");
 	assert.equal(f.clock.tasks.size, 0);
 });
 
 
-/** Real Pi objects: observe rendered output, public calls, timers and prototype ownership. */
-function indicatorFixture() {
+test("a single above-editor widget animates, then becomes a static completion and clears cleanly", (t) => {
 	const clock = fakeClock();
-	const tui = { stopped: false, requestRender() {}, terminal: { rows: 24 } };
-	let loader: Loader | undefined;
-	let text = "";
-	let detached = 0;
-	const ui = {
-		setWorkingMessage(message?: string) { text = message ?? ""; loader?.setMessage(text); },
-		setWorkingIndicator(options?: { frames?: string[]; intervalMs?: number }) {
-			if (options) {
-				if (loader) loader.setIndicator(options);
-				else loader = new Loader(tui as never, (value) => value, (value) => `dim(${value})`, text, options);
-			}
-		},
-	};
-	const ctx = { hasUI: true, mode: "tui", ui };
-	const indicator = createActivityIndicator({ scheduler: clock.scheduler, onDetached: () => detached++ });
-	return { clock, tui, ui, ctx, indicator, text: () => text, loader: () => loader!, detached: () => detached };
-}
-
-test("import and factory creation do not patch Loader; activation is selective, reversible and uses public frames", (t) => {
-	const start = Loader.prototype.start;
-	const stop = Loader.prototype.stop;
-	const border = Reflect.get(CustomEditor.prototype, "renderTopBorder");
-	const f = indicatorFixture(); t.after(() => { f.loader()?.stop(); f.indicator.dispose(); });
-	assert.equal(Loader.prototype.start, start, "factory creation must have no prototype effect");
-	assert.equal(f.indicator.bind(f.ctx), true);
-	assert.notEqual(Loader.prototype.start, start);
-	assert.equal(f.indicator.working(`${DEFAULT_VERB_COLOR}Cooking…\x1b[0m`, ["✻", "✽"]), true);
-	const line = f.loader().render(80).join("\n");
-	assert.match(line, /Cooking…/);
-	assert.doesNotMatch(line, /dim\(/, "the host message color must not rewrap raw ANSI");
-	assert.equal(f.clock.tasks.size, 1);
-	f.loader().stop(); f.indicator.dispose();
-	assert.equal(f.clock.tasks.size, 0);
-	assert.equal(Loader.prototype.start, start);
-	assert.equal(Loader.prototype.stop, stop);
-	assert.equal(Reflect.get(CustomEditor.prototype, "renderTopBorder"), border);
-});
-
-test("loader restart ignores an already-queued old generation and completion/stop leaves no animation timers", (t) => {
-	const f = indicatorFixture(); t.after(() => { f.loader()?.stop(); f.indicator.dispose(); });
-	f.indicator.bind(f.ctx); f.indicator.working("Cooking…", ["✻", "✽"]);
-	const obsolete = [...f.clock.tasks.values()][0].callback;
-	f.loader().start();
-	assert.equal(f.clock.tasks.size, 1);
-	const before = f.loader().render(80).join("\n");
+	const host = widgetHost();
+	const indicator = createActivityIndicator({ scheduler: clock.scheduler });
+	t.after(() => indicator.dispose());
+	assert.equal(indicator.bind({ hasUI: true, mode: "tui", ui: host.ui }), true);
+	assert.deepEqual(host.visibility, [], "binding does not affect Pi at idle");
+	assert.equal(indicator.working("Cooking…", ["✻", "✽"]), true);
+	assert.deepEqual(host.visibility, [false]);
+	assert.equal(host.placement(), "aboveEditor");
+	assert.equal(host.text(), "✻ Cooking…");
+	const widget = host.widget();
+	const obsolete = [...clock.tasks.values()][0].callback;
+	clock.tick(170);
+	assert.equal(host.text(), "✽ Cooking…");
+	assert.equal(host.widget(), widget, "animation does not remount or reorder the widget");
+	indicator.completion("\x1b[90m✻ Turn took 2s\x1b[0m");
+	assert.equal(host.text(), "\x1b[90m✻ Turn took 2s\x1b[0m");
+	assert.equal(host.widget(), widget);
+	assert.equal(clock.tasks.size, 0);
+	indicator.working("Syncing…", ["✻", "✽"]);
+	const before = host.text();
 	obsolete();
-	assert.equal(f.clock.tasks.size, 1, "old callbacks cannot cancel or duplicate the new timer");
-	assert.equal(f.loader().render(80).join("\n"), before);
-	f.clock.tick(170);
-	assert.match(f.loader().render(80).join("\n"), /✽/);
-	f.indicator.completion("✻ Turn took 2s");
-	assert.equal(f.clock.tasks.size, 0, "completion is static even before Pi removes the working loader");
-	f.indicator.working("Syncing…", ["✻", "✽"]);
-	assert.equal(f.clock.tasks.size, 1, "another turn resumes the stopped loader");
-	f.loader().stop();
-	assert.equal(f.clock.tasks.size, 0);
+	assert.equal(host.text(), before, "queued frames cannot mutate a later run");
+	assert.equal(clock.tasks.size, 1);
+	indicator.clear();
+	assert.equal(host.widget(), undefined);
+	assert.equal(clock.tasks.size, 0);
+	assert.deepEqual(host.visibility, [false], "clear must not replace a native retry/compaction status");
+	indicator.dispose();
+	assert.deepEqual(host.visibility, [false, true]);
 });
 
-test("stopped UI releases Loader compatibility and every animation timer", (t) => {
-	const start = Loader.prototype.start;
-	const f = indicatorFixture(); t.after(() => f.indicator.dispose());
-	f.indicator.bind(f.ctx); f.indicator.working("Cooking…", ["✻", "✽"]);
-	f.tui.stopped = true;
-	f.clock.tick(170);
-	assert.equal(f.clock.tasks.size, 0);
-	assert.equal(f.detached(), 1);
-	assert.equal(Loader.prototype.start, start);
-});
-
-test("native default/retry loaders retain their own frames and are not adopted by spinner compatibility", (t) => {
-	const f = indicatorFixture(); t.after(() => f.indicator.dispose());
-	f.indicator.bind(f.ctx); f.indicator.working("Cooking…", ["✻", "✽"]);
-	const retry = new Loader(f.tui as never, (value) => value, (value) => `warning(${value})`, "Retrying...", { frames: ["R"] });
-	t.after(() => retry.stop());
-	assert.match(retry.render(80).join("\n"), /R warning\(Retrying\.\.\.\)/);
-	assert.equal(f.clock.tasks.size, 1, "only the activity loader uses activity timers");
-	f.loader().stop();
-});
-
-test("completion survives real Pi working-indicator removal without overwriting active native status or another TUI", (t) => {
-	const f = indicatorFixture(); t.after(() => { f.loader()?.stop(); f.indicator.dispose(); });
-	f.indicator.bind(f.ctx); f.indicator.working("Cooking…", ["✻", "✽"]);
-	const editor = new CustomEditor(f.tui as never, { borderColor: (text: string) => text } as never, { matches: () => false } as never, { embedWorkingStatus: true });
-	const sibling = new CustomEditor({ ...f.tui } as never, { borderColor: (text: string) => text } as never, { matches: () => false } as never, { embedWorkingStatus: true });
-	f.indicator.completion("✻ Turn took 2s"); f.loader().stop(); editor.setWorkingStatusIndicator(undefined);
-	for (let width = 1; width <= 160; width++) {
-		const line = editor.render(width)[0];
-		assert.equal(visibleWidth(line), width, `completion width ${width}`);
-		if (width >= 30) assert.match(line, /Turn took 2s/);
-	}
-	assert.doesNotMatch(sibling.render(80)[0], /Turn took/);
-	editor.setWorkingStatusIndicator({ renderInBorder: () => "Retrying...", renderSpinnerInBorder: () => "R" } as never);
-	assert.match(editor.render(80)[0], /Retrying/);
-	assert.doesNotMatch(editor.render(80)[0], /Turn took/);
-	editor.setWorkingStatusIndicator(undefined); f.indicator.clear();
-	assert.doesNotMatch(editor.render(80)[0], /Turn took/);
-});
-
-test("reload updates compat ownership instead of stacking and cleanup never overwrites a later wrapper", (t) => {
-	const original = Loader.prototype.start;
-	const first = indicatorFixture(); const second = indicatorFixture();
-	t.after(() => { first.loader()?.stop(); second.loader()?.stop(); first.indicator.dispose(); second.indicator.dispose(); Loader.prototype.start = original; });
-	first.indicator.bind(first.ctx); first.indicator.working("First…", ["✻", "✽"]);
-	second.indicator.bind(second.ctx); second.indicator.working("Second…", ["✻", "✽"]);
-	assert.equal(first.detached(), 1);
-	assert.equal(first.clock.tasks.size, 0);
-	assert.equal(second.clock.tasks.size, 1);
-	first.indicator.dispose();
-	assert.equal(second.clock.tasks.size, 1, "retiring owner must not stop the replacement");
-	const installed = Loader.prototype.start;
-	const later = function (this: Loader) { installed.call(this); };
-	Loader.prototype.start = later;
-	second.loader().stop(); second.indicator.dispose();
-	assert.equal(Loader.prototype.start, later, "do not remove a later extension's layer");
-});
-
-
-test("completion border composes with context-meter in either installation order at widths 1–160", (t) => {
-	const meterSuffix = " 296k (59%) ──";
-	for (const activityFirst of [false, true]) {
-		const base = function (_this: unknown, width: number): string { return "─".repeat(width); };
-		const proto: Record<string, unknown> = { renderTopBorder(width: number) { return base(this, width); } };
-		const installMeter = () => {
-			const previous = proto.renderTopBorder as (width: number, hidden: number) => string;
-			proto.renderTopBorder = function (width: number, hidden: number) {
-				const line = previous.call(this, width, hidden);
-				if (width < 26 || hidden > 0) return line;
-				const prefixWidth = width - visibleWidth(meterSuffix);
-				const prefix = truncateToWidth(line, prefixWidth, "…");
-				return prefix + "─".repeat(prefixWidth - visibleWidth(prefix)) + meterSuffix;
-			};
-		};
-		const f = indicatorFixture();
-		const indicator = createActivityIndicator({ scheduler: f.clock.scheduler, editorPrototypes: [proto] });
-		t.after(() => { f.loader()?.stop(); indicator.dispose(); });
-		if (!activityFirst) installMeter();
-		indicator.bind(f.ctx); indicator.working("Cooking…", ["✻", "✽"]);
-		if (activityFirst) installMeter();
-		indicator.completion("✻ Turn took 2s"); f.loader().stop();
-		const editor = Object.assign(Object.create(proto) as { renderTopBorder(width: number, hidden: number): string }, { tui: f.tui, borderColor: (text: string) => text });
-		for (let width = 1; width <= 160; width++) {
-			const line = editor.renderTopBorder(width, 0);
-			assert.equal(visibleWidth(line), width, `completion/meter width ${width}, activityFirst=${activityFirst}`);
-			if (width >= 26) assert.match(line, /296k \(59%\) ──$/);
-			if (width >= 40) assert.match(line, /Turn took/);
-		}
-		assert.doesNotMatch(editor.renderTopBorder(80, 3), /Turn took|296k/);
+test("stopped TUI or host widget removal cancels animation", () => {
+	for (const hostRemovesWidget of [false, true]) {
+		const clock = fakeClock();
+		const host = widgetHost();
+		let detached = 0;
+		const indicator = createActivityIndicator({ scheduler: clock.scheduler, onDetached: () => detached++ });
+		indicator.bind({ hasUI: true, mode: "tui", ui: host.ui });
+		indicator.working("Cooking…", ["✻", "✽"]);
+		if (hostRemovesWidget) host.ui.setWidget("cockpit-activity", undefined);
+		else host.tui.stopped = true;
+		const renders = host.renders();
+		clock.tick(170);
+		assert.equal(clock.tasks.size, 0);
+		assert.equal(host.renders(), renders);
+		assert.equal(detached, hostRemovesWidget ? 0 : 1);
 		indicator.dispose();
 	}
-});
-
-test("custom editor completion uses one disposable working-row fallback, never a second input/footer", (t) => {
-	const messages: Array<string[] | undefined> = [];
-	const ui = { setWorkingMessage() {}, setWorkingIndicator() {}, setWidget(_key: string, content: string[] | undefined) { messages.push(content); } };
-	const indicator = createActivityIndicator({ loaderPrototype: {}, editorPrototypes: [] }); t.after(() => indicator.dispose());
-	indicator.bind({ hasUI: true, mode: "tui", ui });
-	indicator.completion("✻ Turn took 2s");
-	assert.deepEqual(messages.at(-1), ["✻ Turn took 2s"]);
-	indicator.clear();
-	assert.equal(messages.at(-1), undefined);
-	indicator.completion("✻ Turn took 3s"); indicator.dispose();
-	assert.equal(messages.at(-1), undefined);
 });
 
 test("a failing UI call stops cleanup retries against the stale context", () => {
 	let calls = 0;
 	let detached = 0;
-	const indicator = createActivityIndicator({ loaderPrototype: {}, editorPrototypes: [], onDetached: () => detached++ });
-	const ctx = { hasUI: true, mode: "tui", ui: { setWorkingMessage() { calls++; throw new Error("stale"); }, setWorkingIndicator() {} } };
+	const indicator = createActivityIndicator({ onDetached: () => detached++ });
+	const ctx = { hasUI: true, mode: "tui", ui: { setWorkingVisible() { calls++; throw new Error("stale"); }, setWidget() {} } };
 	indicator.bind(ctx);
 	assert.equal(indicator.working("Cooking…", ["✻"]), false);
 	assert.equal(calls, 1, "do not repeat the failed UI call during detach");
 	assert.equal(detached, 1);
 	indicator.dispose();
-});
-
-
-test("child creation while a root owns Loader compatibility delegates to the original Loader behavior", async (t) => {
-	const f = indicatorFixture(); t.after(() => { f.loader()?.stop(); f.indicator.dispose(); });
-	f.indicator.bind(f.ctx); f.indicator.working("Root…", ["✻", "✽"]);
-	await runInChildSessionContext(async () => {
-		const child = new Loader(f.tui as never, (value) => value, (value) => `child(${value})`, `${DEFAULT_VERB_COLOR}Child…\x1b[0m`, { frames: ["✻", "✽"] });
-		try { assert.match(child.render(80).join("\n"), /child\(/); assert.equal(f.clock.tasks.size, 1); }
-		finally { child.stop(); }
-	});
-	assert.equal(f.clock.tasks.size, 1, "child stop must not stop the root loader");
 });
 
 test("fresh same-session event contexts update the active UI without extending a duplicate completion", (t) => {
@@ -471,26 +356,6 @@ test("fresh same-session event contexts update the active UI without extending a
 	assert.match(fresh.text(), /Turn took/);
 	f.clock.tick(1_500);
 	assert.equal(f.clock.tasks.size, 0);
-});
-
-
-test("default-indicator restoration during dispose cannot restart an unowned host animation", (t) => {
-	const intervals = new Map<object, () => void>();
-	const setInterval = globalThis.setInterval; const clearInterval = globalThis.clearInterval;
-	globalThis.setInterval = ((callback: () => void) => { const timer = {}; intervals.set(timer, callback); return timer; }) as unknown as typeof globalThis.setInterval;
-	globalThis.clearInterval = ((timer: object) => { intervals.delete(timer); }) as unknown as typeof globalThis.clearInterval;
-	t.after(() => { globalThis.setInterval = setInterval; globalThis.clearInterval = clearInterval; });
-	const clock = fakeClock(); const tui = { requestRender() {}, terminal: { rows: 24 } };
-	let loader: Loader | undefined;
-	const ui = { setWorkingMessage(message?: string) { loader?.setMessage(message ?? "Working..."); }, setWorkingIndicator(options?: { frames?: string[]; intervalMs?: number }) {
-		if (loader) loader.setIndicator(options); else loader = new Loader(tui as never, (value) => value, (value) => value, "Working...", options);
-	} };
-	const indicator = createActivityIndicator({ scheduler: clock.scheduler }); t.after(() => { loader?.stop(); indicator.dispose(); });
-	indicator.bind({ hasUI: true, mode: "tui", ui }); indicator.working("Cooking…", ["✻", "✽"]);
-	indicator.completion("✻ Turn took 2s");
-	assert.equal(clock.tasks.size, 0); assert.equal(intervals.size, 0);
-	indicator.dispose();
-	assert.equal(clock.tasks.size, 0); assert.equal(intervals.size, 0, "default frame restore must be followed by host stop");
 });
 
 
@@ -539,17 +404,6 @@ test("registration preserves Herdr sequences across rapid session replacement wh
 	for (let i = 0; i < 8; i++) await Promise.resolve();
 	assert.deepEqual(reports.map((report) => report.params.seq), [1, 2, 3, 4]);
 	assert.deepEqual(reports.map((report) => report.params.agent_session_path), ["/sessions/first.jsonl", "/sessions/first.jsonl", "/sessions/second.jsonl", "/sessions/second.jsonl"]);
-	assert.equal(f.clock.tasks.size, 0);
-});
-
-
-test("completion hidden frames still preserve raw ANSI without nesting the native message color", (t) => {
-	const f = indicatorFixture(); t.after(() => { f.loader()?.stop(); f.indicator.dispose(); });
-	f.indicator.bind(f.ctx); f.indicator.working(`${DEFAULT_VERB_COLOR}Cooking…\x1b[0m`, ["✻", "✽"]);
-	f.indicator.completion("\x1b[90m✻ Turn took 2s\x1b[0m");
-	const lines = f.loader().render(80).join("\n");
-	assert.match(lines, /Turn took 2s/); assert.doesNotMatch(lines, /dim\(/);
-	assert.equal((lines.match(/✻/g) ?? []).length, 1, "one static completion glyph, no animation prefix");
 	assert.equal(f.clock.tasks.size, 0);
 });
 

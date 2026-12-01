@@ -18,7 +18,7 @@ Track context, dispatch agents, and follow jobs to the finish line—all from yo
 
 ### Conversation and activity display
 
-`extensions/transcript.ts` adds compact tool rows, grouped calls, file diffs, and a `❯` prompt marker to the root TUI. Use Pi’s normal tool expansion shortcut (`Ctrl+O` by default); `Ctrl+Shift+O` toggles the extra output limit for expanded tools. Open a `read` image to see it at the current display width. The separate `extensions/spinner.ts` entry shows working status on the left of the input border while the HUD keeps the context meter on the right.
+`extensions/transcript.ts` adds compact tool rows, grouped calls, file diffs, and a `❯` prompt marker to the root TUI. Use Pi’s normal tool expansion shortcut (`Ctrl+O` by default); `Ctrl+Shift+O` toggles the extra output limit for expanded tools. Open a `read` image to see it at the current display width. The separate `extensions/spinner.ts` entry shows working and completion status on a separate line directly above the prompt input, while the HUD keeps the context meter on the right side of the input border.
 
 **Upgrading from `extensions/terminal-ui.ts`?** The old entry has been removed. If you load the full package without path filters, no change is needed. In explicit extension paths, CLI arguments, and package include or exclude rules, replace `extensions/terminal-ui.ts` with `extensions/transcript.ts`. In particular, update an exclusion if you want the extension to stay disabled.
 

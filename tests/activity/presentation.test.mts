@@ -4,9 +4,10 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { CustomEditor } from "@earendil-works/pi-coding-agent";
-import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { describeToolActivity, DEFAULT_STATUS_COLOR, DEFAULT_VERB_COLOR, formatActivityMessage, layoutActivityBorder, resolveActivityPalette } from "../../src/activity/presentation.ts";
+import { CustomEditor, InteractiveMode } from "@earendil-works/pi-coding-agent";
+import { Container, visibleWidth } from "@earendil-works/pi-tui";
+import { createActivityIndicator } from "../../src/activity/indicator.ts";
+import { describeToolActivity, DEFAULT_STATUS_COLOR, DEFAULT_VERB_COLOR, formatActivityMessage, resolveActivityPalette } from "../../src/activity/presentation.ts";
 import { createSpinnerSettingsLoader, SPINNER_SETTINGS_REVISION_KEY, type SpinnerSettings } from "../../src/activity/settings.ts";
 import { createActivityState, reduceActivityState } from "../../src/activity/state.ts";
 import { getSpinnerFrames, pickSpinnerVerb } from "../../src/activity/verbs.ts";
@@ -94,37 +95,60 @@ test("activity describes the latest parallel tool and formats thinking/tokens/re
 	assert.equal(describeToolActivity("Agent", { description: "Checking auth" }), "Waiting for agent: Checking auth");
 });
 
-test("pure border places status left and a preserved meter right at widths 1–160, including CJK", () => {
-	const left = `${DEFAULT_VERB_COLOR}读取 ${"很长的中文路径/".repeat(40)}…\x1b[0m`;
-	const meter = "\x1b[31m296k (59%)\x1b[0m";
-	for (let width = 1; width <= 160; width++) {
-		const line = layoutActivityBorder(left, meter, width);
-		assert.equal(visibleWidth(line), width, `CJK border width ${width}`);
-		if (width >= 26) { assert.match(plain(line), / 296k \(59%\) ──$/); assert.ok(plain(line).indexOf("读取") < plain(line).indexOf("296k")); }
-	}
-	assert.equal(layoutActivityBorder(left, meter, 0), "");
-	assert.equal(layoutActivityBorder("", "", 1), "─");
-});
-
-test("real CustomEditor and context-meter preserve a long colored activity label at widths 1–160", (t) => {
+test("Pi renders the activity above the prompt border and keeps the HUD meter on the border", (t) => {
 	const timers = installFakeTimers();
 	const handlers = new Map<string, (event: unknown, ctx: unknown) => void>();
 	const theme = { style: (text: string) => text, fg: (_key: string, text: string) => text };
-	const tui = { requestRender() {}, terminal: { rows: 24 } };
+	const tui = { stopped: false, requestRender() {}, terminal: { rows: 24 }, getClearOnShrink: () => false };
 	const editor = new CustomEditor(tui as never, { borderColor: (text: string) => text } as never, { matches: () => false } as never, { embedWorkingStatus: true });
-	const message = `${DEFAULT_VERB_COLOR}Reading ${"中文路径/".repeat(60)}…\x1b[0m`;
-	editor.setWorkingStatusIndicator({ renderInBorder: (width: number) => truncateToWidth(`✻ ${message}`, width, ""), renderSpinnerInBorder: () => "✻" } as never);
-	const ctx = { hasUI: true, mode: "tui", ui: { theme, notify() {} }, getContextUsage: () => ({ tokens: 296340, contextWindow: 500000, percent: 59.268 }) };
-	t.after(() => { handlers.get("session_shutdown")?.({}, ctx); timers.restore(); });
+	// Exercise the real Pi UI bindings and widget containers without starting a terminal session.
+	const host = Object.assign(Object.create(InteractiveMode.prototype), {
+		ui: tui, editor, defaultEditor: editor, statusContainer: new Container(),
+		widgetContainerAbove: new Container(), widgetContainerBelow: new Container(),
+		extensionWidgetsAbove: new Map(), extensionWidgetsBelow: new Map(),
+		options: { tuiMode: "regular" }, workingVisible: true,
+	});
+	Object.defineProperty(host, "session", { value: { isStreaming: true } });
+	const indicator = createActivityIndicator();
+	const ui = host.createExtensionUIContext();
+	const ctx = { hasUI: true, mode: "tui", ui };
+	const hudContext = { ...ctx, ui: { theme, notify() {} }, getContextUsage: () => ({ tokens: 296340, contextWindow: 500000, percent: 59.268 }) };
+	t.after(() => { host.session.isStreaming = false; indicator.dispose(); handlers.get("session_shutdown")?.({}, hudContext); timers.restore(); });
 	registerContextMeter({ on(name: string, handler: (event: unknown, ctx: unknown) => void) { handlers.set(name, handler); }, appendEntry() {} } as never);
-	handlers.get("session_start")!({}, ctx);
-	for (let width = 1; width <= 160; width++) {
-		const line = editor.render(width)[0];
-		assert.equal(visibleWidth(line), width, `real composed border width ${width}`);
-		if (width >= 26) assert.match(plain(line), /296k \(59%\) ──$/);
-		if (width >= 40) assert.match(plain(line), /Reading/);
-	}
+	handlers.get("session_start")!({}, hudContext);
 
+	const working = { kind: "working", dispose() {}, renderInBorder: () => "Pi is working", renderSpinnerInBorder: () => "P" };
+	host.showStatusIndicator(working);
+	assert.match(plain(editor.render(80)[0]), /Pi is working/);
+	indicator.bind(ctx);
+	const message = DEFAULT_VERB_COLOR + "Reading " + "中文路径/".repeat(60) + "…\x1b[0m";
+	indicator.working(message, ["✻"]);
+	assert.equal(host.activeStatusIndicator, undefined, "no native spinner remains in the border");
+	assert.equal(host.workingVisible, false);
+	assert.equal(host.widgetContainerBelow.render(80).length, 0);
+	const inputArea = new Container();
+	inputArea.addChild(host.widgetContainerAbove);
+	inputArea.addChild(editor);
+	for (let width = 1; width <= 160; width++) {
+		const lines = inputArea.render(width);
+		const borderIndex = host.widgetContainerAbove.render(width).length;
+		const status = lines[borderIndex - 1], border = lines[borderIndex];
+		assert.ok(visibleWidth(status) <= width, "CJK status fits width " + width);
+		assert.equal(visibleWidth(border), width);
+		assert.doesNotMatch(border, /Reading|✻|Pi is working/);
+		if (width >= 26) assert.match(plain(border), /296k \(59%\) ──$/);
+		if (width >= 40) assert.match(plain(status), /^ ✻ Reading 中文/);
+	}
+	indicator.completion("✻ Turn took 2s");
+	assert.match(host.widgetContainerAbove.render(80).at(-1), /Turn took 2s/);
+	assert.doesNotMatch(editor.render(80)[0], /Turn took/);
+
+	for (const kind of ["retry", "compaction"]) {
+		host.showStatusIndicator({ ...working, kind, renderInBorder: () => kind });
+		indicator.clear();
+		assert.equal(host.extensionWidgetsAbove.size, 0);
+		assert.match(editor.render(80)[0], new RegExp(kind));
+	}
 });
 
 test("frame data retains upstream platform differences and verb selection is deterministic", () => {

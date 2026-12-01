@@ -31,7 +31,7 @@
 | `extensions/theme-colors.ts` | `src/transcript/theme/colors.ts` | Terminal palette conversion and theme-adaptive colors |
 | `extensions/terminal-theme.ts` | `src/transcript/theme/terminal-theme.ts` | System terminal color probing, dark/light theme generation, previous theme restore |
 | `extensions/index.ts` | `src/transcript/*`, `src/presentation.ts`, `extensions/transcript.ts` | Decomposed by ownership; `/cc-tools`, `/cc-theme`, `/cc-spinner` commands omitted per migration scope |
-| `extensions/spinner.ts` | `src/activity/*`, `extensions/spinner.ts` | Decomposed into state, tokens, presentation, indicator, and Herdr state reporter; top-level Loader patch moved to controlled activation |
+| `extensions/spinner.ts` | `src/activity/*`, `extensions/spinner.ts` | Decomposed into state, tokens, presentation, indicator, and Herdr state reporter; uses a Pi widget instead of patching Loader |
 
 ### Behavioral reference fixtures
 

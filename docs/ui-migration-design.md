@@ -198,9 +198,9 @@ Spinner 拆成活动状态归并、token 计数/插值、文案与主题、Pi �
 
 保留 text/thinking/toolcall 的流式分块估计、消息完成后的真实 usage 和工具活动切换。重复 end、乱序结束、多工具并行、turn/agent 结束不是同一个状态转换，需状态测试覆盖。
 
-Pi 1.6.1 的 `setWorkingIndicator({frames, intervalMs})` 与 `setWorkingMessage()` 可承接工作提示。是否完全去掉 Loader 补丁要验证 raw ANSI、停止后的计时器、完成提示及 retry/compaction 指示器；存在差异时保留局部适配，不能用“有官方接口”推断像素和生命周期相同。
+通过 `setWorkingVisible(false)` 隐藏 Pi 的原生工作提示，改用 `setWidget` 在输入框上边框上方显示单行动画与完成状态。长活动名按终端列宽截断，保留 ANSI 颜色。重试和压缩仍由 Pi 原生状态指示器负责。
 
-默认编辑器会把工作状态画进输入框上边框。布局仍由现有 context meter 预留右侧 `296k (59%)`，左侧长活动名按现有规则截断。`❯` 提示包装当前 editor factory，不接管 footer、不新建第二个输入框。自定义 editor 不支持内嵌状态时，接受 Pi 自己的工作行降级。
+输入框上边框由现有 context meter 预留右侧 `296k (59%)`，不再与 spinner 分配同一行的宽度。`❯` 提示包装当前 editor factory，不接管 footer、不新建第二个输入框。
 
 ## 7. Worktree UI：展示实际留下的工作
 

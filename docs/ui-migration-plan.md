@@ -113,12 +113,12 @@ M3 + M4 + M6 → M7 组合验收 → M8 切换
 工作：
 
 - 增加独立薄入口 `extensions/spinner.ts`，拆出状态 reducer、token 计数、ease、动词/活动描述、主题和 Pi indicator 接线。
-- 首先移植现有动画与完成计时，再对 `setWorkingIndicator` 做等价试验；raw ANSI 或生命周期不同的部分继续以局部兼容实现，不做全局 Loader 替换。
+- 通过输入框上方的独立 widget 显示动画和完成提示；保留 ANSI 颜色与原生重试/压缩状态，不修改 Loader。
 - 与 context meter、prompt editor 和 footer 组合测试，覆盖只启用 spinner、只启用 transcript 和完整启用。
 - 保留 Herdr session ref、序号/串行报告、官方集成检测、working/idle 归属；socket 关闭、重试与卸载清理要有边界测试。
 - 保留 macOS local intent helper 的缓存/失败回退；不从每帧绘制调用模型或编译器。
 
-**通过条件**：working label 左侧、meter 右侧没有冲突；所有计时器在结束/重载/停止的 UI 上停止；多工具、thinking-only、早停和真实 usage 对齐；Herdr 只在 settled 后报告 idle。
+**通过条件**：工作状态独立显示在输入框上方，meter 保留在上边框右侧；所有计时器在结束/重载/停止的 UI 上停止；多工具、thinking-only、早停和真实 usage 对齐；Herdr 只在 settled 后报告 idle。
 
 ## 7. M5：Worktree / Workflow 的展示数据与动作接口
 
@@ -216,7 +216,7 @@ npm pack --dry-run
 | CC-13 | 仅配置、不迁移命令 | 三个 `/cc-*` 命令未注册，无对应补全/通知引导；旧键及默认值有效；配置文件修改/reload 生效；展开快捷键、Workflow/Worktree 命令保持 |
 | SP-01 | 状态与 token | text/thinking/toolcall delta、final usage、不倒退/重复累计、并行工具 |
 | SP-02 | 生命周期 | completion 保留、stale ctx、无活动时零计时器、root/child 隔离 |
-| SP-03 | HUD 与独立加载 | 左状态/右 meter、长中文、宽度 1–160、只启用 spinner/只启用 transcript |
+| SP-03 | HUD 与独立加载 | 上方状态行/边框右侧 meter、长中文、宽度 1–160、只启用 spinner/只启用 transcript |
 | SP-04 | Herdr | 官方集成避让、正确 session ref、序号、断连、settled 后 idle |
 | WT-01 | 信息一致 | 标签、详情、通知来自同一 worktree 记录 |
 | WT-02 | 保留/清理 | dirty/新提交 retained；干净可清理；不自动提交 |
