@@ -1,6 +1,6 @@
 # Agent 执行与展示
 
-pi-cockpit 自带 agent 运行时。所有环境使用 `Agent`、`SendMessage`、`TaskStop`、`ListAgents`；不依赖 `@tintinweb/pi-subagents`，也不需要临时功能开关。
+pi-tachikoma 自带 agent 运行时。所有环境使用 `Agent`、`SendMessage`、`TaskStop`、`ListAgents`；不依赖 `@tintinweb/pi-subagents`，也不需要临时功能开关。
 
 ## 两个后端
 

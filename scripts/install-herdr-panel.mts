@@ -46,7 +46,7 @@ for (const [source, target] of [["agents", "cockpit-agents"], ["pane", "cockpit-
 	}
 	cpSync(join(sourceRoot, "mods", target), directory, { recursive: true });
 	cpSync(join(sourceRoot, "panel.js"), join(directory, "panel.js"));
-	writeFileSync(join(directory, "cockpit-owned.json"), JSON.stringify({ package: "pi-cockpit", sourceMod: source, upstreamVersion: "0.1.16" }, null, 2));
+	writeFileSync(join(directory, "cockpit-owned.json"), JSON.stringify({ package: "pi-tachikoma", sourceMod: source, upstreamVersion: "0.1.16" }, null, 2));
 	command(["check", directory]);
 }
 const layoutPath = join(appHome, "layouts", `${layoutName}.json`);

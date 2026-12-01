@@ -1,4 +1,4 @@
-/** Command aliases are shipped and registered once by the pi-cockpit package. */
+/** Command aliases are shipped and registered once by the pi-tachikoma package. */
 import assert from "node:assert/strict";
 import { cpSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -10,7 +10,7 @@ import { createTestHarness } from "../support/harness.mts";
 async function packageCommands(testContext: TestContext) {
 	const harness = createTestHarness();
 	testContext.after(() => harness.dispose());
-	const bundle = join(harness.directory, "pi-cockpit");
+	const bundle = join(harness.directory, "pi-tachikoma");
 	for (const part of ["extensions", "src"]) cpSync(new URL(`../../${part}/`, import.meta.url), join(bundle, part), { recursive: true });
 	const manifest = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
 	writeFileSync(join(bundle, "package.json"), JSON.stringify(manifest));
@@ -53,7 +53,7 @@ test("every command the package registers is described in English", async (testC
 		"agent-backend": "Show which backend runs agents",
 		"batch": "Research and plan a large-scale change, then execute it in parallel across 5–30 isolated worktree agents",
 		"effort": "Set effort level for model usage (Pi's thinking level); ultracode [on|off] toggles workflow orchestration",
-		"workflow-authoring": "Load the pi-cockpit Workflow script authoring reference",
+		"workflow-authoring": "Load the pi-tachikoma Workflow script authoring reference",
 		"deep-research": "Deep research harness — fan-out web searches, fetch sources, adversarially verify claims, synthesize a cited report",
 		"workflows": "Browse running and completed workflows; pause, resume, stop or save them",
 		"enter-worktree": "Create an isolated worktree and switch this session into it",

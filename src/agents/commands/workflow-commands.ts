@@ -53,7 +53,7 @@ export function registerWorkflowCommands(api: ExtensionAPI, suite: WorkflowSuite
 		if (EFFORT_LEVELS.includes(level)) { api.setThinkingLevel(level as import("../contracts.ts").ThinkingLevel); context.ui.notify(`Set effort level to ${level}`, "info"); return; }
 		invalid();
 	} });
-	api.registerCommand("workflow-authoring", { description: "Load the pi-cockpit Workflow script authoring reference", async handler(_args, context) {
+	api.registerCommand("workflow-authoring", { description: "Load the pi-tachikoma Workflow script authoring reference", async handler(_args, context) {
 		if (!readWorkflowSettings(api.getSettings()).enabled) { context.ui.notify("Dynamic workflows are disabled (cockpit.workflows.enabled).", "info"); return; }
 		api.sendMessage({ customType: "pi-cockpit:workflow-authoring", content: readFileSync(new URL("../../../skills/workflow-authoring/SKILL.md", import.meta.url), "utf8"), display: true });
 	} });

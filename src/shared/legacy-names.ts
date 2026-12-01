@@ -1,7 +1,6 @@
 /**
- * Names written into sessions, terminal labels, environments and the global scope before the
- * package was renamed to pi-cockpit. Running children and saved sessions still carry them, so
- * they stay as they are. New names use the pi-cockpit prefixes instead.
+ * Earlier releases wrote these names into sessions, terminal labels, environments and the
+ * global scope. Keep them stable across package renames for running children and saved sessions.
  */
 
 /** Environment of a Core child: its launch artifact, one-use runtime credential, and their shared prefix. */
@@ -27,8 +26,8 @@ export const EDITOR_PATCH_SYMBOL_KEY = "pi-context-meter:patched-editor-top-bord
 export const RUNTIMES_GLOBAL_KEY = "__piContextMeterCoreRuntimes";
 export const CHILD_HEADERS_GLOBAL_KEY = "__piContextMeterCoreChildHeaders";
 
-/** The name this package was published under earlier. */
-export const FORMER_PACKAGE_NAME = "pi-context-meter";
+/** Former package identities still present in saved tool provenance. */
+export const FORMER_PACKAGE_NAMES: readonly string[] = ["pi-cockpit", "pi-context-meter"];
 /**
  * Names of the entry that loaded pi-herdr-agents outside Windows Core, which earlier versions shipped.
  * A copy a user's settings still load registers that package's tools under these names.

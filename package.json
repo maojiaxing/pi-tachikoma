@@ -1,8 +1,8 @@
 {
-  "name": "pi-cockpit",
+  "name": "pi-tachikoma",
   "version": "1.0.0",
   "type": "module",
-  "description": "Context HUD, minimal footer, agent delegation and command aliases for Pi",
+  "description": "Track context, dispatch agents, and follow jobs to the finish line—all from your Pi terminal.",
   "keywords": [
     "pi-package",
     "pi-extension",

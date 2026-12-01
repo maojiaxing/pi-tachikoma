@@ -2,22 +2,23 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { FORMER_COMPAT_PACKAGE_NAMES, FORMER_PACKAGE_NAME } from "../../shared/legacy-names.ts";
+import { FORMER_COMPAT_PACKAGE_NAMES, FORMER_PACKAGE_NAMES } from "../../shared/legacy-names.ts";
 
 export type DelegationPackage = "herdr" | "subagents" | "cockpit";
 type ToolInfo = ReturnType<ExtensionAPI["getAllTools"]>[number];
 
 /** This package, and the other packages that register delegation tools. */
 export const DELEGATION_PACKAGES = {
-	cockpit: { packageName: "pi-cockpit" },
+	cockpit: { packageName: "pi-tachikoma" },
 	herdr: { packageName: "pi-herdr-agents" },
 	subagents: { packageName: "@tintinweb/pi-subagents" },
 } as const;
 
 function delegationPackageForName(packageName: unknown): DelegationPackage | undefined {
 	// Existing sessions and saved resource metadata can still carry the former package names.
-	if (packageName === DELEGATION_PACKAGES.cockpit.packageName || packageName === FORMER_PACKAGE_NAME) return "cockpit";
-	if (packageName === DELEGATION_PACKAGES.herdr.packageName || (typeof packageName === "string" && FORMER_COMPAT_PACKAGE_NAMES.includes(packageName))) return "herdr";
+	if (typeof packageName !== "string") return undefined;
+	if (packageName === DELEGATION_PACKAGES.cockpit.packageName || FORMER_PACKAGE_NAMES.includes(packageName)) return "cockpit";
+	if (packageName === DELEGATION_PACKAGES.herdr.packageName || FORMER_COMPAT_PACKAGE_NAMES.includes(packageName)) return "herdr";
 	if (packageName === DELEGATION_PACKAGES.subagents.packageName) return "subagents";
 	return undefined;
 }

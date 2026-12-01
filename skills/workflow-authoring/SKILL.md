@@ -1,9 +1,9 @@
 ---
 name: workflow-authoring
-description: Author or edit a pi-cockpit Workflow script. Use for deterministic fan-out, pipelines, audits, resumable migrations, or when the user asks for a workflow or ultracode task.
+description: Author or edit a pi-tachikoma Workflow script. Use for deterministic fan-out, pipelines, audits, resumable migrations, or when the user asks for a workflow or ultracode task.
 ---
 
-# pi-cockpit Workflow authoring
+# pi-tachikoma Workflow authoring
 
 Use this reference only when the user opted into workflow orchestration. A skill does not grant tools, model access, project trust, or approval. If Workflow is absent or disabled, explain that and continue with ordinary permitted work; do not route to another delegation package.
 
@@ -46,7 +46,7 @@ No imports, exports beyond meta, filesystem, shell, network, process, eval, time
 | log(...values) | Add human-readable progress to the run journal. |
 | args | JSON input supplied in the Workflow call. |
 
-Supported pi-cockpit options: label, phase, schema (JSON Schema), model, effort, agentType (existing named definition), isolation: "worktree", stallMs (positive milliseconds). Effort accepts Pi's off/minimal/low/medium/high/xhigh/max. This is pi-cockpit's contract, not a claim that every option is officially documented by Claude Code.
+Supported pi-tachikoma options: label, phase, schema (JSON Schema), model, effort, agentType (existing named definition), isolation: "worktree", stallMs (positive milliseconds). Effort accepts Pi's off/minimal/low/medium/high/xhigh/max. This is pi-cockpit's contract, not a claim that every option is officially documented by Claude Code.
 
 For schema, the agent must call StructuredOutput({value: ...}). It is checked before being recorded. Contradictory schemas fail before agent launch. Up to five retries are allowed after the first invalid or stalled attempt. Time spent waiting on an agent's own tool does not count as a stall.
 

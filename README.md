@@ -1,8 +1,8 @@
-# pi-cockpit
+# pi-tachikoma
 
-A compact HUD and agent control extension for [pi](https://pi.dev). Formerly `pi-context-meter`.
+Track context, dispatch agents, and follow jobs to the finish line—all from your [Pi](https://pi.dev) terminal.
 
-The package and local extension directory are now named `pi-cockpit`. Existing session entry types, environment markers, Core ownership labels and reload-state keys retain their original names for compatibility. Existing backups and validation evidence keep their original paths.
+`pi-tachikoma` was previously named `pi-cockpit` and, before that, `pi-context-meter`. Existing `cockpit.*` settings, `PI_COCKPIT_*` environment variables, session records and Core ownership labels keep their original names. When upgrading, replace the old package entry rather than loading both.
 
 - the current context usage floats on the right end of the input box's top border, embedded in the rule itself
 - the footer normally shows a single line: directory left, model + thinking level right (no token statistics); Herdr Core terminals hide it automatically unless explicitly overridden
@@ -68,7 +68,7 @@ Both commands are implemented in `src/commands/aliases.ts`, registered by the `e
 
 ### Unified agents
 
-pi-cockpit includes both execution and presentation backends. No separate agent package is needed.
+pi-tachikoma includes both execution and presentation backends. No separate agent package is needed.
 
 | Environment | Execution | Presentation |
 | --- | --- | --- |
@@ -103,7 +103,7 @@ Workflow(audit)
      Discover → Audit → Verify
 ```
 
-An agent the model waits for shows its current activity and counts while it runs. With `pi-claude-code-ui`, that package draws Agent rows from the compatible result fields; pi-cockpit continues to draw Workflow rows. Agent, SendMessage, TaskStop and Workflow are `model-only` tools: the model calls them itself, and a codemode script cannot, so every launch has its own row. States are shown by their own names (`running`, `completed`, `failed`, ...).
+An agent the model waits for shows its current activity and counts while it runs. With `pi-claude-code-ui`, that package draws Agent rows from the compatible result fields; pi-tachikoma continues to draw Workflow rows. Agent, SendMessage, TaskStop and Workflow are `model-only` tools: the model calls them itself, and a codemode script cannot, so every launch has its own row. States are shown by their own names (`running`, `completed`, `failed`, ...).
 
 Two command-line flags work with agent definitions:
 
@@ -137,7 +137,7 @@ pi remove npm:@tintinweb/pi-subagents
 pi remove npm:pi-herdr-agents
 ```
 
-Both removals have been performed on this machine, each with a settings and npm-manifest backup. Existing loaded sessions require /reload or a new session. Where one of the packages is still installed, pi-cockpit withdraws its delegation tools by package provenance. See [migration and verification details](docs/agent-backends.md).
+Both removals have been performed on this machine, each with a settings and npm-manifest backup. Existing loaded sessions require /reload or a new session. Where one of the packages is still installed, pi-tachikoma withdraws its delegation tools by package provenance. See [migration and verification details](docs/agent-backends.md).
 
 在 Herdr 交互会话中，`PI_COCKPIT_AGENT_TEAMS=1` 或 `cockpit.agents.teams: true` 启用 Teams。通过 `Agent` 的 `name` 创建的 teammate 在主会话右侧等高排列，新增或退出成员后自动均分右列。进程内会话通过 `/tasks` 查看成员。
 
@@ -197,7 +197,7 @@ The lifecycle check uses the unified Agent, SendMessage and TaskStop tools with 
 Install this package:
 
 ```bash
-pi install /path/to/pi-cockpit
+pi install /path/to/pi-tachikoma
 ```
 
 Windows native Core also requires an installed `hc.exe` or `herdr-core.exe` reachable by the caller. Verified runtime: Pi 1.6.0, Node 24.16.0 and Core 0.1.22. The backend uses Pi's installed CLI and host-provided dependencies; it does not install another Pi version.
@@ -207,5 +207,5 @@ Both agent backends are included. Do not install tintinweb or pi-herdr-agents fo
 ## Uninstall
 
 ```bash
-pi remove /path/to/pi-cockpit
+pi remove /path/to/pi-tachikoma
 ```

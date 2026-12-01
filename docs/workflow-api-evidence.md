@@ -16,7 +16,7 @@
 
 曾取得第三方镜像仓库里的 `workflow-authoring/SKILL.md`，其中出现 `label`、`phase`、`schema`、`model`、`effort`、`isolation: "worktree"` 和 `agentType`。**这不是官方原文的可验证发布来源，不据此标记上游选项已验证。** `stallMs` 在官方 workflows 页面公开描述。
 
-当前 pi-cockpit 明确提供自己的以上选项契约：`model` 采用 Pi 精确 provider/model ID 或现有 alias；`effort` 采用 Pi thinking 级别；`agentType` 从与 Agent 相同的可信定义注册表解析；`isolation` 复用安全 worktree 策略。不要把 Pi 适配行为写成 Claude Code 官方事实。
+当前 pi-tachikoma 明确提供自己的以上选项契约：`model` 采用 Pi 精确 provider/model ID 或现有 alias；`effort` 采用 Pi thinking 级别；`agentType` 从与 Agent 相同的可信定义注册表解析；`isolation` 复用安全 worktree 策略。不要把 Pi 适配行为写成 Claude Code 官方事实。
 
 ## 权限与脚本执行
 

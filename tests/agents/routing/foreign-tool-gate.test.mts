@@ -32,7 +32,7 @@ function temporaryDirectory(testContext: TestContext): string {
 function createGate(hasUI = true) {
 	let tools: FixtureTool[] = [
 		fixtureTool("read", "builtin"),
-		fixtureTool("Agent", "npm:pi-cockpit@1.0.0"),
+		fixtureTool("Agent", "npm:pi-tachikoma@1.0.0"),
 		fixtureTool("SubagentWorkflow", "npm:@tintinweb/pi-subagents@0.26.2"),
 		fixtureTool("get_subagent_result", "npm:@tintinweb/pi-subagents@0.26.2"),
 		fixtureTool("subagent", "npm:pi-herdr-agents@3.12.1"),
@@ -69,7 +69,9 @@ test("a package is recognised from its npm source, with or without a version", (
 	assert.equal(delegationPackageForSource(source("npm:@tintinweb/pi-subagents@0.26.2")), "subagents");
 	assert.equal(delegationPackageForSource(source("npm:@tintinweb/pi-subagents")), "subagents");
 	assert.equal(delegationPackageForSource(source("npm:pi-herdr-agents@3.12.1")), "herdr");
-	assert.equal(delegationPackageForSource(source("npm:pi-cockpit")), "cockpit");
+	assert.equal(delegationPackageForSource(source("npm:pi-tachikoma")), "cockpit");
+	assert.equal(delegationPackageForSource(source("npm:pi-tachikoma@1.0.0")), "cockpit");
+	assert.equal(delegationPackageForSource(source("npm:pi-cockpit")), "cockpit", "keep tool ownership for the former package name");
 	assert.equal(delegationPackageForSource(source("npm:pi-context-meter@0.9.0")), "cockpit", "the former package name is still this package");
 	assert.equal(delegationPackageForSource(source("npm:unrelated-agents")), undefined);
 	assert.equal(delegationPackageForSource(source("builtin")), undefined);
@@ -87,7 +89,8 @@ test("Git and local sources are recognised from their nearest manifest, not thei
 	assert.equal(delegationPackageForSource(source("git:github.com/someone/fork", manifest("checkout-with-an-unrelated-name", JSON.stringify({ name: "@tintinweb/pi-subagents" })))), "subagents");
 	assert.equal(delegationPackageForSource(source("local", manifest("compatibility-entry", JSON.stringify({ name: "pi-cockpit-herdr-compat" })))), "herdr", "the compatibility entry keeps the Herdr package's ownership");
 	assert.equal(delegationPackageForSource(source("local", manifest("former-compatibility-entry", JSON.stringify({ name: "pi-context-meter-herdr-compat" })))), "herdr");
-	assert.equal(delegationPackageForSource(source("local", join(manifest("own-package", JSON.stringify({ name: "pi-cockpit" })), "nested"))), "cockpit", "a file below the package belongs to it");
+	assert.equal(delegationPackageForSource(source("local", join(manifest("own-package", JSON.stringify({ name: "pi-tachikoma" })), "nested"))), "cockpit", "a file below the renamed package belongs to it");
+	assert.equal(delegationPackageForSource(source("local", manifest("previous-install", JSON.stringify({ name: "pi-cockpit" })))), "cockpit");
 	// A parent's name cannot confer ownership once a nearer manifest names something else or cannot be read.
 	const outer = manifest("pi-herdr-agents-outer", JSON.stringify({ name: "pi-herdr-agents" }));
 	mkdirSync(join(outer, "inner"));
@@ -157,6 +160,7 @@ test("the user is told once which package to remove, and sessions without a UI a
 	gate.prompt();
 	gate.prompt();
 	assert.equal(gate.notifications.length, 1);
+	assert.match(gate.notifications[0], /^pi-tachikoma provides its own agent tools/);
 	assert.match(gate.notifications[0], /pi-herdr-agents/);
 	assert.match(gate.notifications[0], /@tintinweb\/pi-subagents/);
 	assert.match(gate.notifications[0], /settings\.json/);
@@ -200,7 +204,7 @@ export default function (extensionApi) {
 }`);
 		sources.push(entry);
 	}
-	writeFileSync(join(harness.directory, "package.json"), JSON.stringify({ name: "pi-cockpit", type: "module" }));
+	writeFileSync(join(harness.directory, "package.json"), JSON.stringify({ name: "pi-tachikoma", type: "module" }));
 	sources.push(fileURLToPath(harness.copyExtension("agents.ts", "agents.ts")));
 	const settingsManager = sdk.SettingsManager.inMemory();
 	const agentDirectory = join(harness.directory, "empty-agent-dir");

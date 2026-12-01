@@ -135,7 +135,7 @@ export function readLaunch(path: string): HerdrLaunch {
 		|| ["ownerSessionId", "binding", "resourceName"].some((key) => value[key] !== undefined && (typeof value[key] !== "string" || !value[key]))
 		|| (value.team !== undefined && !isTeamContext(value.team))
 		|| ["systemPromptFile", "inboxFile"].some((key) => value[key] !== undefined && (typeof value[key] !== "string" || !isAbsolute(value[key])))) {
-		throw new Error("Invalid pi-cockpit Core launch artifact");
+		throw new Error("Invalid pi-tachikoma Core launch artifact");
 	}
 	return value as unknown as HerdrLaunch;
 }
