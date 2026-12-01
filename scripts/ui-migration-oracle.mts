@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseDiff, type ParsedDiff } from "../src/terminal-ui/diff/model.ts";
+import { parseDiff, type ParsedDiff } from "../src/transcript/diff/model.ts";
 
 export const UPSTREAM_COMMIT = "c3062946d10a36a090be4c9afbd574dd8090a285";
 export const UPSTREAM_REPOSITORY = "https://github.com/FammasMaz/pi-cc-tools";

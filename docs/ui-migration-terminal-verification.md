@@ -1,19 +1,29 @@
 # 终端 UI 迁移：开发分支验证记录
 
-本文记录开发分支的结果：[真实 CLI/PTY](ui-migration-pty.md) 单列进程、键盘及屏幕证据；以下区分上游观测、组件/SDK 和全量回归。均不代表已执行[线上切换](ui-migration-cutover.md)。
+本文记录开发分支的结果：[真实 CLI/PTY](ui-migration-pty.md) 单列进程、键盘及屏幕证据；以下区分上游观测、组件/SDK 和全量回归。均不代表已执行[线上切换](ui-migration-cutover.md)。下文的路径与入口名称按当前 checkout 书写；历史测量值不因改名而更新。
+
+## `transcript` 入口改名后复验
+
+- 根会话环境的完整 `npm test`：**837/837 通过，0 失败、0 跳过、0 取消，退出码 0**；两个 HUD standalone 均通过。完成回执确认测试工作区为改名后的开发 checkout，且未携带子进程启动标记；总用时约 28 分 23 秒。
+- `npm run typecheck`：分别使用 Pi 1.6.1 和 1.7.0 SDK，均通过。
+- `npm pack --dry-run`：包内六个扩展文件与 `pi.extensions` 一致，包含 `extensions/transcript.ts`，无旧入口或转发文件。
+- Pi 1.7.0 SDK：显式文件路径在冷启动和 reload 时都只加载 `transcript.ts`。Pi 1.6.1、1.7.0 的包过滤行为一致：只包含新路径时加载一个入口，只排除新路径时加载其余五个；只排除旧路径会加载全部六个。
+- Pi 1.6.1 和 1.7.0 均以改名后的包运行 `scripts/check-ui-migration.mts --run`：print、RPC、普通/全屏 PTY、工具分组与 Workflow `/reload` 均通过。
+
+**全量测试应从根会话运行。** 如果测试进程继承了 `PI_CONTEXT_METER_CORE_CHILD`，Agent 扩展会按设计跳过注册：`/agents` 输出为空，依赖 `Agent`、`Workflow` 的包测试也会失败。Pi 1.7.0 对照复验中，保留该标记时上述四项均失败，仅从测试进程环境移除它后四项均通过。无需修改已运行的会话、生产设置或子进程保护。
 
 ## 离线基准、原生工具与专属卡片
 
 | 检查 | 结果与边界 |
 | --- | --- |
-| 原生卡片与完整包加载 | Pi **1.6.1、1.7.0 各 17/17**：`tests/agents/in-process/conversation-cards.test.mts` 的 13 项与 `tests/terminal-ui/package-integration.test.mts` 的 4 项。实际调用 `InteractiveMode.getRegisteredToolDefinition()`，分别以 `agents`、`terminal-ui` 先加载。覆盖没有 render 方法的 truthy 定义、委托 renderer、历史通知、print 自定义执行器与 `read`/`bash` 许可。不是图形终端目测。 |
-| 原生执行 | `tests/terminal-ui/tool-execution.test.mts` **11/11**，本机两个 Pi 都可发现。覆盖运行时中文/空格 cwd、Bash 信号/进度/第五个参数、可选 `displaySummary`、原生元数据和文件历史快照；不扩大 active tools。 |
-| 固定上游 `parseDiff` | `tests/terminal-ui/migration-oracle.test.mts` **3/3**。默认只读取签入的 JSON，清空 `PATH` 仍能运行；显式重放核对上游提交、函数源码哈希和 `diff` 版本。固定的两处改动输出 **9 行，+2/−2**。没有将这个单一输入用作所有 diff 行为等价的证明。 |
-| 耗时文案与点击容差 | `tests/terminal-ui/display-oracle.test.mts` **3/3**。`125000ms` 显示为 `2m 5s`；在按下点一格内移动不触发拖选，释放映射回按下坐标，超出一格则保留原生拖动。两份离线基准合跑 **6/6**，并分别在固定上游重放。 |
+| 原生卡片与完整包加载 | Pi **1.6.1、1.7.0 各 17/17**：`tests/agents/in-process/conversation-cards.test.mts` 的 13 项与 `tests/transcript/package-integration.test.mts` 的 4 项。实际调用 `InteractiveMode.getRegisteredToolDefinition()`，分别以 `agents`、`transcript` 先加载。覆盖没有 render 方法的 truthy 定义、委托 renderer、历史通知、print 自定义执行器与 `read`/`bash` 许可。不是图形终端目测。 |
+| 原生执行 | `tests/transcript/tool-execution.test.mts` **11/11**，本机两个 Pi 都可发现。覆盖运行时中文/空格 cwd、Bash 信号/进度/第五个参数、可选 `displaySummary`、原生元数据和文件历史快照；不扩大 active tools。 |
+| 固定上游 `parseDiff` | `tests/transcript/migration-oracle.test.mts` **3/3**。默认只读取签入的 JSON，清空 `PATH` 仍能运行；显式重放核对上游提交、函数源码哈希和 `diff` 版本。固定的两处改动输出 **9 行，+2/−2**。没有将这个单一输入用作所有 diff 行为等价的证明。 |
+| 耗时文案与点击容差 | `tests/transcript/display-oracle.test.mts` **3/3**。`125000ms` 显示为 `2m 5s`；在按下点一格内移动不触发拖选，释放映射回按下坐标，超出一格则保留原生拖动。两份离线基准合跑 **6/6**，并分别在固定上游重放。 |
 
 ```sh
-node --experimental-strip-types --test tests/agents/in-process/conversation-cards.test.mts tests/terminal-ui/package-integration.test.mts
-node --experimental-strip-types --test tests/terminal-ui/tool-execution.test.mts tests/terminal-ui/migration-oracle.test.mts
+node --experimental-strip-types --test tests/agents/in-process/conversation-cards.test.mts tests/transcript/package-integration.test.mts
+node --experimental-strip-types --test tests/transcript/tool-execution.test.mts tests/transcript/migration-oracle.test.mts
 node --experimental-strip-types scripts/ui-migration-oracle.mts --verify
 node --experimental-strip-types scripts/ui-migration-display-oracle.mts --verify
 # 仅在需要重新执行固定上游时，传入其实际 checkout：
@@ -27,10 +37,10 @@ node --experimental-strip-types scripts/ui-migration-display-oracle.mts --upstre
 
 | 计划项 | 可复核的测试与边界 |
 | --- | --- |
-| CC-02、CC-11：非内置工具与缓存 | [工具 renderer](../tests/terminal-ui/tool-renderers.test.mts) 和[工具组](../tests/terminal-ui/tool-group.test.mts)检查普通/自定义行、partial→final 和尺寸/状态失效，不把测试数据当作真实远端 MCP 服务。 |
-| CC-04、CC-08：思考、消息与 Markdown | [Thinking](../tests/terminal-ui/thinking.test.mts)、[消息](../tests/terminal-ui/messages.test.mts)、[数学标记](../tests/terminal-ui/math.test.mts)验证显示模式、早停、代码围栏与只改显示不改模型历史。图片协议另有下文的设备限制。 |
-| CC-05～07：diff、Shell 与 intent | [diff 数据](../tests/terminal-ui/diff-model.test.mts)和[布局](../tests/terminal-ui/diff-layout.test.mts)验证历史内容与横竖布局；[Shell 文件操作识别](../tests/terminal-ui/bash-file-edit.test.mts)、[本地 intent](../tests/terminal-ui/bash-intent.test.mts)和[会话输入](../tests/terminal-ui/session-inputs.test.mts)验证保守识别、降级及 RTK 关联。没有在 Windows 上冒充 Apple 模型执行。 |
-| CC-10、CC-13：主题、配置与入口 | [调色板](../tests/terminal-ui/palette.test.mts)、[终端焦点](../tests/terminal-ui/terminal-theme.test.mts)与[配置](../tests/terminal-ui/preferences.test.mts)验证优先级、托管和恢复；[真实包注册](../tests/terminal-ui/package-integration.test.mts)检查六入口和单一快捷键。配置实际触发主题切换见 [PTY 记录](ui-migration-pty.md)。 |
+| CC-02、CC-11：非内置工具与缓存 | [工具 renderer](../tests/transcript/tool-renderers.test.mts) 和[工具组](../tests/transcript/tool-group.test.mts)检查普通/自定义行、partial→final 和尺寸/状态失效，不把测试数据当作真实远端 MCP 服务。 |
+| CC-04、CC-08：思考、消息与 Markdown | [Thinking](../tests/transcript/thinking.test.mts)、[消息](../tests/transcript/messages.test.mts)、[数学标记](../tests/transcript/math.test.mts)验证显示模式、早停、代码围栏与只改显示不改模型历史。图片协议另有下文的设备限制。 |
+| CC-05～07：diff、Shell 与 intent | [diff 数据](../tests/transcript/diff-model.test.mts)和[布局](../tests/transcript/diff-layout.test.mts)验证历史内容与横竖布局；[Shell 文件操作识别](../tests/transcript/bash-file-edit.test.mts)、[本地 intent](../tests/transcript/bash-intent.test.mts)和[会话输入](../tests/transcript/session-inputs.test.mts)验证保守识别、降级及 RTK 关联。没有在 Windows 上冒充 Apple 模型执行。 |
+| CC-10、CC-13：主题、配置与入口 | [调色板](../tests/transcript/palette.test.mts)、[终端焦点](../tests/transcript/terminal-theme.test.mts)与[配置](../tests/transcript/preferences.test.mts)验证优先级、托管和恢复；[真实包注册](../tests/transcript/package-integration.test.mts)检查六入口和单一快捷键。配置实际触发主题切换见 [PTY 记录](ui-migration-pty.md)。 |
 
 ## 全屏鼠标、复制与行生命周期（CC-03/04/09/11）
 
@@ -40,15 +50,15 @@ node --experimental-strip-types scripts/ui-migration-display-oracle.mts --upstre
 - `session-inputs.test.mts` 通过真实临时目录验证延迟创建 `.pi`、原子替换、无关文件和销毁后的 debounce；RTK 消息只关联本会话的命令，重载后保留其他通知处理器。Pi 1.7.0，与新增全屏根用例所在的 `host-chat.test.mts` 合跑 **12/12**。
 
 ```sh
-node --experimental-strip-types --test tests/terminal-ui/host-chat.test.mts tests/terminal-ui/tool-group.test.mts
-node --experimental-strip-types --test tests/terminal-ui/fullscreen-selection.test.mts tests/terminal-ui/session-inputs.test.mts
+node --experimental-strip-types --test tests/transcript/host-chat.test.mts tests/transcript/tool-group.test.mts
+node --experimental-strip-types --test tests/transcript/fullscreen-selection.test.mts tests/transcript/session-inputs.test.mts
 ```
 
 ## 工具预览、工作状态和工作区
 
 | 验收项 | 已观察到什么 | 证据 |
 | --- | --- | --- |
-| CC-01/08/12 | `read` 与 `grep` 遵守会话预览行数；`ls` 的末尾树枝或剩余项提示落在正确位置。复制文件名不带树枝和图标。SDK 的无结果消息不被数成一个匹配；无文本块与合法的空文本块分别显示。显示层不改原始结果。 | `tests/terminal-ui/tool-renderers.test.mts` 在 Pi 1.6.1、1.7.0 各 **13/13**；该文件还覆盖历史 diff、重绘失效和专属卡片委托。 |
+| CC-01/08/12 | `read` 与 `grep` 遵守会话预览行数；`ls` 的末尾树枝或剩余项提示落在正确位置。复制文件名不带树枝和图标。SDK 的无结果消息不被数成一个匹配；无文本块与合法的空文本块分别显示。显示层不改原始结果。 | `tests/transcript/tool-renderers.test.mts` 在 Pi 1.6.1、1.7.0 各 **13/13**；该文件还覆盖历史 diff、重绘失效和专属卡片委托。 |
 | SP-01～04 | 增量 token 与最终 usage 对齐；过期计时器不影响新会话；动态指示器可与既有 HUD 共存，独立状态报告避让官方 Herdr 集成。 | `tests/activity/*.test.mts`、`tests/hud/*.test.mts` 和两个 HUD standalone。状态适配与屏幕绘制各有独立证据；不据此推断实际 Herdr GUI。 |
 | WT-01～05 | 面板、历史卡片与对话共用 workspace 信息；实际临时 Git 仓库区分干净、有改动和新增提交。取消切换不改活动工作区，含中文及空格的目录可保留。Workflow 的展示标签与模型返回值各自独立。 | `tests/agents/core/worktree.test.mts`，`tests/agents/presentation/worktree-{view,ui,agent-surfaces}.test.mts`，另见 [Workflow 验证记录](ui-migration-workflow-verification.md)。不自动提交、合并、推送或强制删除。 |
 
@@ -102,8 +112,8 @@ Pi 1.6.1、1.7.0 各通过 **46/46 项定向回归**和严格类型检查。实�
 
 ```sh
 node --experimental-strip-types --test --test-reporter=tap --test-concurrency=2 \
-  tests/terminal-ui/host-chat.test.mts tests/terminal-ui/host-read-images.test.mts \
-  tests/terminal-ui/tool-group.test.mts tests/terminal-ui/host-editor.test.mts
+  tests/transcript/host-chat.test.mts tests/transcript/host-read-images.test.mts \
+  tests/transcript/tool-group.test.mts tests/transcript/host-editor.test.mts
 npm run typecheck
 ```
 

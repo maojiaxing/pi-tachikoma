@@ -34,7 +34,7 @@
       "./extensions/footer.ts",
       "./extensions/agents.ts",
       "./extensions/command-aliases.ts",
-      "./extensions/terminal-ui.ts",
+      "./extensions/transcript.ts",
       "./extensions/spinner.ts"
     ]
   },

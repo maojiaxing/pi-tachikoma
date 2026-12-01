@@ -27,7 +27,7 @@ function themeColor(theme: ActivityTheme | undefined, key: string, fallback: str
 export function resolveActivityPalette(settings: SpinnerSettings, theme?: ActivityTheme): ActivityPalette {
 	const glyph = themeColor(theme, "accent", "accent", DEFAULT_VERB_COLOR);
 	// terminalTheme is independent of adaptation. The spinner never switches the global theme;
-	// terminal-ui owns that preference, and its current theme is what this snapshot reflects.
+	// transcript owns that preference, and its current theme is what this snapshot reflects.
 	if (!settings.adaptive) return { verb: DEFAULT_VERB_COLOR, status: DEFAULT_STATUS_COLOR, glyph };
 	return { verb: themeColor(theme, settings.verbColor, "accent", DEFAULT_VERB_COLOR), status: themeColor(theme, settings.statusColor, "muted", DEFAULT_STATUS_COLOR), glyph };
 }

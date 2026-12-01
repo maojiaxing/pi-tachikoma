@@ -4,7 +4,7 @@
 
 本次范围包含用户连续补充的四项：`pi-claude-code-ui`、它的 `spinner.ts`、`pi-subagents` 的 worktree 展示、Workflow UI。以保留功能、合理重构为目标。后两项以本地已有的 `@tintinweb/pi-subagents` 为源；不是 npm 上另一个同名的 `pi-subagents`。
 
-按最新范围调整：对话与终端界面入口命名为 `extensions/terminal-ui.ts`，实现放在 `src/terminal-ui/`；目标核心目录统一用 `core/`。`/cc-tools`、`/cc-theme`、`/cc-spinner` 及其子命令不迁移，只保留对应配置项。下文的功能保留与验收均以这三项约束为准。
+按最新范围调整：对话与终端界面入口命名为 `extensions/transcript.ts`，实现放在 `src/transcript/`；目标核心目录统一用 `core/`。`/cc-tools`、`/cc-theme`、`/cc-spinner` 及其子命令不迁移，只保留对应配置项。下文的功能保留与验收均以这三项约束为准。
 
 ## 1. 基线与迁移策略
 
@@ -27,17 +27,17 @@ Pi 1.6.1 是已核验基线，不等同于已经验证所有 `peerDependencies: 
 
 | 能力 | 必须保留的行为 | 目标模块 |
 | --- | --- | --- |
-| 工具行 | 七个内置工具、MCP/OpenAI 风格和普通自定义工具；pending/partial/success/error；稳定参数摘要、耗时与行数 | `terminal-ui/tools` |
-| 工具分组 | 连续调用一句话摘要、运行中调用、失败计数、展开、thinking 消失后的重新合组；edit/write/apply_patch 的分组例外 | `terminal-ui/groups` |
-| Diff | edit/write/apply_patch、多个 edits、词级高亮、统一/并排布局、ANSI/宽字符折行、窄屏退化、历史会话重放 | `terminal-ui/diff` |
-| Bash | 命令摘要、输出模式、model/local/off 标签、RTK 标记、实际文件修改的前后快照和 diff | `terminal-ui/tools`、`terminal-ui/bash` |
-| 消息 | `❯` 用户提示、assistant/thinking 样式、代码框、数学 Unicode、图片展开、Magic Context 显示清理 | `terminal-ui/messages` |
-| Thinking | live/full/latest、计时、早停、历史恢复；显示变化不删模型上下文 | `terminal-ui/thinking` |
-| 鼠标/复制 | fullscreen 点击展开、hover、点击后位置稳定、拖拽选择、复制排除装饰与额外缩进 | `terminal-ui/interaction` |
-| 主题 | 三种工具背景、终端 system 主题、焦点回归重新取色、恢复前一主题、显式 diff 覆盖 | `terminal-ui/theme` |
+| 工具行 | 七个内置工具、MCP/OpenAI 风格和普通自定义工具；pending/partial/success/error；稳定参数摘要、耗时与行数 | `transcript/tools` |
+| 工具分组 | 连续调用一句话摘要、运行中调用、失败计数、展开、thinking 消失后的重新合组；edit/write/apply_patch 的分组例外 | `transcript/groups` |
+| Diff | edit/write/apply_patch、多个 edits、词级高亮、统一/并排布局、ANSI/宽字符折行、窄屏退化、历史会话重放 | `transcript/diff` |
+| Bash | 命令摘要、输出模式、model/local/off 标签、RTK 标记、实际文件修改的前后快照和 diff | `transcript/tools`、`transcript/bash` |
+| 消息 | `❯` 用户提示、assistant/thinking 样式、代码框、数学 Unicode、图片展开、Magic Context 显示清理 | `transcript/messages` |
+| Thinking | live/full/latest、计时、早停、历史恢复；显示变化不删模型上下文 | `transcript/thinking` |
+| 鼠标/复制 | fullscreen 点击展开、hover、点击后位置稳定、拖拽选择、复制排除装饰与额外缩进 | `transcript/interaction` |
+| 主题 | 三种工具背景、终端 system 主题、焦点回归重新取色、恢复前一主题、显式 diff 覆盖 | `transcript/theme` |
 | Spinner | 动画帧、动词、实际工具/agent 活动、thinking 状态、平滑 token 估计、最终 usage、耗时与完成提示 | `activity` |
 | Herdr 状态 | 原 spinner 的 session/working/idle 报告；官方集成存在时不重复报告；以 `agent_settled` 判定真正空闲 | `activity/herdr-state` |
-| 配置 | 保留原配置键、取值、默认值及读取优先级，通过 settings 文件配置；不注册三个 `/cc-*` 命令 | `terminal-ui/preferences`、`activity` |
+| 配置 | 保留原配置键、取值、默认值及读取优先级，通过 settings 文件配置；不注册三个 `/cc-*` 命令 | `transcript/preferences`、`activity` |
 | 展开快捷键 | Ctrl+O 与 Ctrl+Shift+O 的工具输出展开交互 | Pi 原生快捷键与 UI 注册函数 |
 | Agent | 本项目 Agent 和上游历史 Agent 结果展示，后台启动、完成、失败、停止、达到轮次限制、使用统计 | `agents/presentation` |
 | Worktree | isolation 标签、所在工作区/分支、保留/删除结果、完成后访问工作的提示 | `agents/presentation/worktree` |
@@ -47,15 +47,15 @@ Pi 1.6.1 是已核验基线，不等同于已经验证所有 `peerDependencies: 
 
 ## 3. 模块与依赖方向
 
-新增 `terminal-ui.ts` 与 `spinner.ts` 两个可独立启停的薄入口，保留本项目现有四个入口。`terminal-ui` 表达消息、工具、主题与鼠标交互的整体职责；第三方包名仅用于来源记录。实施时将两个入口加入 `package.json` 的 `pi.extensions`：
+新增 `transcript.ts` 与 `spinner.ts` 两个可独立启停的薄入口，保留本项目现有四个入口。`transcript` 是查找根对话展示的入口；编辑器、主题、鼠标交互和 print/RPC 所用的原生工具契约仍由同一实现负责，并非都属于对话记录。第三方包名仅用于来源记录。实施时将两个入口加入 `package.json` 的 `pi.extensions`：
 
 ```text
 extensions/
-  terminal-ui.ts            消息、工具、diff、主题与终端交互
+  transcript.ts            消息、工具、diff、主题与终端交互
   spinner.ts                活动状态；允许独立加载
 src/
   presentation.ts           装配对话 UI 与 cockpit 工具展示策略
-  terminal-ui/
+  transcript/
     register.ts             注册工具、展开快捷键、生命周期
     session.ts              当前 TUI 会话的状态和资源所有权
     preferences.ts          配置解析、有效快照、缓存失效及必要状态写回
@@ -107,13 +107,13 @@ src/
 ```mermaid
 flowchart TB
   Entry[extensions 薄入口] --> Root[装配与展示策略]
-  Root --> TerminalUI[终端界面]
+  Root --> Transcript[根对话展示与终端集成]
   Root --> Activity[Spinner]
   Root --> AgentViews[Agent / Worktree / Workflow 展示]
   AgentViews --> Views[只读 View 与控制接口]
   Views --> Suite[现有 AgentSuite / WorkflowSuite]
   Suite --> Core[执行器 / Git 生命周期 / Journal]
-  TerminalUI --> Host[Pi 官方接口 / 隔离的私有适配]
+  Transcript --> Host[Pi 官方接口 / 隔离的私有适配]
   Activity --> Host
   AgentViews --> Host
 ```
@@ -188,7 +188,7 @@ Pi 1.6.1 已有 `registerToolRenderer`，可以按工具名选择 renderer，且
 
 ### 5.3 仍需要私有适配的部分
 
-分组需要重排 chat children；click/hover/reveal、fullscreen 复制选择、用户/assistant 容器、图片折叠等也涉及宿主内部。将这些集中到 `terminal-ui/pi`：按目标类检查能力、记录补丁顺序、暴露小型安装/绑定/释放接口。
+分组需要重排 chat children；click/hover/reveal、fullscreen 复制选择、用户/assistant 容器、图片折叠等也涉及宿主内部。将这些集中到 `transcript/pi`：按目标类检查能力、记录补丁顺序、暴露小型安装/绑定/释放接口。
 
 特别保持 `updateDisplay` 的包装顺序与防重入、父容器追踪先于分组、渲染缓存清理前后时序。不能一并改名、换算法、调整顺序。某一私有能力缺失时只降级对应特性并报告一次，不能静默宣布完整兼容。
 
@@ -328,7 +328,7 @@ Review changed files and verify findings
 
 ## 10. 完成与切换条件
 
-完成标准是“保留范围内的原功能矩阵 + 本项目已有行为 + 新 UI 数据/动作”同时通过，并确认三个 `/cc-*` 命令没有注册、对应配置有效。入口使用 `terminal-ui.ts`，核心目录使用 `core/`；不以文件拆短或 TypeScript 编译通过代替行为验收。
+完成标准是“保留范围内的原功能矩阵 + 本项目已有行为 + 新 UI 数据/动作”同时通过，并确认三个 `/cc-*` 命令没有注册、对应配置有效。入口使用 `transcript.ts`，核心目录使用 `core/`；不以文件拆短或 TypeScript 编译通过代替行为验收。
 
 新入口开发时不激活线上安装。全部验证后，准备删除旧 npm 扩展引用、启用新入口的精确配置差异与备份；首切换使用**完整重启**。旧包已装的 prototype patch 不会因为 `/reload` 就自动消失，两个实现共同运行也不作为支持状态。
 

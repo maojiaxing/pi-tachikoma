@@ -23,7 +23,7 @@ type Message = { role?: string; content?: unknown };
 const prompt = (name: Case) => `UI_CHECK_${name}`;
 const reply = (name: Case) => `OBSERVED_${name}_ANSWER`;
 const result = (name: Case) => `NATIVE_${name}_RESULT`;
-const entries = ["context-meter", "footer", "agents", "command-aliases", "terminal-ui", "spinner"].map(s => `./extensions/${s}.ts`);
+const entries = ["context-meter", "footer", "agents", "command-aliases", "transcript", "spinner"].map(s => `./extensions/${s}.ts`);
 const json = (path: string, value: unknown) => writeFileSync(path, JSON.stringify(value, null, 2) + "\n", { flag: "wx" });
 const messageText = (m: Message): string => typeof m.content === "string" ? m.content : Array.isArray(m.content)
 	? m.content.map(v => v && typeof v === "object" && typeof v.text === "string" ? v.text : "").join("") : "";

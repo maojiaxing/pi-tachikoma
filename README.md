@@ -18,7 +18,9 @@ Track context, dispatch agents, and follow jobs to the finish line—all from yo
 
 ### Conversation and activity display
 
-`extensions/terminal-ui.ts` adds compact tool rows, grouped calls, file diffs, and a `❯` prompt marker to the root TUI. Use Pi’s normal tool expansion shortcut (`Ctrl+O` by default); `Ctrl+Shift+O` toggles the extra output limit for expanded tools. Open a `read` image to see it at the current display width. The separate `extensions/spinner.ts` entry shows working status on the left of the input border while the HUD keeps the context meter on the right.
+`extensions/transcript.ts` adds compact tool rows, grouped calls, file diffs, and a `❯` prompt marker to the root TUI. Use Pi’s normal tool expansion shortcut (`Ctrl+O` by default); `Ctrl+Shift+O` toggles the extra output limit for expanded tools. Open a `read` image to see it at the current display width. The separate `extensions/spinner.ts` entry shows working status on the left of the input border while the HUD keeps the context meter on the right.
+
+**Upgrading from `extensions/terminal-ui.ts`?** The old entry has been removed. If you load the full package without path filters, no change is needed. In explicit extension paths, CLI arguments, and package include or exclude rules, replace `extensions/terminal-ui.ts` with `extensions/transcript.ts`. In particular, update an exclusion if you want the extension to stay disabled.
 
 Configure the display in `settings.json`. Live tool previews and Bash command preview lines are off by default. `bashIntent` defaults to `"model"`, which adds an optional `displaySummary` to the Bash tool; use `"off"` to keep the plain Bash schema. Reload Pi after changing this setting. RPC and print sessions keep the tool contract without installing terminal presentation. See the [terminal verification record](docs/ui-migration-terminal-verification.md) for tested versions and remaining platform checks. If you already load `pi-claude-code-ui`, review the [cutover and rollback checklist](docs/ui-migration-cutover.md) before switching; don't load both UI packages together.
 

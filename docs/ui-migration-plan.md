@@ -15,7 +15,7 @@
 
 开发只在 `pi-cockpit-dev` 的 `feature/unified-subagents` 分支进行，不直接改正在加载的 `~/.pi/agent/extensions/pi-cockpit`。不覆盖已有未跟踪的 `docs/eli5-pi-subagents-cc-ui.html`。
 
-入口与目录按新命名实施：`extensions/terminal-ui.ts` → `src/terminal-ui/`，`extensions/spinner.ts` → `src/activity/`；当前 `src/agents/domain/` 整体迁为 `src/agents/core/`，下文核心文件均使用目标路径。`/cc-tools`、`/cc-theme`、`/cc-spinner` 及其子命令不迁入，只保留配置项；不增加同义命令。
+入口与目录按新命名实施：`extensions/transcript.ts` → `src/transcript/`，`extensions/spinner.ts` → `src/activity/`；当前 `src/agents/domain/` 整体迁为 `src/agents/core/`，下文核心文件均使用目标路径。`/cc-tools`、`/cc-theme`、`/cc-spinner` 及其子命令不迁入，只保留配置项；不增加同义命令。
 
 下列阶段保留原先约定的工作与通过条件，不表示每个条目均已通过。并行任务最多同时三个，模型使用 `aether-codex/gpt-6.1-sol`；装配、共享类型和补丁顺序由同一负责人协调。
 
@@ -95,7 +95,7 @@ M3 + M4 + M6 → M7 组合验收 → M8 切换
 
 工作：
 
-- 增加 `extensions/terminal-ui.ts` 和 `src/presentation.ts` 装配，配置 Agent/Workflow/Worktree 的展示归属；实现归入 `src/terminal-ui/`。开发验证使用隔离入口，M7 前将新入口纳入待发布 package 清单。
+- 增加 `extensions/transcript.ts` 和 `src/presentation.ts` 装配，配置 Agent/Workflow/Worktree 的展示归属；实现归入 `src/transcript/`。开发验证使用隔离入口，M7 前将新入口纳入待发布 package 清单。
 - 用 `registerToolRenderer` 接管第三方工具的显示；验证晚出现的 MCP 工具、已恢复的历史行和两种入口加载顺序。
 - 移除依赖 `getAllTools().execute` 的无效重注册；保留工具原始执行语义与工具来源信息。
 - 按目标类/方法划分私有适配，记录安装顺序；补丁记录持有原始函数和最新委托，不持有过期 context。
@@ -114,7 +114,7 @@ M3 + M4 + M6 → M7 组合验收 → M8 切换
 
 - 增加独立薄入口 `extensions/spinner.ts`，拆出状态 reducer、token 计数、ease、动词/活动描述、主题和 Pi indicator 接线。
 - 首先移植现有动画与完成计时，再对 `setWorkingIndicator` 做等价试验；raw ANSI 或生命周期不同的部分继续以局部兼容实现，不做全局 Loader 替换。
-- 与 context meter、prompt editor 和 footer 组合测试，覆盖只启用 spinner、只启用 terminal-ui 和完整启用。
+- 与 context meter、prompt editor 和 footer 组合测试，覆盖只启用 spinner、只启用 transcript 和完整启用。
 - 保留 Herdr session ref、序号/串行报告、官方集成检测、working/idle 归属；socket 关闭、重试与卸载清理要有边界测试。
 - 保留 macOS local intent helper 的缓存/失败回退；不从每帧绘制调用模型或编译器。
 
@@ -185,7 +185,7 @@ npm pack --dry-run
 
 默认测试只使用临时目录和确定性本地数据，不需要账户付费模型。macOS Apple Intelligence、终端实际 clipboard/图片协议、真实 Herdr GUI 单列环境验收；未运行就写未验证，不用 mock 通过替代。
 
-包内容检查包括新增依赖、所有 `.ts` 动态导入、local helper 资源、[第三方声明](../THIRD-PARTY-NOTICES.md)；确保导入路径不指向临时 checkout 或本机 `~/.pi/agent/npm/node_modules`。`package.json` 的 `pi.extensions` 纳入 `./extensions/terminal-ui.ts` 和 `./extensions/spinner.ts`，保留原四个入口；核心模块与测试均指向 `core/`。命令注册表、自动补全和通知不得残留三个旧命令入口或操作建议。
+包内容检查包括新增依赖、所有 `.ts` 动态导入、local helper 资源、[第三方声明](../THIRD-PARTY-NOTICES.md)；确保导入路径不指向临时 checkout 或本机 `~/.pi/agent/npm/node_modules`。`package.json` 的 `pi.extensions` 纳入 `./extensions/transcript.ts` 和 `./extensions/spinner.ts`，保留原四个入口；核心模块与测试均指向 `core/`。命令注册表、自动补全和通知不得残留三个旧命令入口或操作建议。
 
 ### M8 切换步骤
 
@@ -193,7 +193,7 @@ npm pack --dry-run
 
 1. 在工作副本中完成所有文件、文档和验收报告，准备可审阅的配置差异。
 2. 备份实际设置；识别旧扩展可能来自 `packages` 字符串/对象过滤、显式路径及手工 extensions，不只匹配一个 npm 字符串。
-3. 更新安装副本与依赖，去掉旧 `pi-claude-code-ui` 两个入口来源，启用 `terminal-ui.ts` 与 `spinner.ts`。保留用户原配置键和其他包；使用文档说明文件配置与生效方式，不保留三个 `/cc-*` 命令。
+3. 更新安装副本与依赖，去掉旧 `pi-claude-code-ui` 两个入口来源，启用 `transcript.ts` 与 `spinner.ts`。保留用户原配置键和其他包；使用文档说明文件配置与生效方式，不保留三个 `/cc-*` 命令。
 4. 完整退出并重启 Pi，确认只有一套渲染器/指示器。旧 prototype 已驻留的会话不以 `/reload` 作为首切换方式。
 5. 核对基本工作流，保留回退操作：恢复原包配置/安装版本并再次重启。这里描述的是放行后的操作，不是已经执行的变更。
 
@@ -216,7 +216,7 @@ npm pack --dry-run
 | CC-13 | 仅配置、不迁移命令 | 三个 `/cc-*` 命令未注册，无对应补全/通知引导；旧键及默认值有效；配置文件修改/reload 生效；展开快捷键、Workflow/Worktree 命令保持 |
 | SP-01 | 状态与 token | text/thinking/toolcall delta、final usage、不倒退/重复累计、并行工具 |
 | SP-02 | 生命周期 | completion 保留、stale ctx、无活动时零计时器、root/child 隔离 |
-| SP-03 | HUD 与独立加载 | 左状态/右 meter、长中文、宽度 1–160、只启用 spinner/只启用 terminal-ui |
+| SP-03 | HUD 与独立加载 | 左状态/右 meter、长中文、宽度 1–160、只启用 spinner/只启用 transcript |
 | SP-04 | Herdr | 官方集成避让、正确 session ref、序号、断连、settled 后 idle |
 | WT-01 | 信息一致 | 标签、详情、通知来自同一 worktree 记录 |
 | WT-02 | 保留/清理 | dirty/新提交 retained；干净可清理；不自动提交 |
@@ -242,5 +242,5 @@ npm pack --dry-run
 - 没有 `.ts` 外链到临时源库、未声明的运行时依赖、无限缓存或 render 内 I/O。
 - 只对修改关联的场景补测；无关业务模块不顺手重写。
 - 组合切换之前运行完整回归和真实终端检查；保留明确的未验证环境记录。
-- 最终入口 `terminal-ui.ts` / `spinner.ts` 是薄装配，核心源码与测试位于 `core/`；`index.ts` 的大闭包、spinner 顶层副作用、旧双包 renderer 桥均已退出运行路径。
+- 最终入口 `transcript.ts` / `spinner.ts` 是薄装配，核心源码与测试位于 `core/`；`index.ts` 的大闭包、spinner 顶层副作用、旧双包 renderer 桥均已退出运行路径。
 - 三个 `/cc-*` 命令、补全与引导已去除，对应配置项保持可用；所有文档、示例、包清单和验收条目使用一致的目标命名。

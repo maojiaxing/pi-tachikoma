@@ -30,7 +30,7 @@ const SHARED = /^src\/shared\//;
 const CONTRACTS = /^src\/agents\/contracts\.ts$/;
 const SETTINGS = /^src\/agents\/settings\.ts$/;
 const CORE = /^src\/agents\/core\//;
-const TERMINAL_UI = /^src\/terminal-ui\//;
+const TRANSCRIPT = /^src\/transcript\//;
 const ACTIVITY = /^src\/activity\//;
 const AGENT_VIEWS = /^src\/agents\/presentation\//;
 const WORKTREE_VIEW = /^src\/agents\/presentation\/worktree\//;
@@ -44,8 +44,8 @@ const TOOLS = /^src\/agents\/tools\//;
 const LAYER_RULES: LayerRule[] = [
 	{ layer: "entry", matches: /^extensions\//, mayImport: [/^src\//] },
 	{ layer: "shared", matches: SHARED, mayImport: [SHARED] },
-	{ layer: "presentation assembly", matches: /^src\/presentation\.ts$/, mayImport: [TERMINAL_UI] },
-	{ layer: "terminal ui", matches: TERMINAL_UI, mayImport: [TERMINAL_UI, SHARED] },
+	{ layer: "presentation assembly", matches: /^src\/presentation\.ts$/, mayImport: [TRANSCRIPT] },
+	{ layer: "transcript", matches: TRANSCRIPT, mayImport: [TRANSCRIPT, SHARED] },
 	{ layer: "activity", matches: ACTIVITY, mayImport: [ACTIVITY, SHARED] },
 	{ layer: "agent presentation", matches: AGENT_VIEWS, mayImport: [AGENT_VIEWS, CORE, CONTRACTS, WORKFLOW_SUITE, SHARED] },
 	{ layer: "hud", matches: /^src\/hud\//, mayImport: [/^src\/hud\//, SHARED] },

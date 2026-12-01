@@ -13,7 +13,7 @@
 
 GitHub 直连曾失败；本次依据本地 checkout。已安装 `pi-claude-code-ui` 包也是 1.0.114，但其 Shiki 依赖版本与源库 lock 不同，不混为一个环境。
 
-以下引用描述**迁移前源码**（Cockpit `abab09a`）。当时存在的 `src/agents/domain/` 在开发分支已更名为 `src/agents/core/`；链接使用现路径。`extensions/terminal-ui.ts` 与 `src/terminal-ui/` 已在开发分支落地。SA 中的 `workflow/`、CC 包名及旧符号名仅用于定位上游。
+以下引用描述**迁移前源码**（Cockpit `abab09a`）。当时存在的 `src/agents/domain/` 在开发分支已更名为 `src/agents/core/`；链接使用现路径。`extensions/transcript.ts` 与 `src/transcript/` 已在开发分支落地。SA 中的 `workflow/`、CC 包名及旧符号名仅用于定位上游。
 
 ## 2. 对话 UI 与配置
 
@@ -45,7 +45,7 @@ GitHub 直连曾失败；本次依据本地 checkout。已安装 `pi-claude-code
 
 此前源码类型检查发现 `ToolGroupComponent.handleMouse` 返回类型和两处 Markdown 的 `readonly string[]` 接口与 Pi 1.6.1 不匹配。实施时以窄兼容修正处理，不关闭 strict。仅代码检查不足以证明原型包装顺序、旧实例、异步缓存及终端复制均正确，相关场景须实际验证。
 
-基线 `abab09a` 的 `src/agents/backends/in-process/own-tool-cards.ts` 通过旧桥保护自有卡片。开发分支已删除这份桥：[conversation-cards.ts](../src/agents/backends/in-process/conversation-cards.ts) 通过原生 resolver 提供专属卡片，[包级回归](../tests/terminal-ui/package-integration.test.mts)覆盖两种加载顺序。
+基线 `abab09a` 的 `src/agents/backends/in-process/own-tool-cards.ts` 通过旧桥保护自有卡片。开发分支已删除这份桥：[conversation-cards.ts](../src/agents/backends/in-process/conversation-cards.ts) 通过原生 resolver 提供专属卡片，[包级回归](../tests/transcript/package-integration.test.mts)覆盖两种加载顺序。
 
 ## 4. Worktree 的真实展示与生命周期
 

@@ -24,13 +24,13 @@
 
 | Upstream source file | Target module(s) in `pi-tachikoma` | Notes |
 | --- | --- | --- |
-| `extensions/settings-path.ts` | `src/terminal-ui/preferences.ts`, `src/activity/settings.ts` | Preserves `getAgentDir()` resolution and settings merge rules |
-| `extensions/bash-command.ts` | `src/terminal-ui/bash/command.ts` | Script headline, visible source preview, live duration formatting |
-| `extensions/bash-file-edit.ts` | `src/terminal-ui/bash/file-edit.ts` | Conservative shell file-edit detection (`sed`, `perl`, `heredoc`, `tee`, `echo`) |
-| `extensions/bash-intent.ts` | `src/terminal-ui/bash/intent.ts` | Intent mode normalization, RTK rewrite handling, macOS FoundationModels local helper |
-| `extensions/theme-colors.ts` | `src/terminal-ui/theme/colors.ts` | Terminal palette conversion and theme-adaptive colors |
-| `extensions/terminal-theme.ts` | `src/terminal-ui/theme/terminal-theme.ts` | System terminal color probing, dark/light theme generation, previous theme restore |
-| `extensions/index.ts` | `src/terminal-ui/*`, `src/presentation.ts`, `extensions/terminal-ui.ts` | Decomposed by ownership; `/cc-tools`, `/cc-theme`, `/cc-spinner` commands omitted per migration scope |
+| `extensions/settings-path.ts` | `src/transcript/preferences.ts`, `src/activity/settings.ts` | Preserves `getAgentDir()` resolution and settings merge rules |
+| `extensions/bash-command.ts` | `src/transcript/bash/command.ts` | Script headline, visible source preview, live duration formatting |
+| `extensions/bash-file-edit.ts` | `src/transcript/bash/file-edit.ts` | Conservative shell file-edit detection (`sed`, `perl`, `heredoc`, `tee`, `echo`) |
+| `extensions/bash-intent.ts` | `src/transcript/bash/intent.ts` | Intent mode normalization, RTK rewrite handling, macOS FoundationModels local helper |
+| `extensions/theme-colors.ts` | `src/transcript/theme/colors.ts` | Terminal palette conversion and theme-adaptive colors |
+| `extensions/terminal-theme.ts` | `src/transcript/theme/terminal-theme.ts` | System terminal color probing, dark/light theme generation, previous theme restore |
+| `extensions/index.ts` | `src/transcript/*`, `src/presentation.ts`, `extensions/transcript.ts` | Decomposed by ownership; `/cc-tools`, `/cc-theme`, `/cc-spinner` commands omitted per migration scope |
 | `extensions/spinner.ts` | `src/activity/*`, `extensions/spinner.ts` | Decomposed into state, tokens, presentation, indicator, and Herdr state reporter; top-level Loader patch moved to controlled activation |
 
 ### Behavioral reference fixtures

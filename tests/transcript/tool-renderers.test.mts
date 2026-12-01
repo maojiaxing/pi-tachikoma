@@ -1,0 +1,340 @@
+/** Pi's official tool renderer contract, exercised with the real SDK selected by the shared harness. */
+import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { pathToFileURL } from "node:url";
+import type { Theme, ToolRendererResolver, ToolRenderers, ToolRenderResultOptions } from "@earendil-works/pi-coding-agent";
+import type { Component, TUI } from "@earendil-works/pi-tui";
+import { copyTextForLines, stripAnsi } from "../../src/transcript/render/text.ts";
+import type { PreferencesSnapshot } from "../../src/transcript/preferences.ts";
+import { createTestHarness } from "../support/harness.mts";
+
+type RenderCall = NonNullable<ToolRenderers["renderCall"]>;
+type RenderResult = NonNullable<ToolRenderers["renderResult"]>;
+type RenderContext = Parameters<RenderCall>[2];
+type RenderedResult = Parameters<RenderResult>[0];
+const names = ["read", "bash", "grep", "find", "ls", "write", "edit"] as const;
+const ownedNames = new Set(["Agent", "Workflow", "EnterWorktree", "ExitWorktree"]);
+
+async function fixture(t: TestContext, codeToAnsi: (source: string) => Promise<string> = async source => source, settings: Partial<PreferencesSnapshot> = {}) {
+	const harness = createTestHarness();
+	t.after(() => harness.dispose());
+	const local = (path: string) => pathToFileURL(join(harness.directory, "src", "transcript", path)).href;
+	const [sdk, themeModule, renderers, preferencesModule, paletteModule, highlightModule, blinkModule, diffModel] = await Promise.all([
+		import(harness.moduleUrl("@earendil-works/pi-coding-agent")),
+		import(new URL("modes/interactive/theme/theme.js", harness.moduleUrl("@earendil-works/pi-coding-agent")).href),
+		import(local("tools/renderers.ts")),
+		import(local("preferences.ts")),
+		import(local("theme/palette.ts")),
+		import(local("diff/highlight.ts")),
+		import(local("render/tool-text.ts")),
+		import(local("diff/model.ts")),
+	]);
+	themeModule.initTheme("dark", false);
+	const theme = themeModule.theme as Theme;
+	const preferences = preferencesModule.resolvePreferences({
+		bashOutputMode: "preview", readOutputMode: "preview", searchOutputMode: "preview", mcpOutputMode: "preview",
+		liveToolPreview: true, liveToolPreviewLines: 3, previewLines: 3, diffCollapsedLines: 20, ...settings,
+	});
+	const palettes = paletteModule.createPaletteStore(preferences);
+	const palette = palettes.snapshot(theme, preferences);
+	const highlights = new highlightModule.HighlightCache(32, { codeToAnsi });
+	const blink = new blinkModule.BlinkController();
+	const sessions: AbortController[] = [];
+	let currentSession = new AbortController();
+	sessions.push(currentSession);
+	let environments = 0;
+	const makeEnvironment = (signal: AbortSignal = currentSession.signal) => ({
+		preferences, palette, blink, highlights, signal, rtkRewrite: () => undefined,
+	});
+	let currentEnvironment = makeEnvironment();
+	const getEnvironment = (_theme: Theme) => { environments++; return currentEnvironment; };
+	const owns = (name: string) => ownedNames.has(name);
+	const resolver = renderers.createToolRendererResolver(getEnvironment, owns) as ToolRendererResolver;
+	t.after(() => {
+		for (const session of sessions) session.abort();
+		blink.dispose(); highlights.clear(); palettes.dispose();
+	});
+	const plain = (component: Component, width = 120): string => component.render(width).map(stripAnsi).join("\n");
+	function context(args: Record<string, unknown> = {}, overrides: Partial<RenderContext> = {}): RenderContext {
+		return {
+			args, toolCallId: `row-${++rowSequence}`, invalidate() {}, lastComponent: undefined, state: {},
+			cwd: join(harness.directory, "deleted-worktree"), executionStarted: false, argsComplete: true,
+			isPartial: false, expanded: true, showImages: false, isError: false, durationMs: undefined,
+			outputPad: 0, keyText: () => "ctrl+o", keyHint: (_key, description) => `ctrl+o ${description}`,
+			...overrides,
+		} as RenderContext;
+	}
+	function select(name: string, next?: () => ToolRenderers | undefined): ToolRenderers {
+		const renderer = resolver(name, next ?? (() => undefined));
+		assert.ok(renderer, `expected a renderer for ${name}`);
+		return renderer;
+	}
+	function renderCall(name: string, args: Record<string, unknown> = {}, ctx = context(args)): Component {
+		const renderer = select(name);
+		assert.ok(renderer.renderCall, `${name} should expose renderCall`);
+		return renderer.renderCall(args, theme, ctx);
+	}
+	function renderResult(name: string, value: RenderedResult, ctx: RenderContext, options: ToolRenderResultOptions = { expanded: false, isPartial: false }): Component {
+		const renderer = select(name);
+		assert.ok(renderer.renderResult, `${name} should expose renderResult`);
+		return renderer.renderResult(value, options, theme, ctx);
+	}
+	function replaceSession(): AbortSignal {
+		currentSession.abort();
+		currentSession = new AbortController();
+		sessions.push(currentSession);
+		currentEnvironment = makeEnvironment(currentSession.signal);
+		return currentSession.signal;
+	}
+	return { harness, sdk, theme, preferences, palette, highlights, blink, resolver, select, context, renderCall, renderResult, plain, replaceSession, environments: () => environments };
+}
+let rowSequence = 0;
+
+function result(content: readonly Record<string, unknown>[], details?: unknown, isError = false): RenderedResult {
+	return { content, details, isError } as unknown as RenderedResult;
+}
+function diff(oldText: string, newText: string) {
+	return { lines: [
+		{ type: "del", oldNum: 1, newNum: null, content: oldText },
+		{ type: "add", oldNum: null, newNum: 1, content: newText },
+	], added: 1, removed: 1, chars: oldText.length + newText.length };
+}
+async function completeDiff(component: Component, width = 100): Promise<string> {
+	let text = stripAnsi(component.render(width).join("\n"));
+	for (let attempt = 0; attempt < 8 && !text.includes("recorded-new"); attempt++) {
+		await new Promise<void>((resolve) => setTimeout(resolve, 0));
+		text = stripAnsi(component.render(width).join("\n"));
+	}
+	return text;
+}
+
+test("owned semantic cards delegate exactly once to next without resolving session capabilities", async (t) => {
+	const f = await fixture(t);
+	for (const name of ownedNames) {
+		const exact = { renderShell: "default" as const, renderCall: (() => ({ render: () => [], invalidate() {} })) as never };
+		let nextCalls = 0;
+		assert.equal(f.resolver(name, () => { nextCalls++; return exact; }), exact, name);
+		assert.equal(nextCalls, 1, name);
+	}
+	assert.equal(f.environments(), 0, "a card owned by the Agent/Workflow layer must not acquire this session environment");
+	assert.equal(f.resolver("", () => undefined), undefined);
+});
+
+test("the seven built-in names return display renderers through Pi's official ToolRendererResolver shape", async (t) => {
+	const f = await fixture(t);
+	for (const [name, args, expected] of [
+		["read", { path: "src/readme.md" }, /Read.*src[\\/]readme\.md/],
+		["bash", { command: "npm test", displaySummary: "run tests" }, /Bash.*run tests/],
+		["grep", { pattern: "needle", path: "src" }, /Grep.*needle/],
+		["find", { pattern: "\\.ts$", path: "src" }, /Find.*\.ts/],
+		["ls", { path: "src" }, /List.*src/],
+		["write", { path: "new.txt", content: "hello" }, /Write.*new\.txt/],
+		["edit", { path: "old.txt", oldText: "old", newText: "new" }, /Edit.*old\.txt/],
+	] as const) {
+		const renderer = f.select(name);
+		assert.equal(renderer.renderShell, "self", name);
+		assert.equal(typeof renderer.renderCall, "function", name);
+		assert.equal(typeof renderer.renderResult, "function", name);
+		assert.equal("execute" in renderer, false, "render resolvers never register or execute tools");
+		const component = f.renderCall(name, args);
+		assert.match(f.plain(component), expected, name);
+	}
+});
+
+test("generic custom, late MCP, OpenAI-style and apply_patch tools are handled without getAllTools", async (t) => {
+	const f = await fixture(t);
+	const cases = [
+		["late_tool", { subject: "new feature" }, /Late Tool.*subject=new feature/],
+		["mcp__docs__search", { query: "renderer contract" }, /MCP.*docs:search.*query=renderer contract/],
+		["web_search", { query: "pi tool renderers" }, /Web Search.*pi tool renderers/],
+		["apply_patch", { patchText: "*** Begin Patch\n*** Update File: src/ghost.opaque\n@@\n-old\n+new\n*** End Patch" }, /Apply Patch.*src[\\/]ghost\.opaque/],
+	] as const;
+	for (const [name, args, expected] of cases) {
+		const renderer = f.select(name, () => undefined);
+		assert.equal(renderer.renderShell, "self", name);
+		assert.match(f.plain(f.renderCall(name, args)), expected, name);
+	}
+	const custom = f.select("late_tool");
+	const ctx = f.context({ subject: "new feature" });
+	const rendered = custom.renderResult!(result([{ type: "text", text: "first\nsecond" }]), { expanded: true, isPartial: false }, f.theme, ctx);
+	assert.match(f.plain(rendered).trim(), /first\s+\n\s+second/);
+});
+
+test("call and result components are reused from partial output to final output", async (t) => {
+	const f = await fixture(t);
+	const callState = {};
+	const firstCallContext = f.context({ command: "npm test" }, { state: callState, executionStarted: true, argsComplete: false, isPartial: true });
+	const renderer = f.select("bash");
+	const partialCall = renderer.renderCall!({ command: "npm test" }, f.theme, firstCallContext);
+	const finalCall = renderer.renderCall!({ command: "npm test" }, f.theme, { ...firstCallContext, argsComplete: true, isPartial: false, lastComponent: partialCall });
+	assert.equal(finalCall, partialCall, "ToolText remains the same call-row component across argument completion");
+
+	const resultState = {};
+	const partialContext = f.context({ command: "npm test" }, { state: resultState, executionStarted: true, isPartial: true, expanded: false });
+	const partialResult = renderer.renderResult!(result([{ type: "text", text: "line one\nline two" }]),
+		{ expanded: false, isPartial: true }, f.theme, partialContext);
+	const finalResult = renderer.renderResult!(result([{ type: "text", text: "line one\nline two" }]),
+		{ expanded: false, isPartial: false }, f.theme, { ...partialContext, isPartial: false, lastComponent: partialResult });
+	assert.equal(finalResult, partialResult, "partial preview and settled output keep the same result-row component identity");
+	assert.match(f.plain(finalResult), /Done/);
+});
+
+test("raw tool errors remain visible and image results keep an explicit fallback when images are disabled", async (t) => {
+	const f = await fixture(t);
+	const error = f.renderResult("read", result([{ type: "text", text: "Permission denied\nprivate detail" }], undefined, true), f.context({ path: "secret.txt" }, { isError: true, expanded: false }), { expanded: false, isPartial: false });
+	assert.match(f.plain(error), /Permission denied/);
+	assert.doesNotMatch(f.plain(error), /private detail/);
+
+	const image = f.renderResult("read", result([{ type: "image", data: "not-a-real-image", mimeType: "image/png" }]),
+		f.context({ path: "photo.png" }, { showImages: false, expanded: true }), { expanded: true, isPartial: false });
+	const imageText = f.plain(image);
+	assert.match(imageText, /Image loaded \[image\/png\]/);
+	assert.match(imageText, /photo\.png|image fallback|preview unavailable/i);
+});
+
+test("native search listings keep the configured preview window, tree branches and selectable paths", async t => {
+	const f = await fixture(t, undefined, { showTruncationHints: true }); // A three-line window in this session.
+	const show = (name: string, value: string) => f.renderResult(name, result([{ type: "text", text: value }]), f.context({}, { expanded: true }), { expanded: true, isPartial: false });
+	const paths = "src/\npackage.json\n中文 file.ts\nunshown.ts";
+	const ls = show("ls", paths), tree = f.plain(ls);
+	assert.match(tree, /4 entries/); assert.match(tree, /├──[^\n]*src\//); assert.match(tree, /└──[^\n]*… 1 more entries/);
+	assert.doesNotMatch(tree, /unshown\.ts/);
+	const copied = copyTextForLines(ls.render(120));
+	assert.match(copied, /中文 file\.ts/); assert.doesNotMatch(copied, /[├└]──|[\uE000-\uF8FF]/u, "tree chrome and file icons are not paths");
+	assert.match(f.plain(show("ls", "one.ts\ntwo.ts")), /└──[^\n]*two\.ts/);
+	const find = f.plain(show("find", paths)); assert.match(find, /4 files/); assert.match(find, /… 1 more files/); assert.doesNotMatch(find, /unshown\.ts/);
+	for (const name of ["read", "grep"]) {
+		const rendered = f.plain(show(name, "first\nsecond\nthird\nFOURTH_NOT_REQUESTED"));
+		assert.match(rendered, /third/); assert.match(rendered, /1 more lines?/); assert.doesNotMatch(rendered, /FOURTH_NOT_REQUESTED/);
+	}
+});
+
+test("a native empty search or absent read payload is never reported as one successful item", async t => {
+	const f = await fixture(t);
+	for (const [name, sentinel] of [["grep", "No matches found"], ["find", "No files found matching pattern"], ["ls", "(empty directory)"]]) {
+		const native = result([{ type: "text", text: sentinel }]);
+		const text = f.plain(f.renderResult(name, native, f.context({}, { expanded: false })));
+		assert.ok(text.includes(sentinel), `keep Pi's native ${name} message`); assert.doesNotMatch(text, /1 (matches|files|entries)/);
+	}
+	const showRead = (value: RenderedResult) => f.plain(f.renderResult("read", value, f.context({}, { expanded: false })));
+	assert.match(showRead(result([])), /No text content/);
+	assert.match(showRead(result([{ type: "text", text: "" }])), /1 lines? loaded/, "an actual empty text block is still a readable file");
+});
+
+test("historical edit, write and bash file-edit previews render only persisted diffs, even with no worktree", async (t) => {
+	const f = await fixture(t);
+	const base = f.harness.directory;
+	const cwd = join(base, "worktree-after-follow-up");
+	mkdirSync(cwd);
+	writeFileSync(join(cwd, "missing.opaque"), "disk-current-secret\\n");
+	writeFileSync(join(cwd, "missing-write.opaque"), "disk-write-current\\n");
+	writeFileSync(join(cwd, "missing-bash.opaque"), "disk-bash-current\\n");
+	// The files now contain unrelated text: replay must use the recorded result, not reopen them.
+	const editContext = f.context({ path: "missing.opaque", oldText: "caller-old", newText: "recorded-new" }, { cwd, expanded: true });
+	const edit = f.renderResult("edit", result([{ type: "text", text: "Edit completed" }], {
+		_type: "editInfo", editLine: 1, preview: [{ oldLine: 1, newLine: 1, oldText: "recorded-old" }],
+	}), editContext, { expanded: true, isPartial: false });
+	const editText = await completeDiff(edit);
+	assert.match(editText, /recorded-old/);
+	assert.match(editText, /recorded-new/);
+	assert.doesNotMatch(editText, /caller-old|disk-current-secret/);
+
+	const write = f.renderResult("write", result([{ type: "text", text: "Write completed" }], {
+		_type: "diff", summary: "Saved write snapshot", filePath: "missing-write.opaque", diff: diff("write-recorded-old", "write-recorded-new"),
+	}), f.context({ path: "missing-write.opaque", content: "write-recorded-new" }, { cwd, expanded: true }), { expanded: true, isPartial: false });
+	const writeText = await completeDiff(write);
+	assert.match(writeText, /write-recorded-old/);
+	assert.match(writeText, /write-recorded-new/);
+	assert.doesNotMatch(writeText, /disk-write-current/);
+
+	const bash = f.renderResult("bash", result([{ type: "text", text: "Command completed" }], {
+		fileEdits: [{ kind: "edit", via: "sed", path: "missing-bash.opaque", diff: diff("bash-recorded-old", "bash-recorded-new") }],
+	}), f.context({ command: "sed -i 's/a/b/' missing-bash.opaque" }, { cwd, expanded: true }), { expanded: true, isPartial: false });
+	const bashText = await completeDiff(bash);
+	assert.match(bashText, /bash-recorded-old/);
+	assert.match(bashText, /bash-recorded-new/);
+	assert.doesNotMatch(bashText, /disk-bash-current/);
+	assert.equal(f.harness.directory, base);
+});
+
+test("apply_patch result rendering replays its patch payload instead of requiring the target file", async (t) => {
+	const f = await fixture(t);
+	const args = { patchText: "*** Begin Patch\n*** Update File: gone.opaque\n@@\n-patch-old\n+patch-new\n*** End Patch" };
+	const cwd = join(f.harness.directory, "patch-worktree");
+	mkdirSync(cwd);
+	writeFileSync(join(cwd, "gone.opaque"), "disk-patch-current\\n");
+	const rendered = f.renderResult("apply_patch", result([{ type: "text", text: "Patch applied" }]), f.context(args, { cwd, expanded: true }), { expanded: true, isPartial: false });
+	const text = await completeDiff(rendered);
+	assert.match(text, /patch-old/);
+	assert.match(text, /patch-new/);
+	assert.match(text, /gone\.opaque/);
+	assert.doesNotMatch(text, /disk-patch-current/);
+});
+
+test("row diff cache generations are isolated by row state and replaced when session signal changes", async (t) => {
+	const f = await fixture(t);
+	const args = { path: "history.opaque", oldText: "before", newText: "recorded-new" };
+	const firstContext = f.context(args, { expanded: true });
+	const first = f.renderResult("edit", result([{ type: "text", text: "done" }], { preview: [{ oldLine: 1, newLine: 1, oldText: "recorded-old" }] }), firstContext, { expanded: true, isPartial: false });
+	const otherRow = f.renderResult("edit", result([{ type: "text", text: "done" }], { preview: [{ oldLine: 1, newLine: 1, oldText: "other-old" }] }),
+		f.context(args, { expanded: true }), { expanded: true, isPartial: false });
+	assert.notEqual(first, otherRow, "equal arguments do not share diff components across renderer row-state objects");
+	const nextSignal = f.replaceSession();
+	const afterSession = f.renderResult("edit", result([{ type: "text", text: "done" }], { preview: [{ oldLine: 1, newLine: 1, oldText: "recorded-old" }] }),
+		{ ...firstContext, lastComponent: first }, { expanded: true, isPartial: false });
+	assert.notEqual(afterSession, first, "a new session signal cannot reuse a prior session's asynchronous diff component");
+	assert.equal(nextSignal.aborted, false);
+});
+
+test("a superseded diff cannot wake or redraw its tool row, even if a resize renders the retired component again", { timeout: 30_000 }, async (t) => {
+	let start!: () => void, release!: () => void;
+	const started = new Promise<void>(resolve => { start = resolve; });
+	const delayed = new Promise<void>(resolve => { release = resolve; });
+	const f = await fixture(t, async source => { start(); await delayed; return source; });
+	const args = { path: "example.ts" };
+	let staleRedraws = 0;
+	const ctx = f.context(args, { invalidate() { staleRedraws++; } });
+	const pending = f.renderResult("write", result([], { _type: "diff", diff: diff("const a = 1;", "const a = 2;") }), ctx);
+	pending.render(90);
+	try {
+		await started;
+		const current = f.renderResult("write", result([{ type: "text", text: "Save failed" }], undefined, true), { ...ctx, isError: true, lastComponent: pending });
+		assert.match(f.plain(current), /Save failed/);
+		pending.render(40); // a container still has the previous layout when the terminal is resized
+	} finally { release(); }
+	await new Promise<void>(done => setImmediate(done));
+	assert.equal(staleRedraws, 0, "only a live generation may invalidate the host");
+	assert.deepEqual(pending.render(70), [], "a retired component must not start a new highlight");
+});
+test("the SDK ToolExecutionComponent invokes the resolved call/result pair for partial and final rows", async (t) => {
+	const f = await fixture(t);
+	const { ToolExecutionComponent } = f.sdk;
+	const screen = { children: [], requestRender() {} } as unknown as TUI;
+	const renderer = f.select("read");
+	const row = new ToolExecutionComponent("read", "host-row", { path: "notes.opaque" }, {}, renderer, screen, f.harness.directory);
+	row.setArgsComplete();
+	row.markExecutionStarted();
+	row.updateResult({ content: [{ type: "text", text: "first partial line\nsecond partial line" }], isError: false }, true);
+	const partial = stripAnsi(row.render(100).join("\n"));
+	assert.match(partial, /first partial line/);
+	assert.match(partial, /second partial line/);
+	row.setExpanded(true);
+	row.updateResult({ content: [{ type: "text", text: "Settled result" }], isError: false }, false);
+	const final = stripAnsi(row.render(100).join("\n"));
+	assert.match(final, /Settled result/);
+	assert.doesNotMatch(final, /second partial line/);
+});
+
+test("the selected SDK's public resolver declaration is exactly the integration boundary", async (t) => {
+	const f = await fixture(t);
+	const renderer = f.resolver("late_renderer", () => undefined);
+	assert.ok(renderer);
+	const asOfficialResolver: ToolRendererResolver = f.resolver;
+	assert.equal(asOfficialResolver("late_renderer", () => undefined)?.renderShell, "self");
+	const callType: RenderCall | undefined = renderer.renderCall;
+	const resultType: RenderResult | undefined = renderer.renderResult;
+	assert.equal(typeof callType, "function");
+	assert.equal(typeof resultType, "function");
+});

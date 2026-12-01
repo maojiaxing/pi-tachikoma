@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { formatElapsedSeconds } from "../src/terminal-ui/render/tool-text.ts";
-import { applyClickSlop, type ClickSlopState, type RawMouseEvent } from "../src/terminal-ui/interaction/pointer.ts";
+import { formatElapsedSeconds } from "../src/transcript/render/tool-text.ts";
+import { applyClickSlop, type ClickSlopState, type RawMouseEvent } from "../src/transcript/interaction/pointer.ts";
 
 export const UPSTREAM_COMMIT = "c3062946d10a36a090be4c9afbd574dd8090a285";
 export const UPSTREAM_REPOSITORY = "https://github.com/FammasMaz/pi-cc-tools";
