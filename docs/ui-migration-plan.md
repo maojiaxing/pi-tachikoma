@@ -185,7 +185,7 @@ npm pack --dry-run
 
 默认测试只使用临时目录和确定性本地数据，不需要账户付费模型。macOS Apple Intelligence、终端实际 clipboard/图片协议、真实 Herdr GUI 单列环境验收；未运行就写未验证，不用 mock 通过替代。
 
-包内容检查包括新增依赖、所有 `.ts` 动态导入、local helper 资源、third-party 来源文件；确保导入路径不指向临时 checkout 或本机 `~/.pi/agent/npm/node_modules`。`package.json` 的 `pi.extensions` 纳入 `./extensions/terminal-ui.ts` 和 `./extensions/spinner.ts`，保留原四个入口；核心模块与测试均指向 `core/`。命令注册表、自动补全和通知不得残留三个旧命令入口或操作建议。
+包内容检查包括新增依赖、所有 `.ts` 动态导入、local helper 资源、[第三方声明](../THIRD-PARTY-NOTICES.md)；确保导入路径不指向临时 checkout 或本机 `~/.pi/agent/npm/node_modules`。`package.json` 的 `pi.extensions` 纳入 `./extensions/terminal-ui.ts` 和 `./extensions/spinner.ts`，保留原四个入口；核心模块与测试均指向 `core/`。命令注册表、自动补全和通知不得残留三个旧命令入口或操作建议。
 
 ### M8 切换步骤
 

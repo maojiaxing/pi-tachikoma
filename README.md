@@ -122,11 +122,7 @@ If either flag cannot be honoured (malformed JSON, an unknown name, a `tools` li
 
 PI_COCKPIT_AGENT_BACKEND accepts auto (default), in-process or herdr. The same setting is available as cockpit.agents.backend in Pi settings. An explicitly selected unavailable backend reports an error. There is no automatic retry of uncertain launches or model fallback.
 
-Herdr agents retain their real Core parent and do not automatically create panes or tabs. The optional [panel integration](docs/herdr-panel-navigation.md) uses the existing or focused terminal panel; returning to the parent does not stop the child. Install it on a running Herdr App with:
-
-```bash
-node --experimental-strip-types scripts/install-herdr-panel.mts --run
-```
+Herdr agents retain their real Core parent and do not automatically create panes or tabs. The Herdr desktop plugin owns the sidebar, panel navigation and teammate layout. `pi-tachikoma` runs agents through Core without that plugin; it neither installs desktop mods nor changes pane sizes.
 
 A Herdr result requires a matching artifact and confirmed owned-process exit; successful completion requires exit code zero. Startup version 2 adds agent kind/depth, mailbox and turn-limit metadata while accepting old version 1 records. Existing ownership labels and reload keys remain compatible. Node children retain the Windows shutdown workaround described in [backend contracts](docs/agent-backends.md).
 
@@ -139,7 +135,7 @@ pi remove npm:pi-herdr-agents
 
 Both removals have been performed on this machine, each with a settings and npm-manifest backup. Existing loaded sessions require /reload or a new session. Where one of the packages is still installed, pi-tachikoma withdraws its delegation tools by package provenance. See [migration and verification details](docs/agent-backends.md).
 
-在 Herdr 交互会话中，`PI_COCKPIT_AGENT_TEAMS=1` 或 `cockpit.agents.teams: true` 启用 Teams。通过 `Agent` 的 `name` 创建的 teammate 在主会话右侧等高排列，新增或退出成员后自动均分右列。进程内会话通过 `/tasks` 查看成员。
+Enable Teams with `PI_COCKPIT_AGENT_TEAMS=1` or `cockpit.agents.teams: true`. Named teammates appear in `/tasks`; their appearance in the Herdr desktop is controlled by its plugin.
 
 ### Workflows
 
@@ -147,7 +143,6 @@ Both removals have been performed on this machine, each with a settings and npm-
 
 - `/workflows`: inspect a run’s progress, logs, phases and agents. Enter opens the selected agent; `c` opens its conversation when available. `f` cycles filters and `p` pauses or resumes the run. `x` stops the **workflow**; in agent details, `s` skips the selected agent and `r` retries it when available. Use uppercase `S` to save the script. Closing the inspector does not stop the workflow.
 - `/workflow-authoring`: load the bundled script reference. Saved scripts live in trusted `.pi/workflows/` or `~/.pi/agent/workflows/` and become `/<name>` commands.
-- `/deep-research <question>`: bundled multi-angle research; requires an active web-search/fetch tool.
 - `ultracode` outside backticks opts a typed user prompt into orchestration; `/effort ultracode on|off` sets the session preference. `/effort <level>` delegates to Pi thinking.
 - Structured results use validated `StructuredOutput`; invalid or stalled attempts restart at most five times.
 - `resumeFromRunId` reuses only the unchanged successful call prefix in this session; stop waits for live agents before resume.
@@ -169,7 +164,6 @@ Opt-in system checks require Windows and an already installed Core CLI:
 
 ```bash
 node --experimental-strip-types scripts/check-core-lifecycle.mts --run
-node --experimental-strip-types scripts/check-core-gui.mts --run
 ```
 
 `node --experimental-strip-types scripts/check-ui-migration.mts --run` checks all six package entries with a loopback model. It exercises print/RPC, the working indicator and meter on the same border, a native regular-to-fullscreen switch, grouped reads, and the Workflow inspector across a live `/reload`. Use `--screens` for visible frames or `--headless-only` for print/RPC without Core.
@@ -180,7 +174,7 @@ node --experimental-strip-types scripts/check-core-gui.mts --run
 
 `scripts/check-session-agent.mts --run` checks `--agents`, `--agent`, `initialPrompt` and `/batch` with the real Pi CLI against a loopback model, in print and RPC mode on any platform. On Windows with `hc` it also starts a disposable Core for a pseudo-terminal and checks the terminal UI: the automatically submitted initial prompt, a command-line prompt, and a refused `--agent`. `--screens` prints the terminal screens.
 
-The lifecycle check starts a disposable Core with private session/socket/state paths, real Pi CLI children and a local deterministic provider. The GUI check uses the caller's existing Core/Herdr App with isolated Pi resources and a local provider: it verifies background children in the Agents tree, sidebar selection into the existing fullscreen parent panel, no new tabs, non-destructive return, reload, resume, completion and cancellation. It temporarily switches the visible panel, captures a screenshot and cleans up only its owned test children.
+The lifecycle check starts a disposable Core with private session/socket/state paths, real Pi CLI children and a local deterministic provider. It does not open or modify the Herdr desktop.
 
 `scripts/check-team-system.mts --run` exercises three teammates on each backend with local scripted models: authenticated senders, task dependencies and claims, shutdown approval, and parent cleanup.
 
@@ -209,3 +203,7 @@ Both agent backends are included. Do not install tintinweb or pi-herdr-agents fo
 ```bash
 pi remove /path/to/pi-tachikoma
 ```
+
+## Credits
+
+See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) for upstream credits and license texts.

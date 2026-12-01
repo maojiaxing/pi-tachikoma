@@ -22,23 +22,23 @@ function fixture(runs: WorkflowRecord[] = [run()]) {
 	const listeners = new Set<() => void>(); let choice: string | undefined;
 	const api = { registerCommand: (name: string, definition: { handler(args: string, ctx: ExtensionContext): Promise<void> }) => commands.set(name, definition),
 		on: (name: string, callback: (...args: unknown[]) => void) => { const current = handlers.get(name) ?? []; current.push(callback); handlers.set(name, current); },
-		getSettings: () => ({}), getActiveTools: () => ["Workflow", "web_search"], getCommands: () => [], appendEntry: (customType: string, data: unknown) => entries.push({ customType, data }),
+		getSettings: () => ({}), getActiveTools: () => ["Workflow"], getCommands: () => [], appendEntry: (customType: string, data: unknown) => entries.push({ customType, data }),
 		sendMessage: (message: unknown) => modelMessages.push(message), getThinkingLevel: () => "high", setThinkingLevel() {} } as unknown as ExtensionAPI;
 	const suite = { list: () => runs, summary: () => runs.length ? "runs" : "No workflow runs.", find: () => undefined, subscribe: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); }, transcriptSource: () => undefined,
-		start: async () => runs[0], saved: () => [{ name: "saved-review", script: { meta: { description: "Saved review" } } }],
+		start: async () => { if (!runs[0]) throw new Error("Saved workflow failed to launch"); return runs[0]; }, saved: () => [{ name: "saved-review", script: { meta: { description: "Saved review" } } }],
 		pause: (id: string) => { events.push("pause " + id); return { status: "applied" }; }, resume: (id: string) => { events.push("resume " + id); return { status: "applied" }; }, stopWorkflow: async (id: string) => { events.push("stop " + id); return { status: "applied" }; },
 		saveWorkflow: (id: string, source: string) => { events.push(`save ${id} ${source}`); return { status: "applied", saved: { name: "saved-review", path: "/fixture/saved-review.js" } }; } } as unknown as WorkflowSuite;
 	const context = { hasUI: true, mode: "tui", ui: { notify: (message: string) => notifications.push(message), setWidget() {}, select: async () => choice },
 		sessionManager: { getSessionId: () => "s" } } as unknown as ExtensionContext;
-	const emit = (name: string) => { for (const callback of handlers.get(name) ?? []) callback({}, context); };
+	const emit = (name: string, ctx = context) => { for (const callback of handlers.get(name) ?? []) callback({}, ctx); };
 	return { api, suite, context, commands, entries, events, modelMessages, notifications, listeners, emit, choice: (next: string | undefined) => { choice = next; } };
 }
 
 test("command launches append the same durable entry without sending an extra model message", async () => {
 	const f = fixture(); registerWorkflowCommands(f.api, f.suite); f.emit("session_start");
-	await f.commands.get("deep-research")!.handler("a question", f.context);
+	assert.equal(f.commands.has("deep-research"), false, "there is no implicit research command");
 	await f.commands.get("saved-review")!.handler("args", f.context);
-	assert.equal(f.entries.length, 2); assert.equal(f.modelMessages.length, 0);
+	assert.equal(f.entries.length, 1); assert.equal(f.modelMessages.length, 0);
 	const entry = f.entries[0] as { customType: string; data: { runId: string; record: WorkflowRecord } };
 	assert.equal(entry.customType, "pi-cockpit:workflow-entry"); assert.equal(entry.data.runId, "r1"); assert.deepEqual(entry.data.record, run());
 	assert.notEqual(entry.data.record, f.suite.list()[0], "launch entry is a durable snapshot, not a mutable runtime reference");
@@ -76,6 +76,8 @@ test("empty, print/RPC status and workflow launch failures provide clear feedbac
 	const f = fixture([]); registerWorkflowCommands(f.api, f.suite);
 	const context = { ...f.context, mode: "print", hasUI: false } as ExtensionContext;
 	await f.commands.get("workflows")!.handler("", context); assert.equal(f.notifications[0], "No workflow runs.");
-	await f.commands.get("deep-research")!.handler("", context); assert.match(f.notifications.at(-1)!, /Usage/);
-	assert.equal(f.entries.length, 0); assert.equal(f.listeners.size, 0);
+	f.emit("session_start", context);
+	await f.commands.get("saved-review")!.handler("args", context); assert.equal(f.notifications.at(-1), "Saved workflow failed to launch");
+	f.emit("session_shutdown", context);
+	assert.equal(f.entries.length, 0); assert.equal(f.modelMessages.length, 0); assert.equal(f.listeners.size, 0);
 });

@@ -2,7 +2,7 @@
 
 配套文档：[设计稿](agent-suite-design.md)。设计稿回答"做成什么样"，本文回答"按什么顺序改哪些文件、怎么命名、怎么验收"。
 
-本文保留原 Agent Suite 计划，以 pi-cockpit 1.0.0、Pi 1.6.0、Node 24.16.0 编写时的仓库为基线。下文的 `domain/` 是**当时**的目录名，不再是新代码的目标路径；后续 UI 迁移将源码和对应测试改为 `core/`。现行路径和验收结果见[UI 迁移计划](ui-migration-plan.md)。
+本文保留原 Agent Suite 计划，以 pi-cockpit 1.0.0、Pi 1.6.0、Node 24.16.0 编写时的仓库为基线。下文的 `domain/` 是**当时**的目录名，不再是新代码的目标路径；后续 UI 迁移将源码和对应测试改为 `core/`。现行路径和验收结果见[UI 迁移计划](ui-migration-plan.md)。下文的内置研究脚本、Herdr 桌面 mod 和 GUI 验收脚本同样是历史条目：研究预设已移除，桌面插件已迁出，不是现行包的文件或安装步骤。
 
 ## 0. 已确认的前提
 
@@ -45,10 +45,9 @@ npm test                    # 默认回归
 npm run typecheck           # 重构期新增，见 R0
 npm pack --dry-run          # 发布内容检查
 node --experimental-strip-types scripts/check-core-lifecycle.mts --run     # 改动 Herdr 后端时
-node --experimental-strip-types scripts/check-core-gui.mts --run           # 改动侧栏或标签时
 ```
 
-后三个是现有的手动系统检查，需要真实的 Core 和 Herdr App。
+Core 生命周期检查需要本机具备 Core CLI；发布包检查不依赖 Herdr 桌面。
 
 ## 2. 目标目录结构
 

@@ -54,7 +54,6 @@ test("every command the package registers is described in English", async (testC
 		"batch": "Research and plan a large-scale change, then execute it in parallel across 5–30 isolated worktree agents",
 		"effort": "Set effort level for model usage (Pi's thinking level); ultracode [on|off] toggles workflow orchestration",
 		"workflow-authoring": "Load the pi-tachikoma Workflow script authoring reference",
-		"deep-research": "Deep research harness — fan-out web searches, fetch sources, adversarially verify claims, synthesize a cited report",
 		"workflows": "Browse running and completed workflows; pause, resume, stop or save them",
 		"enter-worktree": "Create an isolated worktree and switch this session into it",
 		"exit-worktree": "Return to the original session, keeping or removing the worktree",

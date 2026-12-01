@@ -14,6 +14,7 @@ test("saved workflows honor Pi project trust and project overrides while bad fil
 	const module: typeof import("../../../../src/agents/core/workflow/saved-workflows.ts") = await import(pathToFileURL(join(harness.directory,"src/agents/core/workflow/saved-workflows.ts")).href);
 	const cwd=join(harness.directory,"project"); mkdirSync(cwd,{recursive:true});
 	const context=(trusted:boolean)=>({cwd,isProjectTrusted:()=>trusted} as ExtensionContext);
+	assert.throws(() => module.resolveWorkflowSource({ name: "deep-research" }, context(true), []), /Unknown workflow "deep-research"/);
 	module.saveWorkflow(script("user"),context(false),"user");
 	assert.throws(()=>module.saveWorkflow(script("project"),context(false),"project"),/not trusted/);
 	module.saveWorkflow(script("project"),context(true),"project");

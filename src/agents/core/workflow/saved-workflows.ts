@@ -40,7 +40,6 @@ export function resolveWorkflowSource(input: { script?: string; scriptPath?: str
 	}
 	if (input.script !== undefined) return parseWorkflowScript(input.script);
 	if (input.name) {
-		if (input.name === "deep-research") return parseWorkflowScript(readFileSync(new URL("../../../../workflows/deep-research.js", import.meta.url), "utf8"));
 		const saved = discoverSavedWorkflows(context).find((workflow) => workflow.name === input.name);
 		if (!saved) throw new Error('Unknown workflow "' + input.name + '" in the trusted project or user directory.');
 		return saved.script;

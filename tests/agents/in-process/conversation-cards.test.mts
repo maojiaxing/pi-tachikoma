@@ -69,7 +69,7 @@ test("a background Agent launch says where it runs and how to reach it", async (
 
 test("a Workflow call is named by its saved name, its script's meta or its file, and lists its phases", async (testContext) => {
 	const cards = await loadCards(testContext);
-	assert.equal(cards.workflowCallText({ name: "deep-research" }, theme), "Workflow(deep-research)");
+	assert.equal(cards.workflowCallText({ name: "saved-review" }, theme), "Workflow(saved-review)");
 	assert.equal(cards.workflowCallText({ script: "export const meta = { name: 'audit-routes', description: 'Audit' };\nawait agent('x');" }, theme), "Workflow(audit-routes)");
 	assert.equal(cards.workflowCallText({ scriptPath: "/work/flows/migrate.js" }, theme), "Workflow(migrate.js)");
 	assert.equal(cards.workflowCallText({}, theme), "Workflow(script)");

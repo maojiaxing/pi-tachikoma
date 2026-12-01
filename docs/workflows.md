@@ -48,6 +48,6 @@ reload 保持已有 agents 和 worker，后续阶段重新绑定新 suite。关�
 
 ## 便捷入口
 
-/workflow-authoring 加载本包的脚本参考。/deep-research <问题> 使用多角度检索与核对，需要当前允许的网页工具。用户亲手输入且不在反引号内的 ultracode 请求编排；/effort ultracode on|off 为本会话设置自动偏好。该关键词不从 agent 消息或工具输出触发。
+`/workflow-authoring` 加载编写脚本的参考。本包不附带预置工作流；用户和受信项目保存的脚本仍按名称发现。用户亲手输入且不在反引号内的 ultracode 请求编排；/effort ultracode on|off 为本会话设置自动偏好。该关键词不从 agent 消息或工具输出触发。
 
 更多 API 依据和上游未验证的选项边界见 [workflow-api-evidence.md](workflow-api-evidence.md)。精确测试结果见 [实施计划](agent-suite-implementation-plan.md)。

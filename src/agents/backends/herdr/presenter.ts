@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { AgentPresenter, ViewTarget } from "../../contracts.ts";
-import { createTeamColumnBalancer } from "./team-column.ts";
 import { suiteStateFor } from "../../core/registry.ts";
 
 const executeFile = promisify(execFile);
@@ -21,25 +20,24 @@ function terminalOf(context: ExtensionContext, agentId: string): string | undefi
 	return handle !== null && typeof handle === "object" && "terminalAddress" in handle && typeof handle.terminalAddress === "string" ? handle.terminalAddress : undefined;
 }
 
-export function createHerdrPresenter(): AgentPresenter {
-	const teamColumn = createTeamColumnBalancer();
+async function openExternalPanel(terminal: string): Promise<boolean> {
+	const executable = appExecutable(process.env);
+	if (!executable) return false;
+	await executeFile(executable, ["do", `cockpit-agents.panel:${terminal}`], { timeout: APP_COMMAND_TIMEOUT_MS, windowsHide: true });
+	return true;
+}
+
+export function createHerdrPresenter(openPanel: (terminal: string) => Promise<boolean> = openExternalPanel): AgentPresenter {
 	return {
 		backend: "herdr",
-		update(snapshot, context): void {
-			const members = snapshot.agents.filter((agent) => agent.backend === "herdr" && agent.kind === "teammate");
-			teamColumn.update(members.flatMap((member) => terminalOf(context, member.id) ?? []));
-		},
+		// The external desktop plugin owns the sidebar, panes and layout lifecycle.
+		update() {},
 		async open(target: ViewTarget, _snapshot, _actions, context: ExtensionContext): Promise<boolean> {
 			if (!("agent" in target)) return false;
 			const terminal = terminalOf(context, target.agent);
-			const executable = appExecutable(process.env);
-			if (!terminal || !executable) return false;
-			// The cloned sidebar mod handles this command exactly like a click on the agent's row.
-			try {
-				await executeFile(executable, ["do", `cockpit-agents.panel:${terminal}`], { timeout: APP_COMMAND_TIMEOUT_MS, windowsHide: true });
-				return true;
-			} catch { return false; }
+			if (!terminal) return false;
+			try { return await openPanel(terminal); } catch { return false; }
 		},
-		dispose() { teamColumn.dispose(); },
+		dispose() {},
 	};
 }

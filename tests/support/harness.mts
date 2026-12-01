@@ -79,7 +79,7 @@ export function createTestHarness() {
 		const copyExtension = (name: string, sourceName = "context-meter.ts"): string => {
 			// A name other than the entry's own asks for a second, independent instance of it.
 			const bundle = name === sourceName ? directory : join(directory, name.replace(/\.ts$/, ""));
-			for (const part of ["extensions", "src", "skills", "workflows"]) if (existsSync(join(pluginRoot, part))) cpSync(join(pluginRoot, part), join(bundle, part), { recursive: true });
+			for (const part of ["extensions", "src", "skills"]) if (existsSync(join(pluginRoot, part))) cpSync(join(pluginRoot, part), join(bundle, part), { recursive: true });
 			cpSync(join(pluginRoot, "package.json"), join(bundle, "package.json"));
 			return pathToFileURL(join(bundle, "extensions", sourceName)).href;
 		};

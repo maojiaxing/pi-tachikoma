@@ -15,14 +15,13 @@
 | `/batch` | 同名可调用技能；`Provide an instruction describing the batch change you want to make.`，随后三个迁移示例 | 采用缺参文本和示例；不承诺每个 agent 都创建 PR；Agent 工具不可用时明确说明 | 258144216–258145073 |
 | `/effort` | 同名；`Current effort level: …`、`Set effort level to …`、`Invalid argument: … . Valid options are: …`；Ultracode 的 on/off 文案 | 使用 Pi 的 thinking levels；不支持 CC 的 `auto`。非法或多余参数不改变设置，workflow 不可用时拒绝启用 Ultracode | 261935290、261937893–261940184 |
 | `/workflow-authoring` | 同名内置可调用技能；`Load the reference for writing Workflow tool scripts` | 加载 Pi 参考文件；加载技能不增加工具、模型或项目信任权限 | 246971628、272408217–272408467 |
-| `/deep-research` | 同名动态 workflow 命令；`Deep research harness — fan-out web searches, fetch sources, adversarially verify claims, synthesize a cited report.` | 采用描述，增加问题与 web 工具预检；Pi 通知为 `Started deep-research in the background (/workflows to view)`，不是 CC 逐字启动反馈 | 273779092、263992661–263993841、274429900 |
 | `/workflows` | 真实同名注册；`Browse running and completed workflows`；`x stop workflow`、`p pause`、`p resume` | 支持浏览及运行控制，非 TUI 使用文本通知；`No workflow runs.` 与保存反馈是 Pi 自身文案 | 264028781、270258568–270258658、270226009 |
 | `/enter-worktree` | 无静态同名 slash，参照 `EnterWorktree` 工具的路径/分支反馈 | 创建 worktree 并原生切换 session；切换后的当前 context 显示 `Entered worktree at PATH on branch BRANCH.` | 256977000、256985085、256985243 |
 | `/exit-worktree` | 无静态同名 slash，参照 `ExitWorktree`：`Exited worktree. Your work is preserved at PATH …`、`Exited and removed worktree at PATH.` | 当前 context 明确通知删除或保留路径。修改或新提交始终保留，不提供 `discard_changes` | 256992967、256994083、256995098 |
 | `/clear` | 同名，别名 `reset/new`；`Start a new session with empty context; previous session stays on disk (resumable with /resume)` | `/new` 的别名，通过 `newSession()` 切换；成功后不调用旧 context 通知 | 250170779 |
 | `/exit` | 同名，别名 `quit`；`Goodbye!`、`See ya!`、`Bye!`、`Catch you later!` | 随机采用四句 farewell，通知失败仍通过公开 `shutdown()` 正常关闭 | 250685836、282305362 |
 
-`/workflow-authoring` 是技能，`/deep-research` 来自 workflow metadata 到 prompt command 的动态映射；只搜索 `name:"…"` 会漏报。后者的注册链证据还包括内置 workflow 合并（262053985）、动态命令映射（263992661）和命令加载器（250709891）。
+本包通过 `/workflow-authoring` 加载编写参考；用户目录和受信项目中的工作流根据脚本的 `meta.name` 注册为命令，不预置研究命令。
 
 ## 主机与 UI 边界
 

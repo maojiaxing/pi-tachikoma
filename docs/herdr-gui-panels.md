@@ -1,5 +1,7 @@
 # Windows Herdr App：把已有 Core terminal 显示为 GUI pane
 
+这是桌面插件迁出前的接口研究记录，不是 `pi-tachikoma` 的安装或使用指南。现行包仅保留 [Herdr Core 执行及可选面板打开请求](agent-backends.md)，不实现桌面布局。
+
 ## 结论
 
 **存在第一方、Windows 可用的支持接口：`herdr-app do terminal.keep --terminal <address> --place tab|right|down`。** 它把同一 Core 中正在运行、尚无 model pane 的 terminal 加入 GUI，而不是重新启动程序。不要使用旧 Herdr TUI／Maestro 的 Unix-only API，也不要把 `hc attach` 当作 GUI 开面板接口。[A1][A2][A3]

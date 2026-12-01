@@ -8,7 +8,7 @@ import { readWorkflowSettings } from "../core/workflow/settings.ts";
 import type { WorkflowSuite } from "../workflow-suite.ts";
 
 const EFFORT_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
-const RESERVED = new Set(["agents", "tasks", "workflows", "subtask", "clear", "exit", "fork", "clone", "deep-research", "workflow-authoring", "effort", "batch"]);
+const RESERVED = new Set(["agents", "tasks", "workflows", "subtask", "clear", "exit", "fork", "clone", "workflow-authoring", "effort", "batch"]);
 // Worded as the Workflow tool's own card is.
 const STARTED = (name: string): string => `Started ${name} in the background (/workflows to view)`;
 export function hasUltracode(text: string): boolean {
@@ -56,13 +56,6 @@ export function registerWorkflowCommands(api: ExtensionAPI, suite: WorkflowSuite
 	api.registerCommand("workflow-authoring", { description: "Load the pi-tachikoma Workflow script authoring reference", async handler(_args, context) {
 		if (!readWorkflowSettings(api.getSettings()).enabled) { context.ui.notify("Dynamic workflows are disabled (cockpit.workflows.enabled).", "info"); return; }
 		api.sendMessage({ customType: "pi-cockpit:workflow-authoring", content: readFileSync(new URL("../../../skills/workflow-authoring/SKILL.md", import.meta.url), "utf8"), display: true });
-	} });
-	api.registerCommand("deep-research", { description: "Deep research harness — fan-out web searches, fetch sources, adversarially verify claims, synthesize a cited report", async handler(question, context) {
-		if (!question.trim()) { context.ui.notify("Usage: /deep-research <question>", "info"); return; }
-		const webTool = api.getActiveTools().some((name) => /web.?search|search.?web|fetch.?content|source.?check/i.test(name));
-		if (!webTool) { context.ui.notify("/deep-research needs a web search tool, which is not enabled in this session.", "warning"); return; }
-		try { const run = await suite.start({ name: "deep-research", args: question.trim() }, context); appendLaunch(run); context.ui.notify(STARTED("deep-research") + " · " + run.id, "info"); }
-		catch (error) { context.ui.notify(String(error), "error"); }
 	} });
 	const registerSaved = (context: ExtensionContext): void => {
 		if (!readWorkflowSettings(api.getSettings()).enabled) return;

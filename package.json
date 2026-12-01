@@ -15,15 +15,13 @@
   "files": [
     "extensions",
     "src",
-    "herdr",
     "skills",
-    "workflows",
     "README.md",
     "docs",
     "!docs/eli5-pi-subagents-cc-ui.html",
     "scripts",
     "tests",
-    "third-party",
+    "THIRD-PARTY-NOTICES.md",
     "tsconfig.json"
   ],
   "scripts": {

@@ -13,7 +13,7 @@ pi-tachikoma 自带 agent 运行时。所有环境使用 `Agent`、`SendMessage`
 
 设置 `PI_COCKPIT_AGENT_BACKEND=in-process` 可以在 Herdr 内使用进程内执行器。`herdr` 显式选择要求完整的 Windows Core 绑定；缺少绑定时报错，不自动换后端。`auto` 是默认值。也可在 Pi 设置的 `cockpit.agents.backend` 中配置。改变实际 Core 绑定后需重启 Pi；普通代码更新用 `/reload`。
 
-在 Herdr 交互会话中，`PI_COCKPIT_AGENT_TEAMS=1` 或 `cockpit.agents.teams: true` 启用 Teams。通过 `Agent` 的 `name` 创建的 teammate 在主会话右侧等高排列，新增或退出成员后自动均分右列。进程内会话通过 `/tasks` 查看成员。
+在 Herdr 交互会话中，`PI_COCKPIT_AGENT_TEAMS=1` 或 `cockpit.agents.teams: true` 启用 Teams。执行器管理成员的生命周期；桌面分屏与排列由独立的 Herdr 插件负责。进程内会话通过 `/tasks` 查看成员。
 
 ## 工具与命令
 
@@ -107,7 +107,7 @@ hc run --json --bg --no-notify --parent <caller> --outlive-parent --cwd <directo
   -- <absolute-node> --single-threaded --experimental-strip-types <child/main.ts> <launch.json>
 ```
 
-Core 父子关系维持原有 Agents 树。子进程不继承 `herdr.space` / `herdr.tab` 标签，不自动新建面板。展示器打开 [现有侧栏模块的 panel 命令](herdr-panel-navigation.md)，选择子 agent 时使用当前终端面板，返回父面板不会停止子进程。
+Core 保留真实父子关系，但不继承 `herdr.space` / `herdr.tab` 标签，也不自动创建面板。选择子 agent 时，展示器可向外部 Herdr 桌面插件请求打开对应终端；未安装插件或命令不可用时返回未打开，不影响执行、停止或结果交付。
 
 启动文件版本 2 增加 kind、depth、轮次上限及收件文件，仍接受版本 1 以恢复旧会话。活动文件提供状态、工具调用数和 token 数。子扩展读取收件文件并向当前 Pi 会话投递消息；退出时尚未读取的消息由 suite 在原会话上继续执行。
 
@@ -153,7 +153,6 @@ npm test
 npm run typecheck
 npm pack --dry-run
 node --experimental-strip-types scripts/check-core-lifecycle.mts --run
-node --experimental-strip-types scripts/check-core-gui.mts --run
 node --experimental-strip-types scripts/check-session-agent.mts --run
 node --experimental-strip-types scripts/check-agent-display.mts --run
 node --experimental-strip-types scripts/check-agent-panel.mts --run
@@ -161,7 +160,7 @@ node --experimental-strip-types scripts/check-agent-panel.mts --run
 
 默认测试使用真实 Pi SDK、确定性的本地 provider 和替代的 hc 边界，覆盖两个执行器的启动、工具策略、消息、停止、恢复、仅送达一次、退出确认、reload 和 UI 视图。测试不会调用付费模型。
 
-真实生命周期检查创建隔离 Core，使用统一工具和真实 Pi CLI，覆盖并行、唤醒、消息、中断、停止、恢复、错误、凭据和中文路径，最后核对原 Core PID 未变。GUI 检查使用当前 Herdr App，验证原生 Agents 树、侧栏面板切换、返回、reload、恢复和停止，只清理自己拥有的测试子进程。
+真实生命周期检查创建隔离 Core，使用统一工具和真实 Pi CLI，覆盖并行、唤醒、消息、中断、停止、恢复、错误、凭据和中文路径，最后核对原 Core PID 未变。Herdr 桌面插件及其 GUI 验收不在本仓库维护。
 
 `check-agent-display.mts` 在隔离 Core 的伪终端里启动真实的终端界面，用回环模型依次触发等待中的 agent、后台 agent、codemode 脚本里的 `tools.Agent()` 和一个 workflow，核对屏幕上的卡片、结果通知和 `/workflows` 三层视图。`hc read` 要等屏幕静止才返回，所以 `/workflows` 是在运行结束后读取的；运行中的画面见实施计划记录的证据。
 

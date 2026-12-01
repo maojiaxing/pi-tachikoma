@@ -171,7 +171,7 @@ const port = httpServer.address();
 assert.ok(port && typeof port === "object");
 const provider = { api: "openai-completions", apiKey: "$" + keyVariable, baseUrl: `http://127.0.0.1:${port.port}/v1`, models: [{ id: "fixture", name: "Fixture", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 65536, maxTokens: 512 }] };
 const pluginPath = join(directory, "pi-cockpit");
-for (const part of ["extensions", "src", "skills", "workflows"]) cpSync(fileURLToPath(new URL(`../${part}`, import.meta.url)), join(pluginPath, part), { recursive: true });
+for (const part of ["extensions", "src", "skills"]) cpSync(fileURLToPath(new URL(`../${part}`, import.meta.url)), join(pluginPath, part), { recursive: true });
 cpSync(fileURLToPath(new URL("../package.json", import.meta.url)), join(pluginPath, "package.json"));
 mkdirSync(join(workspace, "node_modules"), { recursive: true });
 for (const dependency of ["acorn", "ajv"]) { const source = fileURLToPath(new URL("../node_modules/" + dependency, import.meta.url)); if (existsSync(source)) symlinkSync(source, join(workspace, "node_modules", dependency), "junction"); }

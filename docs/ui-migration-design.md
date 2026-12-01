@@ -324,9 +324,7 @@ Review changed files and verify findings
 
 ### 来源
 
-新增 `third-party/pi-claude-code-ui/` 与 `third-party/pi-subagents/` 的来源记录、NOTICE、实际取得的许可证及提取映射，加入发布清单。保留 source README 对 pi-diff/pi-pretty/pi-polish/pi-tool-display 的致谢。
-
-pi-subagents 的 MIT LICENSE 已随包保留；pi-cc-tools 固定提交只在元数据中声明 MIT，没有独立 LICENSE 文件。已在 [NOTICE](../third-party/pi-claude-code-ui/NOTICE.md) 记录核验结果、来源和致谢，没有补写作者、年份或许可证原文。
+根目录 [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md) 随包保留两个项目的来源、固定提交、提取映射和致谢，包含 pi-subagents 的 MIT 许可证全文。pi-cc-tools 固定提交只在元数据中声明 MIT，未提供独立 LICENSE；声明记录这一核验结果，不补写上游版权或许可证文本。
 
 ## 10. 完成与切换条件
 

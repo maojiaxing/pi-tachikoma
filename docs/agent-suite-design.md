@@ -2,6 +2,8 @@
 
 这是以 Pi 1.6.0 为基准的原始设计稿，不是当前发布状态。原实施顺序见[同期计划](agent-suite-implementation-plan.md)；本稿示意图中的 `domain/` 后来迁为 `src/agents/core/`。现行目录、UI 和验证结果见 [UI 迁移计划](ui-migration-plan.md)。原设计核对基准：Claude Code 官方文档（文中出现的最高版本号为 v2.1.327）、Pi 1.6.0、pi-cockpit 1.0.0。
 
+本文所列的内置研究预设、Herdr 桌面侧栏和面板是当时的设计范围；现行包不附带研究预设，桌面界面由独立插件维护。
+
 文中三种标记：**[CC]** 为官方文档核实的事实，**[设计]** 为本方案的取舍，**[待验证]** 为动手前必须先试的假设。
 
 ## 1. 结论
@@ -431,7 +433,7 @@ Result
 
 ### 5.8 Herdr 后端的展示
 
-侧栏树、点击切换 panel、"返回原面板"按钮已经实现并验证过（见 `herdr-panel-navigation.md`）。普通子 agent 保持该展示方式。**Agent Teams 在 Herdr 后端默认采用拆分布局：主会话留在左侧，团队里的所有子 agent 在右侧同一列等高排列，每个 agent 一个 panel；新增成员追加到右列，关闭成员移除它自己的 panel。** 该规则只适用于 Herdr，进程内后端继续使用 Pi 终端内的列表和查看器；Workflow 也维持进程内展示。需要补的：
+侧栏树、点击切换 panel、"返回原面板"按钮在当时的桌面实现中已验证（现在由独立插件维护）。普通子 agent 保持该展示方式。**Agent Teams 在 Herdr 后端默认采用拆分布局：主会话留在左侧，团队里的所有子 agent 在右侧同一列等高排列，每个 agent 一个 panel；新增成员追加到右列，关闭成员移除它自己的 panel。** 该规则只适用于 Herdr，进程内后端继续使用 Pi 终端内的列表和查看器；Workflow 也维持进程内展示。需要补的：
 
 - **启动时带上角色信息**：给终端加标签 `cockpit_kind`（subagent / teammate）和 `cockpit_name`，侧栏据此区分 teammate 和普通子 agent。
 - **空闲的 teammate**：终端保持打开（现有的 `interactive` 行为），侧栏显示 idle。

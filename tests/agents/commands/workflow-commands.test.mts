@@ -1,7 +1,9 @@
 /** Text the workflow commands print, worded as Claude Code words the same commands. */
 import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
-import { createSuiteFixture } from "../../support/suite-fixture.mts";
+import { createSuiteFixture, waitFor } from "../../support/suite-fixture.mts";
 
 test("/effort reports the level it set, the current level, and rejects an unknown one", async (testContext) => {
 	const fixture = await createSuiteFixture(testContext);
@@ -30,11 +32,16 @@ for (const disabled of ["setting", "tool"] as const) {
 }
 
 
-test("/deep-research without a question, or without a web tool, explains itself and starts nothing", async (testContext) => {
-	const fixture = await createSuiteFixture(testContext);
-	assert.equal(await fixture.command("/deep-research  "), "Usage: /deep-research <question>");
-	assert.equal(await fixture.command("/deep-research is the sky blue"), "/deep-research needs a web search tool, which is not enabled in this session.");
+test("a user-saved workflow can use the former built-in name without a web tool", async (t) => {
+	const fixture = await createSuiteFixture(t, { tools: ["Workflow"], prepare({ agentDirectory }) {
+		const dir = join(agentDirectory, "workflows"); mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, "deep-research.js"), 'export const meta={name:"deep-research",description:"My saved workflow"}; return "USER_SAVED:" + args;');
+	} });
+	assert.match(await fixture.command("/deep-research local-only"), /Started deep-research in the background/);
+	await waitFor(() => fixture.session.messages.some(m => m.role === "custom" && m.customType === "pi-cockpit:workflow-result" &&
+		typeof m.content === "string" && m.content.endsWith("USER_SAVED:local-only")), "user workflow returned its own result");
 	assert.equal(fixture.agentRequests.length, 0);
+	assert.deepEqual(fixture.extensionErrors, []);
 });
 
 test("/workflows prints that nothing has run when the host cannot show the view", async (testContext) => {
@@ -47,7 +54,7 @@ for (const mode of ["rpc", "print"] as const) {
 		const fixture = await createSuiteFixture(testContext, { mode });
 		assert.equal(await fixture.command("/effort"), mode === "print" ? "" : "Current effort level: off");
 		assert.equal(await fixture.command("/workflows"), mode === "print" ? "" : "No workflow runs.");
-		assert.equal(await fixture.command("/deep-research"), mode === "print" ? "" : "Usage: /deep-research <question>");
+		assert.equal(await fixture.command("/workflows pause missing"), mode === "print" ? "" : "Unknown workflow: missing");
 		assert.equal(fixture.agentRequests.length, 0);
 	});
 }
