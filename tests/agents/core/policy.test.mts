@@ -1,7 +1,6 @@
-/** Policy, settings and backend selection are plain functions; they are tested without a Pi session. */
+/** Policy and settings are plain functions; they are tested without a Pi session. */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { selectBackend, isHerdrAvailable } from "../../../src/agents/backends/select-backend.ts";
 import { canSpawn, resolveThinkingLevel, resolveToolSet } from "../../../src/agents/core/policy.ts";
 import { DEFAULT_MAX_CONCURRENT_AGENTS, DEFAULT_MAX_DEPTH, readAgentSettings } from "../../../src/agents/settings.ts";
 
@@ -36,26 +35,9 @@ test("an agent at the depth limit may not spawn", () => {
 });
 
 test("settings come from the environment, then Pi's cockpit.agents block, then defaults", () => {
-	assert.deepEqual(readAgentSettings({}), { teams: false, tasks: false, backend: "auto", maxDepth: DEFAULT_MAX_DEPTH, maxConcurrentAgents: DEFAULT_MAX_CONCURRENT_AGENTS, modelAliases: {} });
-	const stored = { cockpit: { agents: { backend: "in-process", maxDepth: 2, maxConcurrentAgents: 5, modelAliases: { fast: "local/small", broken: "no-slash" } } } };
-	assert.deepEqual(readAgentSettings({}, stored), { teams: false, tasks: false, backend: "in-process", maxDepth: 2, maxConcurrentAgents: 5, modelAliases: { fast: "local/small" } });
-	const environment = { PI_COCKPIT_AGENT_BACKEND: "herdr", PI_COCKPIT_MAX_SUBAGENT_DEPTH: "1", PI_COCKPIT_MAX_CONCURRENT_SUBAGENTS: "not-a-number" };
-	assert.deepEqual(readAgentSettings(environment, stored), { teams: false, tasks: false, backend: "herdr", maxDepth: 1, maxConcurrentAgents: 5, modelAliases: { fast: "local/small" } });
-});
-
-test("subagents follow the environment, while forks and workflow agents always run in process", () => {
-	assert.equal(selectBackend("auto", false, "subagent"), "in-process");
-	assert.equal(selectBackend("auto", true, "subagent"), "herdr");
-	assert.equal(selectBackend("auto", true, "teammate"), "herdr");
-	assert.equal(selectBackend("auto", true, "fork"), "in-process");
-	assert.equal(selectBackend("herdr", true, "workflow-agent"), "in-process");
-	assert.equal(selectBackend("in-process", true, "subagent"), "in-process");
-	assert.throws(() => selectBackend("herdr", false, "subagent"), /not a Windows Herdr Core terminal/);
-});
-
-test("the Herdr backend needs Windows and a complete Core terminal binding", () => {
-	assert.equal(isHerdrAvailable({ HC_TERMINAL_ID: "t1", HC_TERMINAL_SOCKET: "pipe" }, "win32"), true);
-	assert.equal(isHerdrAvailable({ HC_TERMINAL_ID: "t1", HC_SOCKET: "pipe" }, "win32"), true);
-	assert.equal(isHerdrAvailable({ HC_TERMINAL_ID: "t1" }, "win32"), false);
-	assert.equal(isHerdrAvailable({ HC_TERMINAL_ID: "t1", HC_TERMINAL_SOCKET: "socket" }, "linux"), false);
+	assert.deepEqual(readAgentSettings({}), { teams: false, tasks: false, maxDepth: DEFAULT_MAX_DEPTH, maxConcurrentAgents: DEFAULT_MAX_CONCURRENT_AGENTS, modelAliases: {} });
+	const stored = { cockpit: { agents: { teams: true, tasks: true, maxDepth: 2, maxConcurrentAgents: 5, modelAliases: { fast: "local/small", broken: "no-slash" } } } };
+	assert.deepEqual(readAgentSettings({}, stored), { teams: true, tasks: true, maxDepth: 2, maxConcurrentAgents: 5, modelAliases: { fast: "local/small" } });
+	const environment = { PI_COCKPIT_AGENT_TEAMS: "0", PI_COCKPIT_MAX_SUBAGENT_DEPTH: "1", PI_COCKPIT_MAX_CONCURRENT_SUBAGENTS: "not-a-number" };
+	assert.deepEqual(readAgentSettings(environment, stored), { teams: false, tasks: true, maxDepth: 1, maxConcurrentAgents: 5, modelAliases: { fast: "local/small" } });
 });

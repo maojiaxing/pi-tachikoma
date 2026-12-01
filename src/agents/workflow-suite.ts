@@ -9,6 +9,15 @@ import { discoverSavedWorkflows, resolveWorkflowSource, saveWorkflow, type Saved
 import { readWorkflowSettings } from "./core/workflow/settings.ts";
 import { isWorkflowFinished, type WorkflowAgentLauncher, type WorkflowAgentRecord, type WorkflowRecord } from "./core/workflow/run-record.ts";
 import { WorkflowTranscriptSource, type TranscriptSource } from "./presentation/workflow/transcript-source.ts";
+import { setBackgroundWorkflowCount } from "../shared/background-activity.ts";
+
+function activeWorkflowCount(records: Iterable<WorkflowRecord>): number {
+	let count = 0;
+	for (const run of records) {
+		if (run.state === "running" || run.state === "stopping" || run.agents.some((agent) => agent.state === "running")) count++;
+	}
+	return count;
+}
 
 interface WorkflowSession {
 	runs: Map<string, WorkflowEngine>; records: Map<string, WorkflowRecord>; pendingResults?: WorkflowRecord[];
@@ -76,16 +85,21 @@ export class WorkflowSuite {
 		}
 		this.state = state;
 		sessions.set(id, state);
+		setBackgroundWorkflowCount(id, activeWorkflowCount(state.records.values()), this.api.events);
 		for (const record of state.pendingResults?.splice(0) ?? []) this.deliverResult(state, record);
 	}
 	async unbind(reason: string): Promise<void> {
+		const sessionId = this.context?.sessionManager.getSessionId();
 		if (this.state) {
 			this.state.shuttingDown = reason !== "reload";
 			this.state.api = undefined;
 			this.state.agents = undefined;
 			this.state.context = undefined;
 		}
-		if (reason !== "reload") await Promise.all([...this.state?.runs.values() ?? []].map((run) => run.stop()));
+		if (reason !== "reload") {
+			await Promise.all([...this.state?.runs.values() ?? []].map((run) => run.stop()));
+			if (sessionId) setBackgroundWorkflowCount(sessionId, 0, this.api.events);
+		}
 		for (const listener of this.subscriptions) this.state?.listeners?.delete(listener);
 		this.subscriptions.clear();
 		this.compatibilitySubscription = undefined;
@@ -207,12 +221,19 @@ export class WorkflowSuite {
 		};
 		const { WorkflowEngine } = await import("./core/workflow/engine.ts");
 		if (state.shuttingDown || !state.context || !state.agents) throw new Error("Workflow launch was cancelled by session replacement.");
-		const run = new WorkflowEngine({ sessionId: context.sessionManager.getSessionId(), directory, script: script.source, args: input.args,
-			concurrency: settings.concurrency, previous, launch, onChange: (record) => { state.records.set(record.id, record); notify(state); } });
+		const sessionId = context.sessionManager.getSessionId();
+		const run = new WorkflowEngine({ sessionId, directory, script: script.source, args: input.args,
+			concurrency: settings.concurrency, previous, launch, onChange: (record) => {
+				state.records.set(record.id, record);
+				setBackgroundWorkflowCount(sessionId, activeWorkflowCount(state.records.values()), state.api?.events);
+				notify(state);
+			} });
 		transcriptDirectory = join(run.record.directory, "agents");
 		state.runs.set(run.record.id, run);
 		state.records.set(run.record.id, run.record);
+		setBackgroundWorkflowCount(sessionId, activeWorkflowCount(state.records.values()), this.api.events);
 		void run.settled.then((record) => {
+			setBackgroundWorkflowCount(sessionId, activeWorkflowCount(state.records.values()), state.api?.events);
 			notify(state);
 			if (state.api) this.deliverResult(state, record);
 			else if (!state.shuttingDown) (state.pendingResults ??= []).push(record);

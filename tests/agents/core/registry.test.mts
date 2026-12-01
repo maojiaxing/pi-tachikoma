@@ -109,9 +109,9 @@ test("a name reaches its running holder, then the most recent agent that carried
 
 test("records are persisted beside the transcripts and removed only once the agent has no handle", (testContext) => {
 	const { registry, spec } = createRegistry(testContext);
-	const record = registry.create(spec("worker"), "herdr", true);
+	const record = registry.create(spec("worker"), "in-process", true);
 	const stored = JSON.parse(readFileSync(metadataFile(record), "utf8"));
-	assert.deepEqual({ id: stored.id, backend: stored.backend, foreground: stored.foreground, state: stored.state }, { id: record.id, backend: "herdr", foreground: true, state: "starting" });
+	assert.deepEqual({ id: stored.id, backend: stored.backend, foreground: stored.foreground, state: stored.state }, { id: record.id, backend: "in-process", foreground: true, state: "starting" });
 	const agent = standInHandle(record.id);
 	registry.attach(record, agent.handle);
 	registry.remove(record.id);

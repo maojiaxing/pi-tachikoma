@@ -2,18 +2,19 @@
 
 pi-tachikoma 自带 agent 运行时。所有环境使用 `Agent`、`SendMessage`、`TaskStop`、`ListAgents`；不依赖 `@tintinweb/pi-subagents`，也不需要临时功能开关。
 
-## 两个后端
+## 执行模型与 Herdr 集成
 
-| 环境 | 默认执行器 | 展示方式 |
-| --- | --- | --- |
-| Windows，具有 `HC_TERMINAL_ID` 及 `HC_TERMINAL_SOCKET` 或 `HC_SOCKET` | Herdr：通过 `hc` 启动独立 Pi 进程 | Herdr Agents 树和现有终端面板 |
-| 其他环境 | 进程内：父进程里的独立 Pi SDK 会话 | 输入框下方的 agent 列表、转录查看器 |
+所有类型的 agent（`subagent`、`fork`、`teammate`、`workflow-agent`）统一在**发起 Pi 进程内**以独立 Pi SDK 会话执行，不再启动独立 Node/Pi 子进程，也不再提供后端切换参数（`--teammate-mode`、`PI_COCKPIT_AGENT_BACKEND`、`cockpit.agents.backend` 与 `/agent-backend` 已移除）。
 
-功能和展示分别由 `AgentExecutor`、`AgentPresenter` 实现。工具和命令调用共用的 suite，视图通过 `SuiteActions` 操作 agent。`/tasks` 汇总两种后端的记录，打开具体 agent 时交给它所属的展示器。
+| 维度 | 行为 |
+| --- | --- |
+| 执行器 | 统一 `in-process`：父进程内的独立 Pi SDK 会话与转录文件 |
+| 终端内展示 | 输入框下方的 agent 列表、转录查看器、`/tasks`、`/workflows` |
+| Herdr 集成 | 根会话检测到 `HC_TERMINAL_ID`（Windows / macOS / Linux 全平台）时，自动通过 Herdr Core JSON-RPC 双向桥接同步 `tachikoma.*` 终端标签并响应 Herdr mod 控制指令；父终端状态向上聚合活跃后台子任务与 workflow |
 
-设置 `PI_COCKPIT_AGENT_BACKEND=in-process` 可以在 Herdr 内使用进程内执行器。`herdr` 显式选择要求完整的 Windows Core 绑定；缺少绑定时报错，不自动换后端。`auto` 是默认值。也可在 Pi 设置的 `cockpit.agents.backend` 中配置。改变实际 Core 绑定后需重启 Pi；普通代码更新用 `/reload`。
+功能与展示由 `AgentExecutor`、`AgentPresenter` 与 `HerdrAgentBridge` 协作完成。交互会话中，`PI_COCKPIT_AGENT_TEAMS=1` 或 `cockpit.agents.teams: true` 启用 Teams（所有 teammate 在进程内运行，通过共享任务板和收件箱协作，通过 `/tasks` 或 Herdr mod 查看与控制）。磁盘上遗留的旧 `backend: "herdr"` 记录按只读 `stopped` 状态展示，不支持恢复运行。
 
-在 Herdr 交互会话中，`PI_COCKPIT_AGENT_TEAMS=1` 或 `cockpit.agents.teams: true` 启用 Teams。执行器管理成员的生命周期；桌面分屏与排列由独立的 Herdr 插件负责。进程内会话通过 `/tasks` 查看成员。
+完整的 `tachikoma.*` 协议规范见 [herdr-in-process-protocol.md](herdr-in-process-protocol.md)，参考轻量 Herdr mod 见 [herdr-mod/tachikoma-agents/](../herdr-mod/tachikoma-agents/README.md)。
 
 ## 工具与命令
 
@@ -26,7 +27,6 @@ pi-tachikoma 自带 agent 运行时。所有环境使用 `Agent`、`SendMessage`
 | `/agents` | 查看内置、用户和项目 agent 类型及来源 |
 | `/tasks` | 打开后台任务列表；RPC 主机接收文本通知，print 模式的 `ui.notify()` 是空操作 |
 | `/list-agents`、`/peers` | 查看 agent 状态 |
-| `/agent-backend` | 查看执行后端及工具可用性 |
 | `/batch <说明>` | 加载内置 batch skill：调研、拆成 5–30 个互不依赖的单元、给出计划，用户同意后每个单元由一个 `isolation: "worktree"` 的 agent 完成 |
 | `--agents '<json>'` | 仅本次会话有效的 agent 类型 |
 | `--agent <name>` | 主会话以该定义运行 |
@@ -46,7 +46,7 @@ pi-tachikoma 自带 agent 运行时。所有环境使用 `Agent`、`SendMessage`
 | `Agent` 调用 | `Explore(Inspect notes) @name`：类型（未指定时为 `Agent`）、描述、名字 | 加上提示词 |
 | 等待中的 `Agent` | `⎿  read src/a.ts`，下一行是 `3 tool uses · 4.2k tokens` | 同左 |
 | 等待结束的 `Agent` | `⎿  Done (12 tool uses · 18.4k tokens · 42s)`；失败时再加一行原因 | 加上结果全文 |
-| 后台 `Agent` | `⎿  Running in the background (↓ to manage)`；Herdr 后端是 `Running in a Herdr terminal (/tasks to manage)` | 同左 |
+| 后台 `Agent` | `⎿  Running in the background (↓ to manage)` | 同左 |
 | 后台结果通知 | `✔ Agent "name" completed (12 tool uses · 18.4k tokens · 42s)` | 加上结果全文和输出文件路径 |
 | `Workflow` 调用 | `Workflow(audit)`，`⎿  Running in the background (/workflows to view)`，再一行阶段列表 | 同左 |
 | workflow 结果通知 | `✔ Workflow "audit" completed (40 agents · 3m12s)` | 加上结果 |
@@ -96,34 +96,14 @@ Pi 1.6.0 支持 stdio 和 streamable HTTP，不支持 SSE。配置错误拒绝�
 
 进程内 agent 结束后异步关闭其内建 MCP 连接，并销毁 SDK 会话；父会话退出会等待已结束 agent 的清理。Pi 的文件扩展工厂可能与父会话共享模块状态，因此不向这些扩展广播伪造的子会话 `session_shutdown(quit)`。Herdr 子进程独立运行，由 Pi 自身关闭其扩展与连接。
 
-## Herdr 进程与生命周期
+## Herdr Core 双向桥接与生命周期
 
-启动使用绝对路径和参数数组：
+检测到 `HC_TERMINAL_ID` 时，根会话自动启动 `HerdrAgentBridge`（`src/agents/herdr/*`），不创建子终端进程：
 
-```text
-hc run --json --bg --no-notify --parent <caller> --outlive-parent --cwd <directory>
-  --name <resource> --label pi_context_meter_owner=<launch-id>
-  --label cockpit_kind=<kind> --label cockpit_name=<name>
-  -- <absolute-node> --single-threaded --experimental-strip-types <child/main.ts> <launch.json>
-```
-
-Core 保留真实父子关系，但不继承 `herdr.space` / `herdr.tab` 标签，也不自动创建面板。选择子 agent 时，展示器可向外部 Herdr 桌面插件请求打开对应终端；未安装插件或命令不可用时返回未打开，不影响执行、停止或结果交付。
-
-启动文件版本 2 增加 kind、depth、轮次上限及收件文件，仍接受版本 1 以恢复旧会话。活动文件提供状态、工具调用数和 token 数。子扩展读取收件文件并向当前 Pi 会话投递消息；退出时尚未读取的消息由 suite 在原会话上继续执行。
-
-默认子进程在最终响应完全结束后关闭。子进程内部仍提供 `core_subagent_done` 以显式结束长期会话；它不是父会话的公开工具。旧 `core_caller_ping` 不再注册，仅在恢复旧记录时过滤它。旧父级 `core_subagent*` 工具已移除。
-
-匹配的结果文件不是退出证据。宿主还必须确认所拥有的 Core 终端已退出；成功要求退出码为 0。非零退出会覆盖成功声明。中断不发布完成结果。启动未确认时保留原有身份，不自动重试；此时的停止请求会在同一子进程出现后执行。
-
-启动诊断保存在该次启动目录的 `startup.json`，分别记录 CLI 检测、dispatch 返回、所有权匹配、首次 heartbeat 和首次 active 的时间。3 秒候选检测与 10 秒命令预算保持不变；找不到程序、超时、取消和其他错误分别分类，不再把所有检测失败报成 PATH 缺失。诊断只保留受控错误字段，不包含参数、提示正文、环境变量或原始 stderr。获得 live terminal 但尚无有效 heartbeat 时保持 `starting`；dispatch 不确定时显示 `launch unconfirmed`，不会自动重发。
-
-可用 `node --experimental-strip-types scripts/check-herdr-startup-timing.mjs --run --user-core-pid <PID>` 在独立 Core 上复测；fresh profile 样本不代表清空 Windows 文件缓存后的冷启动。测量使用受控 Node child，不能替代真实 Pi、MCP 或 provider 的启动耗时证据。
-
-`${sessionFile}.core.lock` 防止同时恢复写入同一会话。恢复核对原父会话、Core 绑定、退出状态和当前工具/模型范围。父 `/reload` 保留运行、清理和送达状态；退出父进程会解除监控，不杀死普通子进程。重新打开同一父会话时从其专属目录恢复记录；仍在运行的 Herdr 子进程核对 owner、Core 绑定和会话文件后重新接入监控，不派发新进程。失去父进程的进程内会话标为 `stopped`，可发送消息继续保存的对话；绑定不符或后端不可用时明确显示 `monitor unavailable`。
-
-调用方环境和临时 API 凭据通过一次性本地通道传给子进程。凭据不会写入 Core 启动参数、任务文件或 auth.json。已解析的请求头保留字面值及 `null` 删除语义。子进程依赖正常 Pi 资源发现模型/provider 定义，不序列化任意 SDK 内存 provider。
-
-Node 24.16.0 / Windows 的 fetch 退出路径曾触发原生关闭竞态；子进程使用 `--single-threaded` 避免该 V8 后台任务路径。异步 I/O 和多个子进程仍并发。相关依据见 [Node #61999](https://github.com/nodejs/node/pull/61999)；这不是对全局 Node 的修改。
+- **传输层**：优先直连 `HC_TERMINAL_SOCKET || HC_SOCKET` 的 Herdr Core JSON-RPC（`hello` + `terminal.get`/`terminal.label` 独立连接，另开一条 plain 连接执行 `events.subscribe`），零子进程开销；不可用时读写降级为 `hc get` / `hc label`。
+- **出站状态**：按结构变化及时刷出、高频指标（`act`/`tools`/`tokens`/`done`）节流合并，在父终端写入 `tachikoma.meta` 与 `tachikoma.node.*`（涵盖嵌套 `subagent`/`fork`、含 `idle` 状态的 `teammate`、`workflow` 及其运行中的 `workflow-agent`）。
+- **入站控制**：通过 `events.subscribe` 实时消费 `tachikoma.cmd.<reqId>`，支持 `open`、`stop`、`interrupt`、`message`、`dismiss` 及 workflow 的 `pause`/`resume`/`stop`/`skip`/`retry`，完成后清除命令标签并写入短生命周期 `tachikoma.ack.<reqId>`。
+- **会话生命周期与父状态聚合**：`session_start` 清理旧会话/崩溃残留标签；`/reload` 保留活跃标签避免侧边栏闪烁；非 `reload` 的 `session_shutdown` 清除全部本会话标签。父终端的 Herdr `working`/`idle` 状态向上聚合活跃后台子任务与运行中 workflow（不含 `idle` teammate）。
 
 ## 外部包迁移
 

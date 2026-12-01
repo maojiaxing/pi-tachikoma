@@ -1,5 +1,6 @@
 /** Event assembly. Each root session owns its reducer, one deadline timer, indicator, and reporter. */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { activeBackgroundWorkCount, BACKGROUND_ACTIVITY_EVENT } from "../shared/background-activity.ts";
 import { isChildSessionContext } from "../shared/child-session-context.ts";
 import { createHerdrStateReporter, type HerdrStateReporter, type HerdrStateReporterOptions } from "./herdr-state.ts";
 import { canUseActivityUI, createActivityIndicator, createActivityScheduler, type ActivityIndicator, type ActivityScheduler } from "./indicator.ts";
@@ -69,6 +70,8 @@ export function registerActivitySpinner(pi: ExtensionAPI, options: ActivitySpinn
 	let messageTurns = new Map<string, number | undefined>();
 	let ignoredMessageKeys = new Set<string>();
 	let sessionOpen = false;
+	let rootWorking = false;
+	let backgroundWorking = false;
 	let reportSequence = 0;
 	function nextReportSequence(): number {
 		reportSequence = Math.max(reportSequence + 1, Math.trunc(now()) * 1_000 + 1);
@@ -90,7 +93,24 @@ export function registerActivitySpinner(pi: ExtensionAPI, options: ActivitySpinn
 		resetMessageAccounting();
 		hostStatus = false;
 		sessionOpen = false;
+		rootWorking = false;
+		backgroundWorking = false;
 		try { settings.invalidate(); } catch { /* An injectable settings source must not block session disposal. */ }
+	}
+	function sessionIdOf(ctx: ExtensionContext): string | undefined {
+		try {
+			const id = ctx.sessionManager?.getSessionId?.();
+			return typeof id === "string" && id.length > 0 ? id : undefined;
+		} catch { return undefined; }
+	}
+	function syncBackgroundState(ctx: ExtensionContext): boolean {
+		const id = sessionIdOf(ctx);
+		backgroundWorking = id !== undefined && activeBackgroundWorkCount(id) > 0;
+		return backgroundWorking;
+	}
+	function reportAggregatedState(ctx: ExtensionContext): void {
+		if (rootWorking || backgroundWorking) reporter?.working(ctx.sessionManager);
+		else reporter?.settled(ctx.sessionManager);
 	}
 	function contextKey(ctx: ExtensionContext): string | object {
 		const id = ctx.sessionManager?.getSessionId?.();
@@ -113,7 +133,11 @@ export function registerActivitySpinner(pi: ExtensionAPI, options: ActivitySpinn
 			if (!sessionOpen) {
 				sessionOpen = true;
 				// No session_start (older host): the first activity event proves work, not idle.
-				if (!replace) reporter.start(ctx.sessionManager, undefined, "working");
+				if (!replace) {
+					rootWorking = true;
+					syncBackgroundState(ctx);
+					reporter.start(ctx.sessionManager, undefined, "working");
+				}
 			}
 			return true;
 		} catch { if (activeContext === ctx || replace) clearSession(); return false; }
@@ -207,10 +231,24 @@ export function registerActivitySpinner(pi: ExtensionAPI, options: ActivitySpinn
 	function startSession(event: Record<string, unknown>, ctx: ExtensionContext): void {
 		if (!acceptContext(ctx, true)) return;
 		try {
-			const working = ctx.isIdle() === false;
-			reporter?.start(ctx.sessionManager, typeof event.reason === "string" ? event.reason : undefined, working ? "working" : "idle");
-			if (working) dispatch({ type: "request-start", now: now() });
+			rootWorking = ctx.isIdle() === false;
+			syncBackgroundState(ctx);
+			reporter?.start(ctx.sessionManager, typeof event.reason === "string" ? event.reason : undefined, (rootWorking || backgroundWorking) ? "working" : "idle");
+			if (rootWorking) dispatch({ type: "request-start", now: now() });
 		} catch { clearSession(); }
+	}
+	if (typeof pi.events?.on === "function") {
+		const unsubscribeBackground = pi.events.on(BACKGROUND_ACTIVITY_EVENT, (raw: unknown) => {
+			if (disposed || !activeContext || !reporter || isChildSessionContext()) return;
+			const payload = record(raw);
+			const id = sessionIdOf(activeContext);
+			if (!id || payload?.sessionId !== id || typeof payload.activeCount !== "number") return;
+			const next = payload.activeCount > 0;
+			if (next === backgroundWorking) return;
+			backgroundWorking = next;
+			reportAggregatedState(activeContext);
+		});
+		if (typeof unsubscribeBackground === "function") listeners.push(unsubscribeBackground);
 	}
 	on("session_start", startSession);
 	on("session_switch", startSession); // Forward-compatible alias; 1.6.1 uses shutdown + start.
@@ -226,10 +264,11 @@ export function registerActivitySpinner(pi: ExtensionAPI, options: ActivitySpinn
 	const requestStart: ActivityHandler = (_event, ctx) => {
 		if (!acceptContext(ctx)) return;
 		hostStatus = false;
+		rootWorking = true;
 		if (!state.requestActive) resetMessageAccounting();
 		lastTickAt = now();
 		dispatch({ type: "request-start", now: lastTickAt });
-		reporter?.working(ctx.sessionManager);
+		reportAggregatedState(ctx);
 	};
 	on("before_agent_start", requestStart);
 	on("agent_start", requestStart);
@@ -238,11 +277,12 @@ export function registerActivitySpinner(pi: ExtensionAPI, options: ActivitySpinn
 		const id = turnId(event);
 		if (id !== undefined && (state.completedTurns.has(id) || (state.turnActive && id === state.turnId) || (state.turnId !== undefined && id < state.turnId))) return;
 		hostStatus = false;
+		rootWorking = true;
 		if (!state.requestActive) resetMessageAccounting();
 		currentMessageId = undefined;
 		const at = now(); lastTickAt = at;
 		dispatch({ type: "turn-start", now: at, turnId: id, verb: pickSpinnerVerb(options.random) });
-		reporter?.working(ctx.sessionManager);
+		reportAggregatedState(ctx);
 	});
 	on("message_start", (event, ctx) => {
 		if (record(event.message)?.role !== "assistant" || !acceptContext(ctx)) return;
@@ -285,15 +325,18 @@ export function registerActivitySpinner(pi: ExtensionAPI, options: ActivitySpinn
 		if (!acceptContext(ctx)) return;
 		try { if (ctx.isIdle() !== true) return; } catch { clearSession(); return; }
 		hostStatus = false;
+		rootWorking = false;
+		syncBackgroundState(ctx);
 		dispatch({ type: "settled", now: now() });
-		reporter?.settled(ctx.sessionManager);
+		reportAggregatedState(ctx);
 	});
 	for (const eventName of ["auto_retry_start", "compaction_start"]) on(eventName, (_event, ctx) => {
 		if (!acceptContext(ctx)) return;
 		hostStatus = true;
+		rootWorking = true;
 		state = reduceActivityState(state, { type: "request-start", now: now() });
 		state = { ...state, completion: undefined };
-		stopTimer(); indicator?.clear(); reporter?.working(ctx.sessionManager);
+		stopTimer(); indicator?.clear(); reportAggregatedState(ctx);
 	});
 	for (const eventName of ["auto_retry_end", "compaction_end", "model_select", "session_compact"]) on(eventName, (_event, ctx) => {
 		if (!acceptContext(ctx)) return;

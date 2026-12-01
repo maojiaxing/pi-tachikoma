@@ -36,7 +36,7 @@ export function backgroundItems(snapshot: SuiteSnapshot, workflows: readonly Wor
 }
 function describe(agent: AgentView): string {
 	const kind = agent.kind === "workflow-agent" ? "workflow agent" : agent.kind;
-	const where = agent.backend === "herdr" ? "Herdr terminal" : agent.definitionName;
+	const where = agent.backend === "herdr" ? `${agent.definitionName} (legacy)` : agent.definitionName;
 	const state = agent.state === "running" || agent.state === "starting" ? agent.activity : agent.state;
 	return [kind, where, state].filter(Boolean).join(" · ");
 }

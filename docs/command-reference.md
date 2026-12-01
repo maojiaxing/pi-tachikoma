@@ -11,7 +11,6 @@
 | `/tasks` | 同名；`View and manage everything running in the background`；`No tasks currently running` | 后台列表沿用文案；启用 shared tasks 时描述明确改为共享任务板，并指向 `/list-agents` 查看后台代理 | 250212620、271076465 |
 | `/list-agents` | 同名；`List subagents, teammates, and other Claude sessions you can message`；按类别显示计数 | 合并为 `Agents (N):`；空态 `No subagents or teammates.`，不承诺发现其他独立 Pi 会话 | 264038880、277712369、277717886 |
 | `/peers` | `/list-agents` 的真实别名，`aliases:["peers"]` | 两个名字共用 handler，描述明确标为 alias | 264038880 |
-| `/agent-backend` | 无同名，参照 `/effort` 的 `Current …` 查询格式 | `Current agent backend: …`，列出后端可用性和 Agent 工具状态 | 261938437 |
 | `/batch` | 同名可调用技能；`Provide an instruction describing the batch change you want to make.`，随后三个迁移示例 | 采用缺参文本和示例；不承诺每个 agent 都创建 PR；Agent 工具不可用时明确说明 | 258144216–258145073 |
 | `/effort` | 同名；`Current effort level: …`、`Set effort level to …`、`Invalid argument: … . Valid options are: …`；Ultracode 的 on/off 文案 | 使用 Pi 的 thinking levels；不支持 CC 的 `auto`。非法或多余参数不改变设置，workflow 不可用时拒绝启用 Ultracode | 261935290、261937893–261940184 |
 | `/workflow-authoring` | 同名内置可调用技能；`Load the reference for writing Workflow tool scripts` | 加载 Pi 参考文件；加载技能不增加工具、模型或项目信任权限 | 246971628、272408217–272408467 |

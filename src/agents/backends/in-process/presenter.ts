@@ -9,6 +9,7 @@ import { TranscriptViewer } from "./ui/transcript-viewer.ts";
 import { TaskList } from "./ui/task-list.ts";
 import type { WorkflowSuite } from "../../workflow-suite.ts";
 import { buildWorkflowView } from "../../presentation/workflow/view-model.ts";
+import { initialWorkflowDialogState } from "../../presentation/workflow/dialog-state.ts";
 import { showWorkflowDialog } from "../../presentation/workflow/navigation.ts";
 
 const PANEL_WIDGET_KEY = "pi-cockpit:agent-panel";
@@ -30,6 +31,11 @@ function savedMessages(sessionFile: string | undefined): unknown[] {
 	catch { return []; }
 }
 
+interface ActiveModal {
+	close(): void;
+	done: Promise<void>;
+}
+
 export function createInProcessPresenter(actions: () => SuiteActions, workflows?: () => WorkflowSuite | undefined): AgentPresenter {
 	let snapshot: SuiteSnapshot = { agents: [] };
 	let context: ExtensionContext | undefined;
@@ -39,6 +45,7 @@ export function createInProcessPresenter(actions: () => SuiteActions, workflows?
 	let backgroundSelectedId: string | undefined;
 	let frame = 0;
 	let viewOpen = false;
+	let activeModal: ActiveModal | undefined;
 	let requestRender: (() => void) | undefined;
 	let removeInputHandler: (() => void) | undefined;
 	let clock: ReturnType<typeof setInterval> | undefined;
@@ -56,6 +63,32 @@ export function createInProcessPresenter(actions: () => SuiteActions, workflows?
 		try { if (installed && context?.hasUI) context.ui.setWidget(PANEL_WIDGET_KEY, undefined); }
 		catch { context = undefined; }
 		installed = false;
+	};
+
+	const closeActiveModal = async (): Promise<void> => {
+		const modal = activeModal;
+		if (!modal) return;
+		try { modal.close(); } catch { /* ignore */ }
+		await modal.done.catch(() => undefined);
+	};
+
+	const trackModal = async (runner: (registerClose: (close: () => void) => void) => Promise<void>): Promise<void> => {
+		await closeActiveModal();
+		let closeFn: () => void = () => {};
+		let resolveDone!: () => void;
+		const done = new Promise<void>((resolve) => { resolveDone = resolve; });
+		const entry: ActiveModal = { close: () => closeFn(), done };
+		activeModal = entry;
+		viewOpen = true;
+		try {
+			await runner((close) => { closeFn = close; });
+		} finally {
+			if (activeModal === entry) {
+				activeModal = undefined;
+				viewOpen = false;
+			}
+			resolveDone();
+		}
 	};
 
 	const handleKey = (data: string): { consume?: boolean } | undefined => {
@@ -119,11 +152,17 @@ export function createInProcessPresenter(actions: () => SuiteActions, workflows?
 			const sessionFile = snapshot.agents.find((agent) => agent.id === agentId)?.sessionFile;
 			if (sessionFile !== loadedSessionFile) { loadedSessionFile = sessionFile; cachedMessages = savedMessages(sessionFile); }
 		};
-		viewOpen = true;
-		try {
+		await trackModal(async (registerClose) => {
 			await current.ui.custom<void>((tui, theme, _keybindings, done) => {
 				// SessionManager.open() is deliberately outside the component's render path.
 				refreshMessages();
+				let closed = false;
+				const close = (): void => {
+					if (closed) return;
+					closed = true;
+					done();
+				};
+				registerClose(close);
 				const viewer = new TranscriptViewer({
 					theme,
 					agent: () => snapshot.agents.find((agent) => agent.id === agentId),
@@ -131,33 +170,73 @@ export function createInProcessPresenter(actions: () => SuiteActions, workflows?
 					terminalRows: () => tui.terminal.rows,
 					onMessage: (text) => { void actions().message(agentId, text).catch((error: unknown) => current.ui.notify(error instanceof Error ? error.message : String(error), "error")); },
 					onInterrupt: () => { void actions().interrupt(agentId); },
-					onClose: () => done(),
+					onClose: close,
 					onWorkspaceChange: () => tui.requestRender(),
 				});
 				const refresh = setInterval(() => { refreshMessages(); tui.requestRender(); }, VIEW_REFRESH_INTERVAL_MS);
 				refresh.unref();
 				return Object.assign(viewer, { dispose: () => clearInterval(refresh) });
 			});
-		} finally { viewOpen = false; }
+		});
+	};
+
+	const openWorkflow = async (current: ExtensionContext, runId: string, agentIndex?: number): Promise<boolean> => {
+		const workflowSuite = workflows?.();
+		const record = workflowSuite?.list().find((run) => run.id === runId);
+		if (!workflowSuite || !record) return false;
+		let initialState = undefined;
+		if (agentIndex !== undefined) {
+			const matchedAgent = record.agents.find((agent) => agent.index === agentIndex);
+			const base = initialWorkflowDialogState(matchedAgent?.phase, agentIndex);
+			initialState = { ...base, level: "agent" as const, focus: "agents" as const };
+		}
+		await trackModal(async (registerClose) => {
+			await showWorkflowDialog(workflowSuite, runId, current, { initialState, onCloseHandle: registerClose });
+		});
+		return true;
 	};
 
 	const openTaskList = async (current: ExtensionContext): Promise<void> => {
-		viewOpen = true;
-		try {
+		await trackModal(async (registerClose) => {
 			await current.ui.custom<void>((tui, theme, _keys, done) => {
-				const view = new TaskList({ theme, snapshot: () => snapshot, onClose: done });
+				let closed = false;
+				const close = (): void => {
+					if (closed) return;
+					closed = true;
+					done();
+				};
+				registerClose(close);
+				const view = new TaskList({ theme, snapshot: () => snapshot, onClose: close });
 				const refresh = setInterval(() => tui.requestRender(), VIEW_REFRESH_INTERVAL_MS);
 				refresh.unref();
 				return Object.assign(view, { dispose: () => clearInterval(refresh) });
 			});
-		} finally { viewOpen = false; }
+		});
 	};
+
 	const openBackgroundList = async (current: ExtensionContext): Promise<void> => {
+		await closeActiveModal();
+		let cancelledBySwitch = false;
+		let closeInner: () => void = () => {};
+		let resolveDone!: () => void;
+		const done = new Promise<void>((resolve) => { resolveDone = resolve; });
+		const entry: ActiveModal = {
+			close: () => { cancelledBySwitch = true; closeInner(); },
+			done,
+		};
+		activeModal = entry;
 		viewOpen = true;
 		try {
 			// A modal result reopens the same list after its child closes, preserving stable selection.
 			for (;;) {
-				const result = await current.ui.custom<BackgroundListResult>((tui, theme, _keybindings, done) => {
+				const result = await current.ui.custom<BackgroundListResult>((tui, theme, _keybindings, doneCustom) => {
+					let closed = false;
+					const closeCustom = (value: BackgroundListResult): void => {
+						if (closed) return;
+						closed = true;
+						doneCustom(value);
+					};
+					closeInner = () => closeCustom(undefined);
 					const workflowSuite = workflows?.();
 					const list = new BackgroundList({
 						theme, snapshot: () => snapshot, selectedId: backgroundSelectedId,
@@ -166,20 +245,30 @@ export function createInProcessPresenter(actions: () => SuiteActions, workflows?
 						onStop: (agentId) => { void actions().stop(agentId); },
 						onDismiss: (agentId) => actions().dismiss(agentId),
 						onStopWorkflow: (id) => { void workflowSuite?.stopWorkflow(id); },
-						onClose: (selection) => { backgroundSelectedId = list.getSelection(); done(selection); },
+						onClose: (selection) => { backgroundSelectedId = list.getSelection(); closeCustom(selection); },
 					});
 					const unsubscribe = workflowSuite?.subscribe(() => tui.requestRender());
 					const refresh = setInterval(() => { list.tick(); tui.requestRender(); }, CLOCK_INTERVAL_MS);
 					refresh.unref();
 					return Object.assign(list, { dispose: () => { clearInterval(refresh); unsubscribe?.(); } });
 				});
-				if (!result) break;
+				if (!result || cancelledBySwitch) break;
+				// Temporarily yield activeModal ownership to the child dialog, then restore for the loop.
+				if (activeModal === entry) activeModal = undefined;
 				if ("workflow" in result) {
 					const workflowSuite = workflows?.();
-					if (workflowSuite) await showWorkflowDialog(workflowSuite, result.workflow, current);
-				} else await actions().open({ agent: result.open });
+					if (workflowSuite) await showWorkflowDialog(workflowSuite, result.workflow, current, { onCloseHandle: (close) => { closeInner = close; } });
+				} else await openTranscript(current, result.open);
+				if (cancelledBySwitch) break;
+				activeModal = entry;
 			}
-		} finally { viewOpen = false; }
+		} finally {
+			if (activeModal === entry) {
+				activeModal = undefined;
+				viewOpen = false;
+			}
+			resolveDone();
+		}
 	};
 
 	return {
@@ -207,11 +296,18 @@ export function createInProcessPresenter(actions: () => SuiteActions, workflows?
 				await openBackgroundList(current);
 				return true;
 			}
-			if (next.agents.find((agent) => agent.id === target.agent)?.backend !== "in-process") return false;
+			if ("workflow" in target) {
+				return openWorkflow(current, target.workflow, target.agentIndex);
+			}
+			const agent = next.agents.find((entry) => entry.id === target.agent);
+			if (!agent) return false;
 			await openTranscript(current, target.agent);
 			return true;
 		},
 		dispose(): void {
+			activeModal?.close();
+			activeModal = undefined;
+			viewOpen = false;
 			uninstall();
 			context = undefined;
 		},

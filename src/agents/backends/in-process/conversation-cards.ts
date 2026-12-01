@@ -91,9 +91,7 @@ function agentResultBody(result: { content: unknown; details?: unknown }, theme:
 		return lines.join("\n");
 	}
 	if (details.status === "async_launched") {
-		return details.backend === "herdr"
-			? `${BRANCH}Running in a Herdr terminal${theme.fg("dim", " (/tasks to manage)")}`
-			: `${BRANCH}Running in the background${theme.fg("dim", " (↓ to manage)")}`;
+		return `${BRANCH}Running in the background${theme.fg("dim", " (↓ to manage)")}`;
 	}
 	// A call that was refused or threw has no outcome to summarize.
 	if (!details.status) return `${BRANCH}${theme.fg(view.isError ? "error" : "muted", firstLine(body) || "(no output)")}`;

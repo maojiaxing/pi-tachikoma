@@ -1,0 +1,6 @@
+{
+  "name": "tachikoma-agents",
+  "version": "1.0.0",
+  "description": "In-process Pi subagents, teammates, and workflows tree with bidirectional control for pi-tachikoma",
+  "entry": "main.js"
+}

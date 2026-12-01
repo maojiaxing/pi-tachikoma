@@ -64,7 +64,7 @@ test("a background Agent launch says where it runs and how to reach it", async (
 	const cards = await loadCards(testContext);
 	const text = [{ type: "text", text: "Agent \"a\" (0a1b2c3d) is running in the background." }];
 	assert.equal(cards.agentResultText({ content: text, details: { status: "async_launched", backend: "in-process" } }, theme, collapsed), "  ⎿  Running in the background (↓ to manage)");
-	assert.equal(cards.agentResultText({ content: text, details: { status: "async_launched", backend: "herdr" } }, theme, collapsed), "  ⎿  Running in a Herdr terminal (/tasks to manage)");
+	assert.equal(cards.agentResultText({ content: text, details: { status: "async_launched" } }, theme, collapsed), "  ⎿  Running in the background (↓ to manage)");
 });
 
 test("a Workflow call is named by its saved name, its script's meta or its file, and lists its phases", async (testContext) => {

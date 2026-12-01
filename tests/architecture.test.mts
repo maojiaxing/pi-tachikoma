@@ -36,7 +36,7 @@ const AGENT_VIEWS = /^src\/agents\/presentation\//;
 const WORKTREE_VIEW = /^src\/agents\/presentation\/worktree\//;
 const WORKFLOW_SUITE = /^src\/agents\/workflow-suite\.ts$/;
 const IN_PROCESS = /^src\/agents\/backends\/in-process\//;
-const HERDR = /^src\/agents\/backends\/herdr\//;
+const HERDR_BRIDGE = /^src\/agents\/herdr\//;
 const SUITE = /^src\/agents\/(?:suite|child-suite|workflow-suite|session-agent-suite)\.ts$/;
 const TOOLS = /^src\/agents\/tools\//;
 
@@ -56,8 +56,7 @@ const LAYER_RULES: LayerRule[] = [
 	{ layer: "core", matches: CORE, mayImport: [CORE, CONTRACTS, SETTINGS, SHARED] },
 	{ layer: "in-process ui", matches: /^src\/agents\/backends\/in-process\/ui\//, mayImport: [IN_PROCESS, AGENT_VIEWS, CORE, CONTRACTS, SHARED] },
 	{ layer: "in-process backend", matches: IN_PROCESS, mayImport: [IN_PROCESS, AGENT_VIEWS, WORKFLOW_SUITE, CORE, CONTRACTS, SETTINGS, SHARED, TOOLS] },
-	{ layer: "herdr backend", matches: HERDR, mayImport: [HERDR, CORE, CONTRACTS, SETTINGS, SHARED, TOOLS, SUITE] },
-	{ layer: "backend selection", matches: /^src\/agents\/backends\/[^/]+\.ts$/, mayImport: [CONTRACTS, SETTINGS, SHARED] },
+	{ layer: "herdr bridge", matches: HERDR_BRIDGE, mayImport: [HERDR_BRIDGE, CORE, CONTRACTS, SHARED] },
 	{ layer: "tools", matches: /^src\/agents\/tools\//, mayImport: [TOOLS, WORKTREE_VIEW, CORE, SUITE, CONTRACTS, SHARED] },
 	{ layer: "agent commands", matches: /^src\/agents\/commands\//, mayImport: [/^src\/agents\/commands\//, SUITE, CORE, IN_PROCESS, AGENT_VIEWS, CONTRACTS, SHARED] },
 	{ layer: "routing", matches: /^src\/agents\/routing\//, mayImport: [/^src\/agents\/routing\//, CORE, CONTRACTS, SETTINGS, SHARED] },

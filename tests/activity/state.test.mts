@@ -5,6 +5,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { createActivityIndicator, type ActivityIndicatorUI, type ActivityScheduler } from "../../src/activity/indicator.ts";
 import { registerActivitySpinner } from "../../src/activity/register.ts";
 import { createActivityState, isActivityWorking, nextActivityDelay, reduceActivityState } from "../../src/activity/state.ts";
+import { clearBackgroundActivity, setBackgroundAgentCount, setBackgroundWorkflowCount } from "../../src/shared/background-activity.ts";
 import { runInChildSessionContext } from "../../src/shared/child-session-context.ts";
 
 test("one request retains tokens and elapsed time across turns; agent_end retains completion", () => {
@@ -427,4 +428,71 @@ test("a duplicate turn_start cannot erase the current message identity and add f
 	f.emit("turn_start", root.ctx, { turnIndex: 0 });
 	f.emit("message_end", root.ctx, { message: { role: "assistant", content: [], usage: { output: 120 } } });
 	assert.equal(f.registration.snapshot().tokens.actual, 120, "stream estimate must be replaced even without provider message IDs");
+});
+
+
+test("parent Herdr reporter aggregates active background agents and workflows until all finish", async (t) => {
+	const eventBusListeners = new Map<string, Set<(data: unknown) => void>>();
+	const events = {
+		on(channel: string, handler: (data: unknown) => void) {
+			const set = eventBusListeners.get(channel) ?? new Set();
+			set.add(handler);
+			eventBusListeners.set(channel, set);
+			return () => { set.delete(handler); };
+		},
+		emit(channel: string, data: unknown) {
+			for (const handler of [...eventBusListeners.get(channel) ?? []]) handler(data);
+		},
+	};
+	const f = hostFixture();
+	const piWithEvents = Object.assign(f.pi, { events });
+	const reports: Array<{ method: string; params: { state?: string } }> = [];
+	const registration = registerActivitySpinner(piWithEvents, { ...f.options, createReporter: undefined, herdr: {
+		env: { HERDR_ENV: "1", HERDR_SOCKET_PATH: "test", HERDR_PANE_ID: "pane" }, platform: "linux", hasOfficialIntegration: () => false,
+		scheduler: f.clock.scheduler, now: f.clock.now,
+		transport: { connect(_endpoint, handlers) { handlers.connect(); return { write(payload) { reports.push(JSON.parse(payload)); handlers.data(); }, dispose() {} }; } },
+	} });
+	const sessionId = "bg-agg-session";
+	t.after(() => { clearBackgroundActivity(sessionId); registration.dispose(); });
+	const flushMicrotasks = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
+	const states = () => reports.filter((r) => r.method === "pane.report_agent").map((r) => r.params.state);
+
+	const root = f.context(sessionId);
+	f.emit("session_start", root.ctx);
+	await flushMicrotasks();
+	assert.deepEqual(states(), ["idle"]);
+
+	// Root starts a turn and launches a background agent + workflow.
+	f.emit("agent_start", root.ctx);
+	setBackgroundAgentCount(sessionId, 1, events);
+	setBackgroundWorkflowCount(sessionId, 1, events);
+	await flushMicrotasks();
+	assert.deepEqual(states(), ["idle", "working"]);
+
+	// Root settles, but background work is still running -> Herdr stays working!
+	f.emit("agent_end", root.ctx);
+	f.emit("agent_settled", root.ctx);
+	await flushMicrotasks();
+	assert.deepEqual(states(), ["idle", "working"]);
+
+	// Agent completes (or teammate goes idle), workflow still running -> still working!
+	setBackgroundAgentCount(sessionId, 0, events);
+	await flushMicrotasks();
+	assert.deepEqual(states(), ["idle", "working"]);
+
+	// Workflow finishes -> parent transitions to idle!
+	setBackgroundWorkflowCount(sessionId, 0, events);
+	await flushMicrotasks();
+	assert.deepEqual(states(), ["idle", "working", "idle"]);
+
+	// Background agent resumes while root is idle -> transitions back to working!
+	setBackgroundAgentCount(sessionId, 1, events);
+	await flushMicrotasks();
+	assert.deepEqual(states(), ["idle", "working", "idle", "working"]);
+
+	// New session_start while background work is already active reports initial "working".
+	const reloaded = f.context(sessionId);
+	f.emit("session_start", reloaded.ctx);
+	await flushMicrotasks();
+	assert.equal(states().at(-1), "working");
 });

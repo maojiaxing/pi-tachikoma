@@ -6,7 +6,7 @@ const SOURCE_LABELS = { builtin: "built-in", user: "user (~/.pi/agent/agents)", 
 const SEPARATOR = "  ·  ";
 /** A titled, counted list, laid out as Claude Code's /list-agents prints one. */
 const listing = (title: string, rows: string[]): string => `${title} (${rows.length}):\n${rows.map((row) => `  ${row}`).join("\n")}`;
-const backendLabel = (backend: string): string => backend === "herdr" ? "Herdr terminal" : "in-process";
+const backendLabel = (backend: string): string => backend === "herdr" ? "herdr (legacy)" : "in-process";
 
 export function registerAgentCommands(extensionApi: ExtensionAPI, suite: AgentSuite): void {
 	const agentRows = (): string[] => suite.records().map((record) =>
@@ -59,18 +59,4 @@ export function registerAgentCommands(extensionApi: ExtensionAPI, suite: AgentSu
 			},
 		});
 	}
-
-	extensionApi.registerCommand("agent-backend", {
-		description: "Show which backend runs agents",
-		handler: async (_arguments, context) => {
-			// A tool list given on the command line, or a role's own, can leave the Agent tool out.
-			const agentToolActive = extensionApi.getActiveTools().includes("Agent");
-			context.ui.notify([
-				`Current agent backend: ${suite.settings.backend} (Herdr backend ${suite.backends.herdrAvailable ? "available" : "unavailable: not a Windows Herdr Core terminal"})`,
-				`  Subagents and teammates${SEPARATOR}${backendLabel(suite.backendFor("subagent"))}`,
-				`  Forks and workflow agents${SEPARATOR}${backendLabel(suite.backendFor("fork"))}`,
-				`  Agent tool${SEPARATOR}${agentToolActive ? "enabled" : "disabled (excluded by this session's tool settings; it is not turned on automatically)"}`,
-			].join("\n"), agentToolActive ? "info" : "warning");
-		},
-	});
 }

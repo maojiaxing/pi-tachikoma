@@ -82,7 +82,7 @@ test("the background list groups running and finished entries of both backends",
 	assert.equal(lines[0], "Background tasks");
 	assert.equal(lines[1], "  Running");
 	assert.match(lines[2], /^❯ ⠋ reviewer         subagent · code-reviewer · read a\.ts · \ds$/);
-	assert.match(lines[3], /^  ⠋ worker-3         subagent · Herdr terminal · \ds$/);
+	assert.match(lines[3], /^  ⠋ worker-3         subagent · general-purpose \(legacy\) · \ds$/);
 	assert.equal(lines[4], "  Finished");
 	assert.match(lines[5], /^  ✔ explore-1        subagent · Explore · completed · 9\.0k tokens · 1\ds$/);
 	assert.equal(lines.at(-1), "↑↓ select · ⏎ open · x stop or dismiss · esc close");
@@ -122,4 +122,58 @@ test("the task viewer shows owners, dependencies and details at narrow widths", 
 	view.handleInput('\u001b');
 	view.handleInput('\u001b');
 	assert.equal(closed, true);
+});
+
+test("in-process presenter smoothly switches away from an already-open modal on remote open", async (testContext) => {
+	const harness = createTestHarness();
+	testContext.after(() => harness.dispose());
+	harness.copyExtension("agents.ts", "agents.ts");
+	const presenterPath = join(harness.directory, "src", "agents", "backends", "in-process", "presenter.ts");
+	const { createInProcessPresenter }: typeof import("../../../src/agents/backends/in-process/presenter.ts") = await import(pathToFileURL(presenterPath).href);
+
+	const openedModals: Array<{ index: number; done: () => void; closed: boolean }> = [];
+	const context = {
+		hasUI: true,
+		mode: "tui",
+		sessionManager: { getSessionId: () => "sess-modal-switch" },
+		ui: {
+			setWidget() {},
+			onTerminalInput: () => () => {},
+			getEditorText: () => "",
+			notify() {},
+			custom(factory: (tui: unknown, theme: unknown, keys: unknown, done: () => void) => { dispose?(): void }) {
+				return new Promise<void>((resolve) => {
+					const entry = { index: openedModals.length, done: () => {}, closed: false };
+					let component: { dispose?(): void } | undefined;
+					entry.done = () => {
+						if (entry.closed) return;
+						entry.closed = true;
+						component?.dispose?.();
+						resolve();
+					};
+					openedModals.push(entry);
+					component = factory({ terminal: { rows: 30 }, requestRender() {} }, plainTheme, {}, entry.done);
+				});
+			},
+		},
+	} as unknown as import("@earendil-works/pi-coding-agent").ExtensionContext;
+
+	const actions = { stop: async () => {}, interrupt: async () => {}, message: async () => {}, dismiss() {}, open: async () => true };
+	const presenter = createInProcessPresenter(() => actions);
+	const snapshot: SuiteSnapshot = { agents: [agent({ id: "a1", name: "first" }), agent({ id: "a2", name: "second" })] };
+
+	const firstOpen = presenter.open({ agent: "a1" }, snapshot, actions, context);
+	await new Promise((resolve) => setTimeout(resolve, 10));
+	assert.equal(openedModals.length, 1);
+	assert.equal(openedModals[0].closed, false);
+
+	const secondOpen = presenter.open({ agent: "a2" }, snapshot, actions, context);
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	assert.equal(openedModals[0].closed, true, "the prior modal closes cleanly before the next opens");
+	assert.equal(openedModals.length, 2);
+	assert.equal(openedModals[1].closed, false);
+
+	openedModals[1].done();
+	await Promise.all([firstOpen, secondOpen]);
+	presenter.dispose();
 });

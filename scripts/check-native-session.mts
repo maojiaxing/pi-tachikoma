@@ -24,7 +24,7 @@ const harness = createTestHarness(); harness.copyExtension("agents.ts", "agents.
 // Optional staged product recovery patch: overlay only the disposable harness, not either checkout.
 const recoveryOverlay = process.env.PI_COCKPIT_ACCEPTANCE_RECOVERY_OVERLAY;
 if (recoveryOverlay) {
-	const files = ["src/agents/core/recovery.ts", "src/agents/suite.ts", "src/agents/backends/herdr/executor.ts", "src/agents/contracts.ts"];
+	const files = ["src/agents/core/recovery.ts", "src/agents/suite.ts", "src/agents/herdr/bridge.ts", "src/agents/contracts.ts"];
 	for (const file of files) assert.ok(existsSync(join(resolve(recoveryOverlay), file)), `Missing recovery overlay ${file}`);
 	cpSync(join(resolve(recoveryOverlay), "src"), join(harness.directory, "src"), { recursive: true });
 	writeFileSync(join(directory, "recovery-overlay.json"), JSON.stringify({ source: resolve(recoveryOverlay), copied: "src/**", required: files }, null, 2));
@@ -175,10 +175,6 @@ try {
 			writeFileSync(join(directory, `${label}.txt`), text);
 			return text;
 		};
-		// A trailing space bypasses slash-name completion, so Core's Enter executes the command.
-		await send("/agent-backend ");
-		const backend = await displayed(/Herdr backend available[\s\S]*Subagents and teammates[^\n]*Herdr terminal/, "herdr-parent-backend");
-		assert.match(backend, /Forks and workflow agents[^\n]*in-process/, "workflow workers keep their native in-process backend inside a real Herdr parent");
 		await send("ACCEPTANCE_WORKFLOW");
 		const workflowRoot = join(sessionDirectory, "workflows");
 		let completedPath = "";

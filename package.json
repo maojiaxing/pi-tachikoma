@@ -16,6 +16,7 @@
     "extensions",
     "src",
     "skills",
+    "herdr-mod",
     "README.md",
     "docs",
     "!docs/eli5-pi-subagents-cc-ui.html",

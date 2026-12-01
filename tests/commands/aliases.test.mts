@@ -50,7 +50,6 @@ test("every command the package registers is described in English", async (testC
 		"tasks": "View and manage everything running in the background",
 		"list-agents": "List subagents and teammates you can message",
 		"peers": "List subagents and teammates you can message (alias of /list-agents)",
-		"agent-backend": "Show which backend runs agents",
 		"batch": "Research and plan a large-scale change, then execute it in parallel across 5–30 isolated worktree agents",
 		"effort": "Set effort level for model usage (Pi's thinking level); ultracode [on|off] toggles workflow orchestration",
 		"workflow-authoring": "Load the pi-tachikoma Workflow script authoring reference",

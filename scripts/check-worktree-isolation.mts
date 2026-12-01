@@ -26,7 +26,7 @@ if (!process.argv.includes(parentFlag)) {
 	const environment = isolatedPiEnvironment(evidence, join(evidence, "agent"));
 	mkdirSync(environment.PI_CODING_AGENT_DIR!, { recursive: true });
 	const gitConfig = join(evidence, "gitconfig"); writeFileSync(gitConfig, "");
-	Object.assign(environment, { PI_PKG_ROOT: resolvePiRoot(), PI_COCKPIT_AGENT_BACKEND: "in-process",
+	Object.assign(environment, { PI_PKG_ROOT: resolvePiRoot(),
 		PI_COCKPIT_MAX_SUBAGENT_DEPTH: "1", PI_COCKPIT_AGENT_TEAMS: "0", GIT_CONFIG_GLOBAL: gitConfig, GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" });
 	assert.equal(environment.PI_CONTEXT_METER_CORE_CHILD, undefined);
 	for (const key of ["HOME", "USERPROFILE", "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"]) {

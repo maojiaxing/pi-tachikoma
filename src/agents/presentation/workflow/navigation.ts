@@ -10,6 +10,8 @@ import type { WorkflowDialogState } from "./dialog-state.ts";
 export interface WorkflowNavigationOptions {
 	readonly onSaved?: () => void;
 	readonly initialState?: WorkflowDialogState;
+	/** Receives an idempotent close callback so external controllers can switch away smoothly. */
+	readonly onCloseHandle?: (close: () => void) => void;
 }
 
 export function workflowNavigationActions(suite: WorkflowSuite, context: ExtensionContext, onSaved?: () => void): WorkflowDialogActions {
@@ -42,9 +44,17 @@ export async function showWorkflowDialog(suite: WorkflowSuite, runId: string, co
 			await openWorkflowAgentConversation({ context, runId: id, agentIndex: index, label: agent?.label,
 				source: suite.transcriptSource(id, index), active: !!run && !isWorkflowFinished(run.state) && !!suite.find(id), inspector, overlay });
 		};
+		let closed = false;
+		const closeDialog = (): void => {
+			if (closed) return;
+			closed = true;
+			inspector?.dispose();
+			done();
+		};
 		inspector = new WorkflowDialog({ suite, runId, theme, actions, initialState: options.initialState,
 			terminalRows: () => tui.terminal.rows, requestRender: () => tui.requestRender(), notify: (text) => context.ui.notify(text, "info"),
-			onClose: () => { inspector?.dispose(); done(); } });
+			onClose: closeDialog });
+		options.onCloseHandle?.(closeDialog);
 		return inspector;
 	}, { overlay: true, overlayOptions: { anchor: "center", width: "95%", maxHeight: "85%" }, onHandle: (handle) => { overlay = handle; } });
 }

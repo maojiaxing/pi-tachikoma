@@ -74,7 +74,7 @@ test("/tasks prints the background entries when the UI host cannot show the inte
 test("agent list commands do not create UI state or model calls in print mode", async (testContext) => {
 	const fixture = await createSuiteFixture(testContext, { mode: "print" });
 	// Pi print mode supplies a no-op notify; these commands must not claim to print stdout.
-	for (const command of ["/agents", "/list-agents", "/peers", "/tasks", "/agent-backend"]) {
+	for (const command of ["/agents", "/list-agents", "/peers", "/tasks"]) {
 		assert.equal(await fixture.command(command), "");
 	}
 	assert.equal(fixture.widgets.size, 0);
@@ -94,17 +94,28 @@ test("a reopened conversation restores completed agent history and permits a fre
 	await waitFor(() => fixture.agentRequests.some((request) => request.userTexts.some((text) => text.includes("continue after restart"))), "restored saved conversation");
 });
 
-test("/agent-backend reports where agents run and whether the Agent tool is enabled", async (testContext) => {
+test("legacy persisted Herdr process records restore as read-only stopped and cannot be resumed", async (testContext) => {
 	const fixture = await createSuiteFixture(testContext);
-	assert.equal(await fixture.command("/agent-backend"), [
-		"Current agent backend: auto (Herdr backend unavailable: not a Windows Herdr Core terminal)",
-		"  Subagents and teammates  ·  in-process",
-		"  Forks and workflow agents  ·  in-process",
-		"  Agent tool  ·  enabled",
-	].join("\n"));
-	const restricted = await createSuiteFixture(testContext, { tools: ["read"] });
-	assert.deepEqual(restricted.activeTools(), ["read"], "a tool list that leaves the agent tools out is respected");
-	assert.match(await restricted.command("/agent-backend"), /^  Agent tool  ·  disabled \(excluded by this session's tool settings; it is not turned on automatically\)$/m);
+	const sessionId = fixture.session.sessionId;
+	const directory = join(fixture.session.sessionManager.getSessionDir(), "subagents", sessionId);
+	mkdirSync(directory, { recursive: true });
+	const legacyId = "deadbeef";
+	writeFileSync(join(directory, `agent-${legacyId}.meta.json`), JSON.stringify({
+		version: 1, id: legacyId, name: "legacy-worker", kind: "subagent", backend: "herdr",
+		definitionName: "general-purpose", description: "old process job", model: "suite-fixture/fixture",
+		thinkingLevel: "off", tools: ["read"], cwd: fixture.harness.directory, depth: 1, projectTrusted: false,
+		directory, outputFile: join(directory, `agent-${legacyId}.output.md`),
+		state: "running", startedAt: 1, foreground: false, toolCount: 0, tokenCount: 0,
+	}));
+	const state = globalThis as unknown as { __piCockpitAgentSuites: Map<string, unknown> };
+	state.__piCockpitAgentSuites.delete(sessionId);
+	await fixture.session.reload();
+	const list = await fixture.command("/list-agents");
+	assert.match(list, /\[stopped\]  ·  legacy-worker \(deadbeef\)  ·  general-purpose  ·  herdr \(legacy\)  ·  old process job/);
+	await fixture.call({ name: "SendMessage", parameters: { to: legacyId, message: "try resume" } });
+	const sendResult = fixture.toolResults("SendMessage").at(-1);
+	assert.equal(sendResult?.isError, true);
+	assert.match(JSON.stringify(sendResult?.content), /legacy Herdr process record and cannot be resumed/);
 });
 
 test("/subtask forks the active branch and returns its result to the original session", async (testContext) => {

@@ -1,17 +1,14 @@
-/** Composition root of the agent suite: picks backends, applies policy, and is the one interface tools and commands use. */
+/** Composition root of the agent suite: applies policy, coordinates in-process execution, and exposes the suite interface to tools, commands, and the Herdr bridge. */
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join, resolve } from "node:path";
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { createHerdrExecutor, createHerdrHost } from "./backends/herdr/executor.ts";
-import { createHerdrPresenter } from "./backends/herdr/presenter.ts";
 import { createInProcessExecutor } from "./backends/in-process/executor.ts";
 import { registerConversationCards } from "./backends/in-process/conversation-cards.ts";
 import { createInProcessPresenter } from "./backends/in-process/presenter.ts";
-import { isHerdrAvailable, selectBackend } from "./backends/select-backend.ts";
 import { registerAgentCommands } from "./commands/agent-commands.ts";
 import type {
-	AgentExecutor, McpAccess, McpSessionSnapshot, AgentMessage, AgentOutcome, AgentPresenter, AgentRecord, AgentSpec, BackendKind, ChildAgentBinding, SpawnRequest, SpawnResult, TeamContent, TeamContext, SuiteActions, SuiteSnapshot, ViewTarget,
+	AgentExecutor, McpAccess, McpSessionSnapshot, AgentMessage, AgentOutcome, AgentPresenter, AgentRecord, AgentSpec, ChildAgentBinding, SpawnRequest, SpawnResult, TeamContent, TeamContext, SuiteActions, SuiteSnapshot, ViewTarget,
 } from "./contracts.ts";
 import { DEFAULT_DEFINITION_NAME } from "./core/builtin-definitions.ts";
 import { findDefinition, parseSessionDefinitions, resolveDefinitions, type AgentDefinition } from "./core/definitions.ts";
@@ -27,6 +24,7 @@ import { readAgentRecords } from "./core/recovery.ts";
 import { AgentRegistry, isTerminal, releaseSuiteState, suiteStateFor } from "./core/registry.ts";
 import { createWorktree, finishWorktree } from "./core/worktree.ts";
 import { buildSnapshot } from "./core/view-model.ts";
+import { HerdrAgentBridge } from "./herdr/bridge.ts";
 import { registerForeignToolGate } from "./routing/foreign-tool-gate.ts";
 import { readAgentSettings, type AgentSettings } from "./settings.ts";
 import { registerAgentTool } from "./tools/agent.ts";
@@ -40,8 +38,8 @@ import { registerWorkflowTool } from "./tools/workflow.ts";
 import { registerWorkflowCommands } from "./commands/workflow-commands.ts";
 import { registerBatchCommand } from "./commands/batch-command.ts";
 import { readWorkflowSettings } from "./core/workflow/settings.ts";
+import { setBackgroundAgentCount } from "../shared/background-activity.ts";
 import { isChildSessionContext } from "../shared/child-session-context.ts";
-import { CHILD_LAUNCH_ENV } from "../shared/legacy-names.ts";
 
 /** System prompt section that tells the model how to delegate. */
 const AGENT_PROMPT_SECTION = "pi_cockpit_agents";
@@ -50,9 +48,17 @@ const PRESENTER_UPDATE_DELAY_MS = 30;
 export type { SpawnRequest, SpawnResult } from "./contracts.ts";
 
 export interface SuiteBackends {
-	executors: Partial<Record<BackendKind, AgentExecutor>>;
+	executor: AgentExecutor;
 	presenters: AgentPresenter[];
-	herdrAvailable: boolean;
+}
+
+function activeBackgroundAgentCount(records: readonly AgentRecord[]): number {
+	let count = 0;
+	for (const record of records) {
+		if (record.backend !== "in-process" || record.kind === "workflow-agent") continue;
+		if (record.state === "starting" || record.state === "running") count++;
+	}
+	return count;
 }
 
 export class AgentSuite implements SuiteActions {
@@ -71,6 +77,7 @@ export class AgentSuite implements SuiteActions {
 	private boardRegistered = false;
 	private team: TeamContext | undefined;
 	private readonly worktreeFinalizers = new Map<string, Promise<void>>();
+	private readonly changeListeners = new Set<() => void>();
 	settings: AgentSettings;
 	readonly backends: SuiteBackends;
 	/** Everything that wakes the parent conversation goes through here, so nothing is queued after Pi's last look at its queue. */
@@ -87,14 +94,16 @@ export class AgentSuite implements SuiteActions {
 		this.wake = new ParentWake(extensionApi);
 	}
 
+	subscribeChanges(listener: () => void): () => void {
+		this.changeListeners.add(listener);
+		return () => { this.changeListeners.delete(listener); };
+	}
+
 	/** Takes over the agents of this conversation, including ones started before a /reload. */
 	async bind(context: ExtensionContext): Promise<void> {
 		this.context = context;
 		const stored = readAgentSettings(process.env, this.extensionApi.getSettings());
-		const teammateMode = this.extensionApi.getFlag("teammate-mode");
-		if (teammateMode !== undefined && !["auto", "in-process", "split-pane"].includes(String(teammateMode))) throw new Error("Invalid --teammate-mode: use auto, in-process or split-pane.");
-		const selected = teammateMode === "in-process" ? "in-process" : teammateMode === "split-pane" ? "herdr" : stored.backend;
-		this.settings = this.origin ? { ...stored, backend: "in-process", teams: false, tasks: false, maxDepth: this.settings.maxDepth } : { ...stored, backend: selected };
+		this.settings = this.origin ? { ...stored, teams: false, tasks: false, maxDepth: this.settings.maxDepth } : stored;
 		this.registry = new AgentRegistry(suiteStateFor(context.sessionManager.getSessionId()));
 		this.team = sessionTeam(getAgentDir(), context.sessionManager.getSessionId());
 		if (this.settings.teams) initializeTeam(this.team);
@@ -113,25 +122,22 @@ export class AgentSuite implements SuiteActions {
 			if (isTerminal(record.state)) continue;
 			// The old foreground tool call no longer exists; its recovered result reaches this conversation.
 			record.foreground = false;
-			const executor = this.backends.executors[record.backend];
-			if (record.backend === "in-process") {
+			if (record.backend === "herdr") {
+				this.registry.update(record, { state: "stopped", endedAt: record.endedAt ?? Date.now(), activity: undefined,
+					error: "Legacy Herdr process agent is read-only and cannot be resumed." });
+			} else {
 				this.registry.update(record, { state: "stopped", endedAt: Date.now(), activity: undefined,
 					error: "The parent process ended. Send a message to continue the saved conversation." });
-			} else {
-				try {
-					if (!executor?.recover) throw new Error("The saved agent's backend is unavailable in this session.");
-					this.registry.attach(record, await executor.recover(record, context));
-				} catch (error) {
-					this.registry.update(record, { state: "interrupted", activity: "monitor unavailable", error: error instanceof Error ? error.message : String(error) });
-				}
 			}
 		}
+		this.syncBackgroundCount();
 		this.scheduleUpdate();
 	}
 
 	/** A reload keeps agents running for the next load. Anything else ends the ones that live in this process. */
 	async unbind(reason: string): Promise<void> {
 		const registry = this.registry;
+		const sessionId = registry?.state.sessionId;
 		this.wake.reset();
 		clearInterval(this.teamTimer);
 		this.teamTimer = undefined;
@@ -141,12 +147,13 @@ export class AgentSuite implements SuiteActions {
 		if (!registry) return;
 		if (reason !== "reload") {
 			for (const record of registry.list()) {
-				if ((record.backend !== "in-process" && record.kind !== "teammate") || isTerminal(record.state)) continue;
+				if (record.backend !== "in-process" || isTerminal(record.state)) continue;
 				record.delivered = true;
 				await registry.handle(record.id)?.stop().catch(() => undefined);
 			}
 			// An agent's outcome does not wait for its session to close; the end of the conversation does.
-			await Promise.all(Object.values(this.backends.executors).map((executor) => executor?.closed?.()));
+			await this.backends.executor.closed?.();
+			if (sessionId && !this.origin) setBackgroundAgentCount(sessionId, 0, this.extensionApi.events);
 		}
 		if (reason !== "reload" && this.team) closeTeam(this.team);
 		registry.unbind();
@@ -175,10 +182,6 @@ export class AgentSuite implements SuiteActions {
 		return snapshot;
 	}
 
-	backendFor(kind: AgentSpec["kind"]): BackendKind {
-		return selectBackend(this.settings.backend, this.backends.herdrAvailable, kind);
-	}
-
 	async spawn(request: SpawnRequest, context: ExtensionContext, signal?: AbortSignal, caller?: Pick<AgentSpec, "id" | "name" | "kind" | "depth" | "tools" | "mcp">, mcpSession?: McpSessionSnapshot): Promise<SpawnResult> {
 		const registry = this.requireRegistry();
 		if (signal?.aborted) throw new Error("Agent launch was cancelled.");
@@ -200,8 +203,8 @@ export class AgentSuite implements SuiteActions {
 			if (!existsSync(cwd) || !statSync(cwd).isDirectory()) throw new Error(`Agent working directory does not exist: ${cwd}`);
 			const teamMember = !caller && this.settings.teams && context.mode === "tui" && Boolean(request.name) && !(request.isolation ?? definition.isolation) && (request.kind ?? "subagent") === "subagent";
 			const kind = teamMember ? "teammate" : request.kind ?? "subagent";
-			const backend = caller ? "in-process" : this.backendFor(kind);
-			const executor = this.requireExecutor(backend);
+			const backend = "in-process" as const;
+			const executor = this.backends.executor;
 			// A fork is the conversation itself with its tools; a definition's servers are for agents started as that type.
 			const parentMcp = caller ? caller.mcp : this.sessionMcp;
 			const boundary = parentMcp ?? (caller || this.sessionMcpRestricted ? { servers: {}, allow: [], deny: [], reach: [], resourceTools: [], resourceServers: [], inheritedTools: [], namespaces: [] } : undefined);
@@ -285,6 +288,9 @@ export class AgentSuite implements SuiteActions {
 	async sendMessage(target: string, text: TeamContent, summary: string | undefined, context: ExtensionContext, from = MAIN_SENDER): Promise<{ record: AgentRecord; resumed: boolean }> {
 		const registry = this.requireRegistry();
 		const record = registry.find(target);
+		if (record.backend === "herdr") {
+			throw new Error(`Agent "${record.name}" (${record.id}) is a legacy Herdr process record and cannot be resumed.`);
+		}
 		if (record.team && !isTerminal(record.state)) {
 			sendTeamMessage(record.team, from === MAIN_SENDER || from === "user" ? TEAM_LEAD : from, record.id, text, summary);
 			return { record, resumed: false };
@@ -334,7 +340,7 @@ export class AgentSuite implements SuiteActions {
 		this.worktreeFinalizers.delete(record.id);
 		const previous = { state: record.state, endedAt: record.endedAt, foreground: record.foreground, delivered: record.delivered, error: record.error, tools: record.tools, stoppedByUser: record.stoppedByUser };
 		registry.update(record, { tools: resumedTools, state: "starting", endedAt: undefined, foreground: false, delivered: false, error: undefined, stoppedByUser: undefined });
-		try { registry.attach(record, await this.requireExecutor(record.backend).resume(record, message, context)); }
+		try { registry.attach(record, await this.backends.executor.resume(record, message, context)); }
 		catch (error) {
 			registry.update(record, previous);
 			throw error;
@@ -342,12 +348,10 @@ export class AgentSuite implements SuiteActions {
 		return { record, resumed: true };
 	}
 
-	/** `confirmed` is false when the stop was recorded for an agent whose process has not been confirmed to exist. */
 	async stopAgent(target: string, byUser: boolean): Promise<{ record: AgentRecord; stopped: boolean; confirmed: boolean }> {
 		const registry = this.requireRegistry();
 		const record = registry.find(target);
 		const handle = registry.handle(record.id);
-		if (!handle && !isTerminal(record.state)) throw new Error(`Agent "${record.name}" (${record.id}) has no attached monitor. Reopen its original parent terminal before controlling it.`);
 		if (!handle || isTerminal(record.state)) return { record, stopped: false, confirmed: true };
 		const previous = { delivered: record.delivered, stoppedByUser: record.stoppedByUser };
 		// The caller is told directly; no result message follows a stop.
@@ -378,16 +382,20 @@ export class AgentSuite implements SuiteActions {
 		this.registry?.remove(agentId);
 	}
 
-	/** The presenter of the backend that runs an agent shows it; lists belong to the terminal UI. */
+	/** Opens an agent transcript, workflow inspector, or list view in the Pi terminal UI. */
 	async open(target: ViewTarget): Promise<boolean> {
 		const context = this.context;
 		if (!context) return false;
 		const snapshot = this.snapshot();
-		const owner: BackendKind = "agent" in target ? snapshot.agents.find((agent) => agent.id === target.agent)?.backend ?? "in-process" : "in-process";
 		for (const presenter of this.backends.presenters) {
-			if (presenter.backend === owner && await presenter.open(target, snapshot, this, context)) return true;
+			if (await presenter.open(target, snapshot, this, context)) return true;
 		}
 		return false;
+	}
+
+	/** Whether this session can interactively open modal views (for immediate remote-open validation). */
+	hasInteractiveTui(): boolean {
+		return Boolean(this.context && this.context.hasUI && this.context.mode === "tui");
 	}
 
 	promptSection(context: ExtensionContext): string {
@@ -499,7 +507,16 @@ export class AgentSuite implements SuiteActions {
 		});
 	}
 
+	private syncBackgroundCount(): void {
+		if (this.origin || !this.registry) return;
+		setBackgroundAgentCount(this.registry.state.sessionId, activeBackgroundAgentCount(this.registry.list()), this.extensionApi.events);
+	}
+
 	private scheduleUpdate(): void {
+		this.syncBackgroundCount();
+		for (const listener of [...this.changeListeners]) {
+			try { listener(); } catch { /* A bridge/listener failure cannot detach agent lifecycle. */ }
+		}
 		if (this.updateTimer) return;
 		this.updateTimer = setTimeout(() => {
 			this.updateTimer = undefined;
@@ -523,35 +540,67 @@ export class AgentSuite implements SuiteActions {
 		if (!this.registry) throw new Error("The agent suite is not bound to a session yet.");
 		return this.registry;
 	}
-
-	private requireExecutor(backend: BackendKind): AgentExecutor {
-		const executor = this.backends.executors[backend];
-		if (!executor) throw new Error(`The ${backend} agent backend is not available in this session.`);
-		return executor;
-	}
 }
 
 /**
  * The agents entry. An agent's own session takes no part in delegation: an in-process one is marked
- * while it is built, and a Herdr child is known by its launch artifact.
+ * while it is built.
  */
 export function registerAgents(extensionApi: ExtensionAPI): void {
-	if (isChildSessionContext() || process.env[CHILD_LAUNCH_ENV]) return;
+	if (isChildSessionContext()) return;
 	registerForeignToolGate(extensionApi);
 	// Pi's settings cannot be read while extensions load; the suite reads them when a session starts.
 	registerAgentSuite(extensionApi, readAgentSettings(process.env));
 }
 
 export function registerAgentSuite(extensionApi: ExtensionAPI, settings: AgentSettings, origin?: Pick<AgentSpec, "id" | "name" | "kind" | "depth" | "tools" | "mcp">): AgentSuite {
-	if (!origin) extensionApi.registerFlag("teammate-mode", { description: "Team execution: auto, in-process or split-pane", type: "string" });
-	const herdrAvailable = isHerdrAvailable(process.env, process.platform);
+	let workflows: WorkflowSuite | undefined;
 	const suite: AgentSuite = new AgentSuite(extensionApi, settings, {
-		herdrAvailable,
-		executors: { "in-process": createInProcessExecutor(), ...(herdrAvailable ? { herdr: createHerdrExecutor(createHerdrHost(extensionApi)) } : {}) },
-		presenters: [createInProcessPresenter((): SuiteActions => suite, () => workflows), ...(herdrAvailable ? [createHerdrPresenter()] : [])],
+		executor: createInProcessExecutor(),
+		presenters: [createInProcessPresenter((): SuiteActions => suite, () => workflows)],
 	}, origin);
-	extensionApi.on("session_start", (_event, context) => suite.bind(context));
+	const herdrBridge = !origin ? new HerdrAgentBridge() : undefined;
+	workflows = !origin ? new WorkflowSuite(extensionApi, suite) : undefined;
+	if (herdrBridge) {
+		suite.subscribeChanges(() => herdrBridge.sync());
+		workflows?.subscribe(() => herdrBridge.sync());
+	}
+	extensionApi.on("session_start", async (_event, context) => {
+		await suite.bind(context);
+		if (workflows) {
+			workflows.bind(context);
+			if (!readWorkflowSettings(extensionApi.getSettings()).enabled) extensionApi.setActiveTools(extensionApi.getActiveTools().filter((name) => name !== "Workflow"));
+		}
+		if (herdrBridge) {
+			const sessionId = context.sessionManager.getSessionId();
+			herdrBridge.bind({
+				sessionId: () => sessionId,
+				agents: () => suite.records(),
+				workflows: () => workflows?.list() ?? [],
+				openAgent: async (agentId) => {
+					if (!suite.hasInteractiveTui() || !suite.records().some((record) => record.id === agentId)) return false;
+					void suite.open({ agent: agentId }).catch(() => undefined);
+					return true;
+				},
+				openWorkflow: async (runId, agentIndex) => {
+					if (!suite.hasInteractiveTui() || !workflows?.list().some((run) => run.id === runId)) return false;
+					void suite.open({ workflow: runId, agentIndex }).catch(() => undefined);
+					return true;
+				},
+				stopAgent: (agentId) => suite.stop(agentId),
+				interruptAgent: (agentId) => suite.interrupt(agentId),
+				messageAgent: (agentId, text) => suite.message(agentId, text),
+				dismissAgent: (agentId) => suite.dismiss(agentId),
+				pauseWorkflow: (runId) => workflows ? workflows.pause(runId) : { status: "unavailable", message: "Workflows are unavailable." },
+				resumeWorkflow: (runId) => workflows ? workflows.resume(runId) : { status: "unavailable", message: "Workflows are unavailable." },
+				stopWorkflow: (runId) => workflows ? workflows.stopWorkflow(runId) : Promise.resolve({ status: "unavailable", message: "Workflows are unavailable." }),
+				skipWorkflowAgent: (runId, agentIndex) => workflows ? workflows.skipAgent(runId, agentIndex) : { status: "unavailable", message: "Workflows are unavailable." },
+				retryWorkflowAgent: (runId, agentIndex) => workflows ? workflows.retryAgent(runId, agentIndex) : { status: "unavailable", message: "Workflows are unavailable." },
+			});
+		}
+	});
 	extensionApi.on("session_shutdown", async (event) => {
+		await herdrBridge?.unbind(event.reason);
 		await workflows?.unbind(event.reason);
 		await suite.unbind(event.reason);
 	});
@@ -560,16 +609,9 @@ export function registerAgentSuite(extensionApi: ExtensionAPI, settings: AgentSe
 	});
 	registerAgentTool(extensionApi, suite);
 	registerSendMessageTool(extensionApi, suite);
-	// Even when new workflows are disabled, reload must rebind existing runs so they can finish or stop.
-	const workflows = !origin ? new WorkflowSuite(extensionApi, suite) : undefined;
 	if (workflows) {
 		extensionApi.on("resources_discover", () => readWorkflowSettings(extensionApi.getSettings()).enabled
 			? { skillPaths: [fileURLToPath(new URL("../../skills/workflow-authoring", import.meta.url))] } : undefined);
-		extensionApi.on("session_start", (_event, context) => {
-			workflows.bind(context);
-			if (!readWorkflowSettings(extensionApi.getSettings()).enabled) extensionApi.setActiveTools(extensionApi.getActiveTools().filter((name) => name !== "Workflow"));
-		});
-
 		extensionApi.on("before_agent_start", (event) => {
 			if (!readWorkflowSettings(extensionApi.getSettings()).enabled) {
 				extensionApi.setActiveTools(extensionApi.getActiveTools().filter((name) => name !== "Workflow"));

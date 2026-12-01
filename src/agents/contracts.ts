@@ -1,6 +1,7 @@
 /** The two abstractions every backend implements, and the data they exchange with the domain layer. Types only. */
 import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 
+/** Historical persisted records may carry "herdr"; all live execution is in-process. */
 export type BackendKind = "in-process" | "herdr";
 export type AgentKind = "subagent" | "fork" | "teammate" | "workflow-agent";
 export type AgentState = "starting" | "running" | "idle" | "interrupted" | "completed" | "failed" | "stopped";
@@ -218,12 +219,10 @@ export interface AgentHandle {
 
 /** Functional abstraction: where and how an agent runs. */
 export interface AgentExecutor {
-	readonly backend: BackendKind;
+	readonly backend: "in-process";
 	start(spec: AgentSpec, context: ExtensionContext): Promise<AgentHandle>;
 	/** Starts a new run of a settled agent with its earlier conversation, under the same id. */
 	resume(record: AgentRecord, message: AgentMessage, context: ExtensionContext): Promise<AgentHandle>;
-	/** Reattaches to an already dispatched process after the parent restarted; must never launch a replacement. */
-	recover?(record: AgentRecord, context: ExtensionContext): Promise<AgentHandle>;
 	/** Resolves once the sessions of the agents that have ended are closed, with what they started. */
 	closed?(): Promise<void>;
 }
@@ -259,7 +258,7 @@ export interface SuiteSnapshot {
 	tasks?: Array<{ id: string; subject: string; description: string; activeForm?: string; status: "pending" | "in_progress" | "completed"; owner?: string; blockedBy: string[] }>;
 }
 
-export type ViewTarget = { agent: string } | { list: "background" | "agents" | "tasks" };
+export type ViewTarget = { agent: string } | { workflow: string; agentIndex?: number } | { list: "background" | "agents" | "tasks" };
 
 /** What a user can do from any view. Presenters call these; they never reach an executor. */
 export interface SuiteActions {

@@ -12,9 +12,9 @@ import { createTestHarness } from "../tests/support/harness.mts";
 import { isolatedCore } from "../tests/support/isolated-core.mts";
 import type { AgentSession, AgentSessionRuntime, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 
-if (!process.argv.includes("--run")) { console.log("Opt in with --run; local provider only, isolated Windows Core for Herdr."); process.exit(0); }
+if (!process.argv.includes("--run")) { console.log("Opt in with --run; local provider only, in-process team acceptance."); process.exit(0); }
 const selected = process.argv.find((arg) => arg.startsWith("--backend="))?.split("=")[1];
-assert.ok(!selected || ["in-process", "herdr"].includes(selected), "unknown backend");
+assert.ok(!selected || selected === "in-process", "only in-process execution is supported");
 const evidence = resolve(process.env.PI_COCKPIT_ACCEPTANCE_DIR ?? join(tmpdir(), "pi-cockpit-r2", `acceptance-team-${Date.now()}`));
 mkdirSync(evidence, { recursive: true });
 console.log(`Evidence: ${evidence}`);
@@ -24,7 +24,7 @@ const members = ["alpha", "beta", "gamma"];
 const summary: Array<{ backend: string; passed: string[]; error?: string }> = [];
 const textOf = (content: unknown): string => typeof content === "string" ? content : Array.isArray(content) ? content.map((part) => part.text ?? "").join("\n") : JSON.stringify(content ?? "");
 
-async function check(backend: "in-process" | "herdr") {
+async function check(backend: "in-process") {
 	const directory = join(evidence, backend); mkdirSync(directory, { recursive: true });
 	const original = { ...process.env };
 	const harness = createTestHarness();
@@ -96,13 +96,7 @@ async function check(backend: "in-process" | "herdr") {
 		}
 	};
 	try {
-		delete process.env.PI_CONTEXT_METER_CORE_CHILD;
 		for (const key of Object.keys(process.env)) if (/^(HC_|HERDR_)/.test(key)) delete process.env[key];
-		if (backend === "herdr") {
-			core = await isolatedCore(directory);
-			const anchor = await core.json(["run", "--bg", "--no-parent", "--no-notify", "--name", "acceptance-parent", "--cwd", harness.directory, "--", process.execPath, "-e", "setInterval(()=>{},1000)"]);
-			Object.assign(process.env, core.environment, { HC_TERMINAL_ID: anchor.address, HC_TERMINAL_SOCKET: core.socket });
-		}
 		Object.assign(process.env, { PI_CODING_AGENT_DIR: agentDirectory, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", PI_COCKPIT_AGENT_TEAMS: "1" });
 		writeFileSync(join(agentDirectory, "models.json"), JSON.stringify({ providers: { "acceptance-local": { api: "openai-completions", apiKey: "acceptance-local-only", baseUrl: `http://127.0.0.1:${port}/v1`, models: [{ id: "fixture", name: "Fixture", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 65536, maxTokens: 512 }] } } }));
 		writeFileSync(join(agentDirectory, "settings.json"), JSON.stringify({ extensions: [harness.directory], defaultProvider: "acceptance-local", defaultModel: "fixture", defaultProjectTrust: "never", cacheWarming: "off", retry: { enabled: false }, compaction: { enabled: false }, quietStartup: true }));
@@ -197,9 +191,8 @@ async function check(backend: "in-process" | "herdr") {
 		// Keep the copied package and session artifacts for reproducible evidence.
 	}
 }
-for (const backend of ["in-process", "herdr"] as const) {
+for (const backend of ["in-process"] as const) {
 	if (selected && backend !== selected) continue;
-	if (backend === "herdr" && process.platform !== "win32") { summary.push({ backend, passed: [], error: "UNIMPLEMENTED: non-Windows Herdr acceptance" }); continue; }
 	await check(backend);
 	writeFileSync(join(evidence, "summary.json"), JSON.stringify(summary, null, 2));
 }
