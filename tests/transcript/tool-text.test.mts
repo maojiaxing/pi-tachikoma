@@ -77,6 +77,8 @@ test("ToolText wraps branch bodies with a stable continuation gutter and removes
 	assert.ok(lines.every((line) => !line.includes(WRAP_MARK)));
 	const last = new ToolText(`  └ ${WRAP_MARK}alpha beta gamma`, { palette });
 	assert.deepEqual(visible(last.render(12)), ["  └ alpha", "    beta", "    gamma"]);
+	const nested = new ToolText(`   ├ ● ${WRAP_MARK}alpha beta gamma`, { palette });
+	assert.deepEqual(visible(nested.render(15)), ["   ├ ● alpha", "   │   beta", "   │   gamma"]);
 });
 
 test("CLIP_MARK yields a single width-bounded preview line rather than wrapping", () => {

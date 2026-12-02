@@ -1,6 +1,6 @@
 /** Wrap SDK definitions, not getAllTools metadata. Spreading the definition keeps prompt, exposure, prepareArguments and native result fields. */
-import { createBashToolDefinition, createEditToolDefinition, createFindToolDefinition, createGrepToolDefinition, createLsToolDefinition,
-	createReadToolDefinition, createWriteToolDefinition, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { createBashToolDefinition, createCodemodeExtension, createEditToolDefinition, createFindToolDefinition, createGrepToolDefinition, createLsToolDefinition,
+	createReadToolDefinition, createWriteToolDefinition, type ExtensionAPI, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { BashIntentMode } from "../bash/intent.ts";
 import { detectBashFileEdit } from "../bash/file-edit.ts";
@@ -9,6 +9,7 @@ import { langForFile } from "../diff/highlight.ts";
 import { finishBashSnapshots, readPreviewFile, snapshotBashFiles, toolFilePath } from "./file-snapshot.ts";
 
 const PURPOSE = "Concise user-facing purpose for this command, in the user's current language. Do not include credentials, secrets, or command output.";
+const CODEMODE_PURPOSE = "Concise user-facing purpose for this script, in the user's current language. Do not include credentials, secrets, or script output.";
 export function registerToolExecutors(pi: ExtensionAPI, options: { bashIntent: BashIntentMode; allow?: (name: string) => boolean; cwd?: string }): void {
 	const cwd = options.cwd ?? process.cwd(), allows = options.allow ?? (() => true);
 	const settings = pi.getSettings();
@@ -34,6 +35,33 @@ export function registerToolExecutors(pi: ExtensionAPI, options: { bashIntent: B
 				catch { return result; } // A display failure must never turn a successful command into an error.
 			},
 		});
+	}
+	if (allows("codemode") && options.bashIntent === "model") {
+		let native: ToolDefinition | undefined;
+		const captureApi = {
+			appendEntry: (customType: string, data?: unknown) => pi.appendEntry(customType, data),
+			getAllTools: () => pi.getAllTools(),
+			getSettings: () => pi.getSettings(),
+			registerTool: (definition: ToolDefinition) => { native = definition; },
+		} as unknown as ExtensionAPI;
+		createCodemodeExtension()(captureApi);
+		if (native) {
+			const original = native;
+			const schema = original.parameters as { properties?: Record<string, unknown> };
+			const parameters = schema && typeof schema === "object"
+				? { ...schema, properties: { ...(schema.properties ?? {}), displaySummary: Type.Optional(Type.String({ description: CODEMODE_PURPOSE })) } }
+				: original.parameters;
+			pi.registerTool({
+				...original,
+				parameters,
+				promptGuidelines: [...(original.promptGuidelines ?? []),
+					`When calling codemode, include displaySummary: ${CODEMODE_PURPOSE[0].toLowerCase()}${CODEMODE_PURPOSE.slice(1)}`],
+				async execute(id, input, signal, update, ctx) {
+					const { displaySummary: _label, ...args } = (input ?? {}) as Record<string, unknown>;
+					return original.execute(id, args as never, signal, update, ctx);
+				},
+			});
+		}
 	}
 	if (allows("write")) {
 		const native = createWriteToolDefinition(cwd);

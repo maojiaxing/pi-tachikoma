@@ -173,7 +173,7 @@ export function layoutWorkflowCard(view: WorkflowView, options: WorkflowCardOpti
 			// Workspace facts are separate lines, never appended to a structured result/value.
 			const badge = renderWorktreeBadge(agent.worktree);
 			if (badge) add([{ text: "      " + (ascii ? badge.replaceAll(" · ", separator) : badge), color: "muted" }]);
-			if (agent.worktree && agent.worktree.recordState !== "active") {
+			if (agent.worktree && agent.worktree.recordState === "retained") {
 				for (const notice of renderWorktreeCompletionNotice(agent.worktree)) add([dim("      " + (ascii ? notice.replaceAll(" · ", separator) : notice))]);
 			}
 		});

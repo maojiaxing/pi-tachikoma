@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { AgentEvent, AgentHandle, AgentOutcome, AgentSpec } from "../../../src/agents/contracts.ts";
-import { appendInbox, formatAgentMessage, takeInbox } from "../../../src/agents/core/mailbox.ts";
+import { appendInbox, formatAgentMessage, takeInbox } from "../../../src/agents/core/team/mailbox.ts";
 import { AgentRegistry, metadataFile, suiteStateFor } from "../../../src/agents/core/registry.ts";
 import { buildSnapshot } from "../../../src/agents/core/view-model.ts";
 

@@ -193,3 +193,62 @@ test("RPC sessions do not start terminal-only polling", async (t) => {
 	const f = await fixture(t, "rpc");
 	assert.equal(f.timers.active.size, 0);
 });
+
+test("top border appends model name and thinking level right of context usage and degrades gracefully on narrow widths", async (t) => {
+	const harness = createTestHarness();
+	const timers = installFakeTimers();
+	const handlers = new Map<string, Function>();
+	let model: { id: string; reasoning: boolean } | undefined = { id: "deepseek-v4-pro", reasoning: true };
+	let thinkingLevel = "high";
+	let usage: any = { tokens: 296340, contextWindow: 500000, percent: 59.268 };
+	const theme = { style: (text: string) => text, fg: (_color: string, text: string) => text };
+	const ctx = {
+		hasUI: true,
+		mode: "tui",
+		get model() { return model; },
+		ui: { theme, notify() {} },
+		getContextUsage: () => usage,
+	};
+	t.after(() => {
+		try { handlers.get("session_shutdown")?.({}, ctx); }
+		finally { timers.restore(); harness.dispose(); }
+	});
+	const { Editor, visibleWidth } = await import(harness.moduleUrl("@earendil-works/pi-tui"));
+	let paints = 0;
+	const editor = new Editor({ terminal: { rows: 24 }, requestRender() { paints++; } }, { borderColor: (text: string) => text });
+	const { default: extension } = await import(harness.extensionUrl);
+	extension({
+		on(event: string, callback: Function) { handlers.set(event, callback); },
+		appendEntry() {},
+		getThinkingLevel: () => thinkingLevel,
+	});
+	handlers.get("session_start")!({}, ctx);
+
+	const full = editor.renderTopBorder(80, 0);
+	assert.equal(visibleWidth(full), 80);
+	assert.match(full, /^─+ 296k \(59%\) • deepseek-v4-pro • high ──$/);
+
+	// Narrow width falls back to usage-only instead of dropping the entire meter.
+	const narrow = editor.renderTopBorder(30, 0);
+	assert.equal(visibleWidth(narrow), 30);
+	assert.match(narrow, /^─+ 296k \(59%\) ──$/);
+
+	// Thinking-level change repaints via polling.
+	const beforePaints = paints;
+	thinkingLevel = "off";
+	timers.tick();
+	assert.ok(paints > beforePaints);
+	assert.match(editor.renderTopBorder(80, 0), /^─+ 296k \(59%\) • deepseek-v4-pro • thinking off ──$/);
+
+	// Non-reasoning model omits thinking level.
+	model = { id: "gpt-4o", reasoning: false };
+	handlers.get("model_select")!({}, ctx);
+	assert.match(editor.renderTopBorder(80, 0), /^─+ 296k \(59%\) • gpt-4o ──$/);
+
+	// Unknown/zero usage still displays the active model cleanly without a leading separator.
+	usage = { tokens: 0, contextWindow: 500000, percent: 0 };
+	model = { id: "deepseek-v4-pro", reasoning: true };
+	thinkingLevel = "high";
+	timers.tick();
+	assert.match(editor.renderTopBorder(80, 0), /^─+ deepseek-v4-pro • high ──$/);
+});

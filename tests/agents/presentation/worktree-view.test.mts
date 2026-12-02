@@ -114,7 +114,7 @@ test("inspection counts renames once, refuses parent repositories and handles mi
 	renameSync(join(workspace.path, "initial.txt"), join(workspace.path, "renamed.txt"));
 	git(workspace.path, "add", "-A");
 	assert.equal((await inspectWorktree(workspace)).dirtyCount, 1);
-	const wrongBase = await inspectWorktree({ ...workspace, baseCommit: "no-such-base" });
+	const wrongBase = await inspectWorktree({ ...workspace, state: "retained", baseCommit: "no-such-base" });
 	assert.equal(wrongBase.dirtyCount, 1);
 	assert.equal(wrongBase.commitCount, undefined);
 	assert.equal(wrongBase.changeSummary, "unknown");
@@ -135,7 +135,8 @@ test("pure worktree render helpers use cached data after removal, preserving cop
 	await finishWorktree(workspace);
 	assert.equal(existsSync(workspace.path), false);
 	assert.equal(renderWorkspaceDetails(cached)[3], "  Path        " + workspace.path);
-	assert.match(renderWorktreeBadge(cached), /active.*clean/);
+	assert.equal(renderWorktreeBadge(cached), "");
+	assert.match(renderWorktreeBadge({ ...cached, recordState: "retained" }), /retained.*clean/);
 	const hostile = buildWorktreeView({ ...workspace, branch: "safe\x1b[31mbranch\x1b[0m\x07", state: "retained" });
 	assert.doesNotMatch(renderWorkspaceDetails(hostile).join("\n"), /[\x1b\x07]/);
 	assert.equal(renderWorktreeBadge(undefined), "");

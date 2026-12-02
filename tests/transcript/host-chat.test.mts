@@ -203,15 +203,14 @@ test("the mounted document scopes historical, live and special cards; teardown r
 	assert.doesNotMatch(f.plain(user), /❯/); assert.equal(Object.hasOwn(f.chat, "addChild"), false);
 	assert.deepEqual(f.pending.children, [other]);
 });
-test("a partial bash changing into a file edit leaves its group before rendering; removal and clear release hidden rows", async (t) => {
+test("bash stays outside tool groups and splits read rows around it; removal and clear release hidden rows", async (t) => {
 	const f = await fixture(t); const host = f.bind();
-	const first = f.tool("read", "first"), bash = f.tool("bash", "b", {}), last = f.tool("read", "last");
+	const first = f.tool("read", "first"), bash = f.tool("bash", "b", { command: "git status" }), last = f.tool("read", "last");
 	const nativeUpdate = bash.updateArgs;
 	for (const row of [first, bash, last]) f.chat.addChild(row);
-	assert.ok(f.isGroup(f.chat.children[0]));
-	bash.updateArgs({ command: "echo example > notes.txt" }); // SDK state update only; no command runs.
 	assert.deepEqual([...f.chat.children], [first, bash, last]);
-	f.chat.removeChild(bash); assert.equal(bash.updateArgs, nativeUpdate);
+	assert.equal(bash.updateArgs, nativeUpdate);
+	f.chat.removeChild(bash);
 	const pair = f.chat.children[0]; assert.ok(f.isGroup(pair)); assert.deepEqual(pair.getTools(), [first, last]);
 	f.chat.removeChild(first); assert.deepEqual(f.chat.children, [last]);
 	const user = f.user("replace history"); const render = user.render; f.chat.addChild(user);

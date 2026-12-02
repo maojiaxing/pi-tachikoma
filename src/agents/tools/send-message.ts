@@ -1,8 +1,8 @@
 /** The SendMessage tool: steer a running agent, or continue a finished one. */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { TaskBoard } from "../core/task-board.ts";
-import { sendTeamMessage } from "../core/team.ts";
+import { TaskBoard } from "../core/team/task-board.ts";
+import { sendTeamMessage } from "../core/team/team.ts";
 import type { TeamContext } from "../contracts.ts";
 import { registerBoardTools } from "./task-board.ts";
 import type { AgentSuite } from "../suite.ts";

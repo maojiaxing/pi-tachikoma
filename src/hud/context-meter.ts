@@ -1,10 +1,11 @@
 /**
  * pi-cockpit — context meter
  *
- * Floats the current conversation context usage on the right end of the input
- * box's top border, like a box label embedded in the rule itself:
+ * Floats the current conversation context usage alongside the active model and
+ * thinking level on the right end of the input box's top border, like a box
+ * label embedded in the rule itself:
  *
- *   ───────────────────────────── 296k (59%) ──
+ *   ───────────────────────────────── 296k (59%) • deepseek-v4-pro • high ──
  *   > your prompt
  *
  * No extra rows, no progress bar. The extension patches
@@ -21,11 +22,18 @@ const MIN_PREFIX_WIDTH = 8;
 const PATCH_FLAG = Symbol.for(EDITOR_PATCH_SYMBOL_KEY);
 const ANSI_RE = /\x1b\[[0-9;]*m/g;
 
+interface MeterModelInfo {
+	readonly id: string;
+	readonly reasoning: boolean;
+}
+
 /** Adopt fresh lifecycle contexts rather than retaining only session_start's ctx. */
 let activeContext: ExtensionContext | undefined;
 /** Live ui context of the active session; `theme` is a getter so colors stay current. */
 let meterUi: { readonly theme: Theme } | undefined;
 let cachedUsage: ContextUsage | undefined;
+let cachedModel: MeterModelInfo | undefined;
+let cachedThinkingLevel: string | undefined;
 let lastKey = "";
 /** Retry failed paints even when the next usage reading has not changed. */
 let repaintPending = false;
@@ -60,8 +68,12 @@ function meterColor(tokens: number): "success" | "warning" | "error" {
 	return "error";
 }
 
+function dimText(theme: Theme, text: string): string {
+	return typeof theme.fg === "function" ? theme.fg("dim", text) : text;
+}
+
 /** "296k (59%)", colored green/yellow/red by token count — or "" while unknown or zero. */
-function buildMeterText(usage: ContextUsage | undefined, theme: Theme): string {
+function buildUsageText(usage: ContextUsage | undefined, theme: Theme): string {
 	if (!usage || usage.tokens === null || usage.percent === null || usage.tokens === 0) return "";
 	const pct = Math.max(0, usage.percent);
 	return theme.style(
@@ -70,26 +82,64 @@ function buildMeterText(usage: ContextUsage | undefined, theme: Theme): string {
 	);
 }
 
+/** "deepseek-v4-pro • high", "deepseek-v4-pro • thinking off", or "gpt-4o" — or "" when no model. */
+function formatModelInfo(model: MeterModelInfo | undefined, thinkingLevel: string | undefined): string {
+	if (!model) return "";
+	if (!model.reasoning) return model.id;
+	const level = thinkingLevel || "off";
+	return level === "off" ? `${model.id} • thinking off` : `${model.id} • ${level}`;
+}
+
+/**
+ * Returns candidate right-hand labels in preference order:
+ * 1. "296k (59%) • deepseek-v4-pro • high"
+ * 2. "296k (59%)" (graceful fallback on narrow terminals)
+ * Or model-only when usage is unknown/zero and a model is active.
+ */
+function buildMeterCandidates(
+	usage: ContextUsage | undefined,
+	model: MeterModelInfo | undefined,
+	thinkingLevel: string | undefined,
+	theme: Theme,
+): string[] {
+	const usageText = buildUsageText(usage, theme);
+	const modelText = formatModelInfo(model, thinkingLevel);
+	const candidates: string[] = [];
+	if (usageText && modelText) {
+		candidates.push(`${usageText}${dimText(theme, ` • ${modelText}`)}`);
+		candidates.push(usageText);
+	} else if (usageText) {
+		candidates.push(usageText);
+	} else if (modelText) {
+		candidates.push(dimText(theme, modelText));
+	}
+	return candidates;
+}
+
 /** Reserve the right-hand meter; shorten long working labels instead of hiding it. */
 function renderMeter(this: any, base: string, width: number, hiddenLineCount: number): string {
 	lastTui = this.tui;
 	if (hiddenLineCount > 0 || !meterUi) return base;
-	let meter: string;
+	let candidates: string[];
 	try {
-		meter = buildMeterText(cachedUsage, meterUi.theme);
+		candidates = buildMeterCandidates(cachedUsage, cachedModel, cachedThinkingLevel, meterUi.theme);
 	} catch {
 		// A render can race session replacement; never read stale UI unsafely.
 		return base;
 	}
-	if (!meter) return base;
+	if (candidates.length === 0) return base;
 
 	const plainBase = stripAnsi(base);
 	// CustomEditor may delegate to the already-patched parent. Do not decorate twice.
-	if (plainBase.endsWith(` ${stripAnsi(meter)} ──`)) return base;
+	for (const candidate of candidates) {
+		if (plainBase.endsWith(` ${stripAnsi(candidate)} ──`)) return base;
+	}
+
+	const meter = candidates.find((candidate) => width - (visibleWidth(candidate) + 4) >= MIN_PREFIX_WIDTH);
+	if (!meter) return base;
+
 	const labelWidth = visibleWidth(meter) + 4;
 	const prefixWidth = width - labelWidth;
-	if (prefixWidth < MIN_PREFIX_WIDTH) return base;
-
 	const trailingRuleWidth = plainBase.match(/─+$/)?.[0].length ?? 0;
 	let prefix: string;
 	if (trailingRuleWidth >= labelWidth + 2) {
@@ -123,8 +173,30 @@ function patchEditorTopBorder(): void {
 	}
 }
 
-function usageKey(usage: ContextUsage | undefined): string {
-	return usage ? `${usage.tokens ?? "?"}|${usage.contextWindow}|${usage.percent ?? "?"}` : "none";
+function readModel(ctx: ExtensionContext): MeterModelInfo | undefined {
+	const model = (ctx as { model?: { id?: unknown; reasoning?: unknown } }).model;
+	if (!model || typeof model.id !== "string" || model.id.length === 0) return undefined;
+	return { id: model.id, reasoning: Boolean(model.reasoning) };
+}
+
+function readThinkingLevel(pi: ExtensionAPI, ctx: ExtensionContext): string | undefined {
+	try {
+		if (typeof pi.getThinkingLevel === "function") {
+			const level = pi.getThinkingLevel();
+			if (typeof level === "string" && level.length > 0) return level;
+		}
+	} catch { /* Older hosts or test mocks may not implement getThinkingLevel. */ }
+	try {
+		const fallback = (ctx as { thinkingLevel?: unknown }).thinkingLevel;
+		if (typeof fallback === "string" && fallback.length > 0) return fallback;
+	} catch { /* Ignore unavailable context property. */ }
+	return undefined;
+}
+
+function stateKey(usage: ContextUsage | undefined, model: MeterModelInfo | undefined, thinkingLevel: string | undefined): string {
+	const usagePart = usage ? `${usage.tokens ?? "?"}|${usage.contextWindow}|${usage.percent ?? "?"}` : "none";
+	const modelPart = model ? `${model.id}|${model.reasoning ? "1" : "0"}|${thinkingLevel ?? ""}` : "none";
+	return `${usagePart}#${modelPart}`;
 }
 
 /** Only Pi's explicit stale-context error ends session-bound polling. */
@@ -156,6 +228,8 @@ export function registerContextMeter(pi: ExtensionAPI): void {
 		activeContext = undefined;
 		meterUi = undefined;
 		cachedUsage = undefined;
+		cachedModel = undefined;
+		cachedThinkingLevel = undefined;
 		lastKey = "";
 		repaintPending = true;
 		try { lastTui?.requestRender(); } catch { /* The old TUI may already be stopped. */ }
@@ -195,8 +269,12 @@ export function registerContextMeter(pi: ExtensionAPI): void {
 			}
 			meterUi = current.ui;
 			const usage = current.getContextUsage();
-			const key = usageKey(usage);
+			const model = readModel(current);
+			const thinkingLevel = readThinkingLevel(pi, current);
+			const key = stateKey(usage, model, thinkingLevel);
 			cachedUsage = usage;
+			cachedModel = model;
+			cachedThinkingLevel = thinkingLevel;
 			if (key !== lastKey) repaintPending = true;
 			lastKey = key;
 			reportedErrors.delete("usage");

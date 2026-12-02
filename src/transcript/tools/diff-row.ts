@@ -3,7 +3,7 @@ import type { Component } from "@earendil-works/pi-tui";
 import { langForFile } from "../diff/highlight.ts";
 import { renderSplit } from "../diff/layout.ts";
 import { computeLocalizedEditDiffs, getEditOperations, parseApplyPatchPreview, parseDiff, restoreLocalizedEditDiffs, type ParsedDiff } from "../diff/model.ts";
-import { truncateToWidth, wrapTextWithAnsi } from "../render/text.ts";
+import { truncateToWidth, visibleWidth, wrapMarkedLine, WRAP_MARK } from "../render/text.ts";
 import type { ToolRenderEnvironment } from "./environment.ts";
 import { fields, arg } from "./call-label.ts";
 
@@ -52,6 +52,11 @@ export class DiffRow implements Component {
 		this.generation++; this.env = undefined; this.redraw = undefined; this.sections = []; this.lines = undefined;
 	}
 	invalidate(): void { /* The Pi row is rebuilt on invalidate; matching input can keep its highlighted layout. */ }
+	private bodyIndentWidth(): number {
+		const marker = this.summary.indexOf(WRAP_MARK);
+		if (marker === -1) return 2;
+		return Math.max(0, visibleWidth(this.summary.slice(0, marker)));
+	}
 	render(width: number): readonly string[] {
 		const env = this.env;
 		if (!env || env.signal.aborted || width <= 0) return [];
@@ -59,23 +64,27 @@ export class DiffRow implements Component {
 			this.width = width; this.lines = undefined;
 			const generation = ++this.generation;
 			const alive = () => this.generation === generation && !env.signal.aborted;
+			const indentWidth = this.bodyIndentWidth();
+			const effectiveIndent = indentWidth < width ? indentWidth : 0;
+			const indent = " ".repeat(effectiveIndent);
+			const contentWidth = Math.max(1, width - effectiveIndent);
 			void Promise.resolve().then(async () => {
 				const body: string[] = [];
 				let remaining = this.maxLines;
 				for (const section of this.sections) {
 					if (!alive()) return;
-					if (remaining <= 0) { body.push("… more changes"); break; }
-					if (section.title) body.push(section.title);
+					if (remaining <= 0) { body.push(`${indent}… more changes`); break; }
+					if (section.title) body.push(...wrapMarkedLine(`${indent}${WRAP_MARK}${section.title}`, width, env.palette));
 					const text = await renderSplit(section.diff, langForFile(section.path), env.palette, env.highlights,
-						{ width: Math.max(1, width - 2), maxLines: remaining, layout: env.preferences.diffLayout });
-					if (text) body.push(...text.split("\n").slice(0, remaining + 4));
+						{ width: contentWidth, maxLines: remaining, layout: env.preferences.diffLayout });
+					if (text) body.push(...text.split("\n").slice(0, remaining + 4).map((line) => truncateToWidth(`${indent}${line}`, width)));
 					remaining -= Math.max(1, section.diff.lines.length);
 				}
 				if (!alive()) return;
-				this.lines = [...wrapTextWithAnsi(this.summary, width), ...body.map((line) => truncateToWidth(`  ${line}`, width))];
+				this.lines = [...wrapMarkedLine(this.summary, width, env.palette), ...body];
 				this.redraw?.();
 			}).catch(() => { /* Plain summary survives an unavailable highlighter or a stopped host. */ });
 		}
-		return this.lines ?? wrapTextWithAnsi(this.summary, width);
+		return this.lines ?? wrapMarkedLine(this.summary, width, env.palette);
 	}
 }

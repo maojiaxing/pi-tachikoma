@@ -188,10 +188,12 @@ export function withFinalBranchBlock(content: string, palette: BranchPalette, _i
 }
 
 export function markedContinuationPrefix(prefix: string, palette: BranchPalette): string {
-	const match = /^(\s*)(│  |│ |├─ |└─ |├ |└ )/.exec(stripAnsi(prefix));
+	const plain = stripAnsi(prefix);
+	const match = /^(\s*)(│  |│ |├─ |└─ |├ |└ )/.exec(plain);
 	if (!match) return " ".repeat(visibleWidth(prefix));
-	if (match[2].startsWith("└")) return `${match[1]}${" ".repeat(visibleWidth(match[2]))}`;
-	return `${match[1]}${branchGlyph("│", palette)}${" ".repeat(Math.max(0, visibleWidth(match[2]) - 1))}`;
+	const extra = Math.max(0, visibleWidth(plain) - visibleWidth(match[0]));
+	if (match[2].startsWith("└")) return `${match[1]}${" ".repeat(visibleWidth(match[2]) + extra)}`;
+	return `${match[1]}${branchGlyph("│", palette)}${" ".repeat(Math.max(0, visibleWidth(match[2]) - 1) + extra)}`;
 }
 
 export function alignTrailingMarkedLine(line: string, width: number): string {

@@ -110,7 +110,7 @@ test("unstarted argument partials and interrupted historical rows never become l
 
 test("consecutive rows join a group with stable object identity and injected hover/cache callbacks", () => {
 	const first = new ToolRow("read", { path: "a.ts" });
-	const second = new ToolRow("bash", { command: "ls" });
+	const second = new ToolRow("ls", { path: "src" });
 	const parent: GroupContainer = { children: [first, separator, second] };
 	const calls: string[] = [];
 	const manager = new GroupManager({
@@ -127,18 +127,20 @@ test("consecutive rows join a group with stable object identity and injected hov
 	assert.equal(manager.activeGroups.size, 1);
 	assert.equal(calls.length, 6);
 	assert.equal(first.invalidated, 0, "group insertion does not rerender every child");
-	assert.match(visible(group.render(120))[0], /^ ● Read 1 file, ran 1 shell command \(ctrl\+o to toggle\)$/);
+	const renderedGroup = group.render(120);
+	assert.match(visible(renderedGroup)[0], /^ ● Read 1 file, listed 1 directory \(ctrl\+o to toggle\)$/);
+	assert.ok(renderedGroup.some((line) => line.includes("\x1b[90m(ctrl+o to toggle)")), "toggle hint is dimmed gray");
 	manager.dispose();
 	assert.deepEqual(parent.children, [first, second, separator]);
 });
 
 test("visible assistant boundaries and explicit exclusions prevent grouping", () => {
 	const manager = new GroupManager({}, { excludedTools: new Set(["Agent", "special_card"]) });
-	for (const name of ["Workflow", "edit", "write", "apply_patch", "Agent", "special_card"]) assert.equal(manager.isGroupableTool(new ToolRow(name)), false, name);
+	for (const name of ["bash", "codemode", "Workflow", "edit", "write", "apply_patch", "Agent", "special_card"]) assert.equal(manager.isGroupableTool(new ToolRow(name)), false, name);
 	assert.equal(manager.isGroupableTool(new ToolRow("grep")), true);
 	assert.equal(manager.isGroupableTool({ toolName: "grep", render: () => [] }), false);
 	const a = new ToolRow("read");
-	const b = new ToolRow("bash");
+	const b = new ToolRow("ls");
 	const parent = { children: [a, boundary, b] };
 	assert.equal(manager.maybeGroupToolComponent(parent, b), undefined);
 	assert.equal(parent.children.length, 3);
@@ -146,44 +148,43 @@ test("visible assistant boundaries and explicit exclusions prevent grouping", ()
 	manager.dispose();
 });
 
-test("Workflow always keeps its own card and splits groups on either side", () => {
-	const rows = [new ToolRow("read"), new ToolRow("grep"), new ToolRow("Workflow"), new ToolRow("bash"), new ToolRow("ls")];
-	const parent: GroupContainer = { children: [...rows] };
-	const manager = new GroupManager();
-	for (const row of rows) manager.maybeGroupToolComponent(parent, row);
-	assert.equal(parent.children.length, 3);
-	assert.ok(isToolGroupComponent(parent.children[0]));
-	assert.equal(parent.children[1], rows[2]);
-	assert.ok(isToolGroupComponent(parent.children[2]));
-	assert.equal(manager.activeGroups.size, 2);
-	manager.dispose();
-	assert.deepEqual(parent.children, rows);
+test("Workflow and bash always keep their own cards and split groups on either side", () => {
+	for (const divider of [new ToolRow("Workflow"), new ToolRow("bash", { command: "npm test" })]) {
+		const rows = [new ToolRow("read"), new ToolRow("grep"), divider, new ToolRow("find"), new ToolRow("ls")];
+		const parent: GroupContainer = { children: [...rows] };
+		const manager = new GroupManager();
+		for (const row of rows) manager.maybeGroupToolComponent(parent, row);
+		assert.equal(parent.children.length, 3);
+		assert.ok(isToolGroupComponent(parent.children[0]));
+		assert.equal(parent.children[1], rows[2]);
+		assert.ok(isToolGroupComponent(parent.children[2]));
+		assert.equal(manager.activeGroups.size, 2);
+		manager.dispose();
+		assert.deepEqual(parent.children, rows);
+	}
 });
 
-test("bash file edits are never groupable but ambiguous shell pipelines remain bash", () => {
+test("bash commands are never groupable so every running and completed command stays visible", () => {
 	const manager = new GroupManager();
-	for (const command of ["sed -i 's/a/b/g' a.ts", "cat > a.ts <<'EOF'\nhi\nEOF", "echo hi >> a.ts"]) {
+	for (const command of ["git status", "npm test", "sed -i 's/a/b/g' a.ts", "cat a.ts | sed 's/a/b/'"]) {
 		assert.equal(manager.isGroupableTool(new ToolRow("bash", { command })), false, command);
 	}
-	assert.equal(manager.isGroupableTool(new ToolRow("bash", { command: "cat a.ts | sed 's/a/b/'" })), true);
 	manager.dispose();
 });
 
-test("a streaming bash file edit ejects from the middle and splits the existing group", () => {
-	const rows = [new ToolRow("read"), new ToolRow("grep"), new ToolRow("bash", { command: "" }, "pending"), new ToolRow("find"), new ToolRow("ls")];
+test("ejecting a middle tool splits the existing group while preserving expansion state", () => {
+	const rows = [new ToolRow("read"), new ToolRow("grep"), new ToolRow("find", { pattern: "foo" }, "pending"), new ToolRow("ls"), new ToolRow("read")];
 	const { parent, manager, group } = groupRows(rows);
 	group.setExpanded(true);
-	rows[2].args.command = "sed -i 's/a/b/' a.ts";
-	assert.equal(manager.isGroupableTool(rows[2]), false);
 	manager.ejectToolFromGroup(rows[2]);
 	assert.equal(parent.children.length, 3);
-	const [before, edit, after] = parent.children;
+	const [before, ejected, after] = parent.children;
 	assert.ok(isToolGroupComponent(before));
 	assert.ok(isToolGroupComponent(after));
 	assert.deepEqual(before.getTools(), rows.slice(0, 2));
 	assert.deepEqual(after.getTools(), rows.slice(3));
-	assert.equal(edit, rows[2]);
-	assert.equal(manager.getParent(edit), parent);
+	assert.equal(ejected, rows[2]);
+	assert.equal(manager.getParent(ejected), parent);
 	assert.equal(before.expanded, true);
 	assert.equal(after.expanded, true);
 	assert.equal(manager.activeGroups.size, 2);
@@ -193,7 +194,7 @@ test("a streaming bash file edit ejects from the middle and splits the existing 
 
 test("ejecting either end preserves single rows and leaves no stale active group", () => {
 	for (const at of [0, 1]) {
-		const rows = [new ToolRow("read"), new ToolRow("bash")];
+		const rows = [new ToolRow("read"), new ToolRow("ls")];
 		const { parent, manager, group } = groupRows(rows);
 		manager.ejectToolFromGroup(rows[at]);
 		assert.deepEqual(parent.children, rows);
@@ -203,10 +204,13 @@ test("ejecting either end preserves single rows and leaves no stale active group
 	}
 });
 
-test("repeated reads collapse to one subject and hide differing read ranges", () => {
+test("repeated reads collapse to one subject with a leading spacer and hide differing read ranges", () => {
 	const rows = [new ToolRow("read", { path: "a.ts", offset: 1, limit: 3 }), new ToolRow("read", { path: "a.ts", offset: 4, limit: 3 })];
 	const { manager, group } = groupRows(rows);
-	const lines = visible(group.render(120));
+	const raw = group.render(120);
+	assert.equal(raw.length, 2, "collapsed repeated group keeps the same leading blank line as normal groups");
+	assert.equal(raw[0].trim(), "");
+	const lines = visible(raw);
 	assert.equal(lines.length, 1);
 	assert.match(lines[0], /Read a\.ts ×2/);
 	assert.doesNotMatch(lines[0], /offset=|limit=/);
@@ -219,24 +223,24 @@ test("repeated reads collapse to one subject and hide differing read ranges", ()
 
 test("pending group shows its sentence, newest call and deterministic elapsed time", () => {
 	let now = 1_000;
-	const rows = [new ToolRow("read", { path: "a.ts" }), new ToolRow("bash", { command: "npm test" }, "pending")];
+	const rows = [new ToolRow("read", { path: "a.ts" }), new ToolRow("grep", { pattern: "needle", path: "src" }, "pending")];
 	const { manager, group } = groupRows(rows, () => ({ nowMs: now, workInFlight: true }));
 	let lines = visible(group.render(120));
-	assert.match(lines[0], /Reading 1 file, running 1 shell command… · 0s/);
-	assert.match(lines[1], /└ Bash npm test$/);
+	assert.match(lines[0], /Reading 1 file, searching 1 pattern… · 0s/);
+	assert.match(lines[1], /└ Grep "needle" in src$/);
 	now += 3_200;
 	lines = visible(group.render(120));
 	assert.match(lines[0], /· 3s/);
 	rows[1].setStatus("success");
 	lines = visible(group.render(120));
-	assert.match(lines[0], /Read 1 file, ran 1 shell command/);
+	assert.match(lines[0], /Read 1 file, searched 1 pattern/);
 	assert.doesNotMatch(lines[0], /· 3s|…/);
 	assert.equal(lines.length, 1);
 	manager.dispose();
 });
 
 test("failed and cancelled group members remain disclosed in collapsed sentence summaries", () => {
-	const { manager, group } = groupRows([new ToolRow("read", {}, "error"), new ToolRow("bash", {}, "cancelled")]);
+	const { manager, group } = groupRows([new ToolRow("read", {}, "error"), new ToolRow("ls", {}, "cancelled")]);
 	const [line] = visible(group.render(120));
 	assert.match(line, /· 1 failed/);
 	assert.match(line, /· 1 cancelled/);
@@ -244,7 +248,7 @@ test("failed and cancelled group members remain disclosed in collapsed sentence 
 });
 
 test("expand/collapse and invalidation do not cascade unnecessary child rebuilds", () => {
-	const rows = [new ToolRow("read", { path: "a.ts" }), new ToolRow("bash", { command: "ls" })];
+	const rows = [new ToolRow("read", { path: "a.ts" }), new ToolRow("ls", { path: "src" })];
 	const { manager, group } = groupRows(rows);
 	group.render(120);
 	assert.deepEqual(rows.map((row) => row.rendered), [0, 0], "collapsed sentence uses calls, not child renders");
@@ -262,7 +266,7 @@ test("expand/collapse and invalidation do not cascade unnecessary child rebuilds
 });
 
 test("long groups use one collapsed sentence and reuse settled expanded child renders", () => {
-	const rows = Array.from({ length: 300 }, (_, index) => new ToolRow(index % 2 ? "bash" : "read", index % 2 ? { command: `command-${index}` } : { path: `file-${index}.ts` }));
+	const rows = Array.from({ length: 300 }, (_, index) => new ToolRow(index % 2 ? "ls" : "read", index % 2 ? { path: `dir-${index}` } : { path: `file-${index}.ts` }));
 	const { manager, group } = groupRows(rows);
 	assert.equal(visible(group.render(120)).length, 1);
 	assert.equal(rows.reduce((sum, row) => sum + row.rendered, 0), 0);
@@ -275,7 +279,7 @@ test("long groups use one collapsed sentence and reuse settled expanded child re
 });
 
 test("settled cache detects changed result objects and in-place streaming text/argument updates", () => {
-	const rows = [new ToolRow("read", { path: "a.ts" }), new ToolRow("bash", { command: "ls" })];
+	const rows = [new ToolRow("read", { path: "a.ts" }), new ToolRow("ls", { path: "src" })];
 	const { manager, group } = groupRows(rows);
 	group.setExpanded(true);
 	let previous = group.render(100);
@@ -283,7 +287,7 @@ test("settled cache detects changed result objects and in-place streaming text/a
 	let next = group.render(100);
 	assert.notEqual(next, previous);
 	previous = next;
-	rows[1].args.command = "pwd";
+	rows[1].args.path = "tests";
 	next = group.render(100);
 	assert.notEqual(next, previous);
 	previous = next;
@@ -294,7 +298,7 @@ test("settled cache detects changed result objects and in-place streaming text/a
 
 test("width/palette changes invalidate group output and all narrow widths remain bounded", () => {
 	let revision = 0;
-	const { manager, group } = groupRows([new ToolRow("read", { path: "你好-long-file.ts" }), new ToolRow("bash", { command: "ls long/path" })], () => ({ paletteRevision: revision }));
+	const { manager, group } = groupRows([new ToolRow("read", { path: "你好-long-file.ts" }), new ToolRow("ls", { path: "long/path" })], () => ({ paletteRevision: revision }));
 	group.setExpanded(true);
 	const previous = group.render(120);
 	revision++;
@@ -348,7 +352,7 @@ test("handleMouse has the exact Pi 1.6.1 return type and toggles on a single pri
 });
 
 test("any expanded line closes the whole group and a partly open group closes on the next click", () => {
-	const rows = [new ToolRow("read"), new ToolRow("bash")];
+	const rows = [new ToolRow("read"), new ToolRow("ls")];
 	const { manager, group } = groupRows(rows);
 	group.setExpanded(true);
 	const lines = group.render(120);
@@ -371,7 +375,7 @@ test("move hover is host-claimed, brighten-only and released at disposal without
 		requestRender: () => requested++,
 	});
 	group.addTool(new ToolRow("read"));
-	group.addTool(new ToolRow("bash"));
+	group.addTool(new ToolRow("ls"));
 	const first = group.render(120);
 	assert.equal(group.handleMouse(mouse("move"))?.render, true);
 	assert.equal(group.handleMouse(mouse("move")), undefined);
@@ -388,7 +392,7 @@ test("move hover is host-claimed, brighten-only and released at disposal without
 
 test("moving between expanded group members highlights only the pointed member, not the group header", () => {
 	const paint = "\x1b[38;2;100;50;20m";
-	const one = new ToolRow("read", { path: "first.ts" }), two = new ToolRow("bash", { command: "second" });
+	const one = new ToolRow("read", { path: "first.ts" }), two = new ToolRow("ls", { path: "second" });
 	one.callRendererComponent = new ToolText(`${paint}first-row\x1b[0m`);
 	two.callRendererComponent = new ToolText(`${paint}second-row\x1b[0m`);
 	const { manager, group } = groupRows([one, two]);
@@ -405,7 +409,7 @@ test("moving between expanded group members highlights only the pointed member, 
 	} finally { manager.dispose(); }
 });
 test("hover survives zero-width layout and restores its mouse cache when width returns", () => {
-	const { manager, group } = groupRows([new ToolRow("read"), new ToolRow("bash")]);
+	const { manager, group } = groupRows([new ToolRow("read"), new ToolRow("ls")]);
 	group.render(120);
 	group.handleMouse(mouse("move"));
 	assert.deepEqual(group.render(0), []);
@@ -415,7 +419,7 @@ test("hover survives zero-width layout and restores its mouse cache when width r
 });
 
 test("press/drag/release/wheel, non-primary, double clicks and out-of-bounds events do not toggle", () => {
-	const { manager, group } = groupRows([new ToolRow("read"), new ToolRow("bash")]);
+	const { manager, group } = groupRows([new ToolRow("read"), new ToolRow("ls")]);
 	group.render(120);
 	for (const type of ["press", "release", "drag", "wheel"] as const) assert.equal(group.handleMouse(mouse(type)), undefined);
 	for (const extra of [{ button: "right" }, { clickCount: 2 }, { x: -1 }, { y: -1 }, { x: 120 }, { y: 30 }] as Partial<TuiMouseEvent>[]) assert.equal(group.handleMouse(mouse("click", 1, extra)), undefined);
@@ -437,7 +441,7 @@ test("the Symbol.for brand works across reload and never falls back to fragile i
 
 test("thinking-hidden separators merge groups across them while preserving visible boundaries", () => {
 	const left = [new ToolRow("read"), new ToolRow("grep")];
-	const right = [new ToolRow("bash"), new ToolRow("ls")];
+	const right = [new ToolRow("find"), new ToolRow("ls")];
 	const parent: GroupContainer = { children: [...left, boundary, ...right] };
 	const manager = new GroupManager();
 	for (const row of [...left, ...right]) manager.maybeGroupToolComponent(parent, row);
@@ -455,7 +459,7 @@ test("thinking-hidden separators merge groups across them while preserving visib
 test("default empty assistant framing is ignorable and grouping-disabled sessions stay flat", () => {
 	const emptyAssistant: Component & { lastMessage: { role: string }; contentContainer: { children: Component[] } } = { lastMessage: { role: "assistant" }, contentContainer: { children: [] }, render: () => [], invalidate: () => {} };
 	const a = new ToolRow("read");
-	const b = new ToolRow("bash");
+	const b = new ToolRow("ls");
 	const parent: GroupContainer = { children: [a, emptyAssistant, b] };
 	const manager = new GroupManager();
 	assert.ok(manager.maybeGroupToolComponent(parent, b));
@@ -467,7 +471,7 @@ test("default empty assistant framing is ignorable and grouping-disabled session
 });
 
 test("release and dispose clear owner membership, callbacks and stale groups without disposing tool execution", () => {
-	const rows = [new ToolRow("read"), new ToolRow("bash")];
+	const rows = [new ToolRow("read"), new ToolRow("ls")];
 	const { parent, manager, group } = groupRows(rows);
 	manager.dispose();
 	assert.equal(manager.activeGroups.size, 0);

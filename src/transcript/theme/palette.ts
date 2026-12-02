@@ -106,6 +106,8 @@ const FG_TOKENS = [
 const BG_TOKENS = ["toolSuccessBg", "userMessageBg", "selectedBg"] as const;
 const WHITE: Rgb = { r: 255, g: 255, b: 255 };
 const BLACK: Rgb = { r: 0, g: 0, b: 0 };
+const STATUS_SUCCESS_RGB: Rgb = { r: 22, g: 163, b: 74 }; // #16A34A
+const STATUS_ERROR_RGB: Rgb = { r: 255, g: 107, b: 128 }; // #FF6B80
 const TINT = {
 	dark: { line: [0.2, 0.17], word: [0.36, 0.32], gutter: [0.12, 0.1] },
 	light: { line: [0.16, 0.13], word: [0.3, 0.26], gutter: [0.1, 0.08] },
@@ -213,8 +215,8 @@ function buildPalette(theme: unknown, preferences: PreferencesSnapshot, revision
 		codeBlockLangFg: adaptive ? outlineAnsi : fg({ r: 95, g: 95, b: 95 }),
 		workedLineFg: adaptive ? outlineAnsi : fg({ r: 140, g: 140, b: 140 }),
 		toolRule: branchAnsi, branchAnsi, outlineAnsi,
-		statusSuccess: (adaptive ? ansiToken(theme, "success") : undefined) ?? "\x1b[32m",
-		statusError: (adaptive ? ansiToken(theme, "error") : undefined) ?? "\x1b[31m",
+		statusSuccess: fg(STATUS_SUCCESS_RGB),
+		statusError: fg(STATUS_ERROR_RGB),
 		statusPending: (adaptive ? ansiToken(theme, "dim") ?? muted ?? ansiToken(theme, "thinkingText") : undefined) ?? "\x1b[90m",
 	};
 	const preset = Object.hasOwn(DIFF_PRESETS, preferences.diffTheme ?? "") ? DIFF_PRESETS[preferences.diffTheme as keyof typeof DIFF_PRESETS] : undefined;

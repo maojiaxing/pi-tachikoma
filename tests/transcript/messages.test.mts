@@ -236,6 +236,10 @@ test("subagent notification recognition and branches retain original notificatio
 	assert.match(rendered, / ● Another finished/);
 	assert.match(rendered, /└ No output\./);
 	assert.equal(source[0], "✓ Agent finished");
+	const wrapped = visible(formatSubagentNotification(["✓ Agent finished with a very long notification title"], 28, { palette, toolBackground: "default" }));
+	assert.ok(wrapped.length > 1);
+	assert.match(wrapped[0], /^ ● Agent /);
+	for (const cont of wrapped.slice(1)) assert.match(cont, /^   \S/, `wrapped subagent notification aligns at col 3: ${JSON.stringify(cont)}`);
 });
 
 test("custom notification framing follows explicit default/transparent/outline snapshots", () => {

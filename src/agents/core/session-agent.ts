@@ -6,9 +6,9 @@
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { McpAccess } from "../contracts.ts";
-import { findDefinition, type AgentDefinition } from "./definitions.ts";
-import { createMcpPolicy, isMcpTool } from "./mcp-access.ts";
-import { resolveModel, resolveThinkingLevel, toolPermission } from "./policy.ts";
+import { findDefinition, type AgentDefinition } from "./policy/definitions.ts";
+import { createMcpPolicy, isMcpTool } from "./mcp/access.ts";
+import { resolveModel, resolveThinkingLevel, toolPermission } from "./policy/policy.ts";
 
 export const SESSION_DEFINITIONS_FLAG = "agents";
 export const SESSION_AGENT_FLAG = "agent";

@@ -14,12 +14,12 @@ const harness = createTestHarness(); after(() => harness.dispose()); harness.cop
 const path = (name: string): string => pathToFileURL(join(harness.directory, "src/agents", name)).href;
 const details: typeof import("../../../src/agents/presentation/worktree/details.ts") = await import(path("presentation/worktree/details.ts"));
 const { buildWorktreeView }: typeof import("../../../src/agents/presentation/worktree/view.ts") = await import(path("presentation/worktree/view.ts"));
-const { renderAgentPanel }: typeof import("../../../src/agents/backends/in-process/ui/agent-panel.ts") = await import(path("backends/in-process/ui/agent-panel.ts"));
-const { BackgroundList, renderBackgroundList }: typeof import("../../../src/agents/backends/in-process/ui/background-list.ts") = await import(path("backends/in-process/ui/background-list.ts"));
-const { TranscriptViewer }: typeof import("../../../src/agents/backends/in-process/ui/transcript-viewer.ts") = await import(path("backends/in-process/ui/transcript-viewer.ts"));
-const { createInProcessPresenter }: typeof import("../../../src/agents/backends/in-process/presenter.ts") = await import(path("backends/in-process/presenter.ts"));
+const { renderAgentPanel }: typeof import("../../../src/agents/presentation/agent/agent-panel.ts") = await import(path("presentation/agent/agent-panel.ts"));
+const { BackgroundList, renderBackgroundList }: typeof import("../../../src/agents/presentation/agent/background-list.ts") = await import(path("presentation/agent/background-list.ts"));
+const { TranscriptViewer }: typeof import("../../../src/agents/presentation/agent/transcript-viewer.ts") = await import(path("presentation/agent/transcript-viewer.ts"));
+const { createAgentPresenter }: typeof import("../../../src/agents/presentation/presenter.ts") = await import(path("presentation/presenter.ts"));
 const { buildWorkflowView }: typeof import("../../../src/agents/presentation/workflow/view-model.ts") = await import(path("presentation/workflow/view-model.ts"));
-const cards: typeof import("../../../src/agents/backends/in-process/conversation-cards.ts") = await import(path("backends/in-process/conversation-cards.ts"));
+const cards: typeof import("../../../src/agents/presentation/conversation-cards.ts") = await import(path("presentation/conversation-cards.ts"));
 const { agentCallFields }: typeof import("../../../src/agents/tools/agent.ts") = await import(path("tools/agent.ts"));
 const theme = { fg: (_key: string, text: string) => text, bold: (text: string) => text } as unknown as Theme;
 function workspace(state: WorktreeRecord["state"] = "retained"): WorktreeRecord { return { path: "C:/项目 space/工作 副本", branch: "cockpit/工作", repository: "C:/项目 space", baseCommit: "abc", state }; }
@@ -34,30 +34,39 @@ function workflow() {
 }
 async function settle(): Promise<void> { for (let i = 0; i < 8; i++) await Promise.resolve(); }
 
-test("WT-01: panel, background and Agent result share exactly the same WorktreeView badge", () => {
+test("WT-01: panel and background share the retained WorktreeView badge, hiding active/removed worktrees", () => {
 	const view = buildWorktreeView(workspace()); const badge = details.renderWorktreeBadge(view);
+	assert.equal(badge, "[worktree · retained]");
+	assert.equal(details.renderWorktreeBadge(buildWorktreeView(workspace("active"))), "");
+	assert.equal(details.renderWorktreeBadge(buildWorktreeView(workspace("removed"))), "");
 	const snapshot: SuiteSnapshot = { agents: [agent(view)] };
 	const panel = renderAgentPanel({ snapshot, now: 13000, frame: 0, focused: false }, theme, 240).join("\n");
 	const background = renderBackgroundList(snapshot, "a1", 0, theme, 240).join("\n");
 	const result = cards.agentResultText({ content: [], details: { status: "completed", worktree: workspace() } }, theme, { expanded: false });
-	assert.ok(panel.includes(badge), panel); assert.ok(background.includes(badge), background); assert.ok(result.includes(badge), result);
-	assert.ok(cards.agentNoticeText("done", notice(workspace()), theme, { expanded: false }).includes(badge));
-	assert.match(details.renderWorkspaceDetails(view).join("\n"), /availability unknown · changes unknown/);
+	assert.ok(panel.includes(badge), panel); assert.ok(background.includes(badge), background);
+	assert.match(result, /Worktree retained/); assert.doesNotMatch(result, /availability unknown|changes unknown/);
+	assert.match(cards.agentNoticeText("done", notice(workspace()), theme, { expanded: false }), /Worktree retained/);
+	assert.doesNotMatch(cards.agentResultText({ content: [], details: { status: "async_launched", worktree: workspace("active") } }, theme, { expanded: false }), /worktree/i);
+	assert.doesNotMatch(cards.agentResultText({ content: [], details: { status: "running", worktree: workspace("active") } }, theme, { expanded: false }), /worktree/i);
+	assert.doesNotMatch(cards.agentResultText({ content: [], details: { status: "completed", worktree: workspace("removed") } }, theme, { expanded: false }), /worktree/i);
+	assert.doesNotMatch(cards.agentNoticeText("done", notice(workspace("removed")), theme, { expanded: false }), /worktree/i);
+	assert.match(details.renderWorkspaceDetails(view).join("\n"), /State\s+retained$/m);
+	assert.doesNotMatch(details.renderWorkspaceDetails(view).join("\n"), /availability unknown|changes unknown/);
 });
 
-test("WT-01: Agent call discloses requested isolation without inventing an actual path/state", () => {
+test("WT-01: Agent call hides requested worktree isolation while running", () => {
 	const args = agentCallFields({ description: "Review", isolation: "worktree" });
 	assert.equal(args.isolation, "worktree");
 	const text = cards.agentCallText(args, theme, { expanded: false });
-	assert.ok(text.includes(details.renderWorktreeBadge(undefined, true)));
-	assert.doesNotMatch(text, /retained|removed|clean|C:\//);
+	assert.equal(details.renderWorktreeBadge(undefined, true), "");
+	assert.doesNotMatch(text, /worktree|requested|retained|removed|clean|C:\//i);
 });
 
-test("WT-02: retained/removed notices use real paths; only known commits can offer merge guidance", () => {
+test("WT-02: retained notices use real paths; removed worktrees stay silent on Agent notices; only known commits offer merge guidance", () => {
 	const retained = cards.agentNoticeText({ answer: "not text" }, notice(workspace()), theme, { expanded: false });
-	assert.match(retained, /Worktree retained/); assert.match(retained, /C:\/项目 space\/工作 副本/); assert.doesNotMatch(retained, /Merge/);
+	assert.match(retained, /Worktree retained/); assert.match(retained, /C:\/项目 space\/工作 副本/); assert.doesNotMatch(retained, /Merge|availability unknown|changes unknown/);
 	const removed = cards.agentNoticeText("done", notice(workspace("removed")), theme, { expanded: true });
-	assert.match(removed, /Worktree removed/); assert.doesNotMatch(removed, /Worktree retained/);
+	assert.doesNotMatch(removed, /Worktree/);
 	const dirty = buildWorktreeView(workspace(), { availability: "available", changeSummary: "dirty", dirtyCount: 4, commitCount: 0 });
 	assert.doesNotMatch(details.renderWorktreeCompletionNotice(dirty).join("\n"), /Merge/);
 	const committed = buildWorktreeView(workspace(), { availability: "available", changeSummary: "dirty-and-committed", dirtyCount: 1, commitCount: 2 });
@@ -118,7 +127,7 @@ test("WT-04: /tasks still opens the team board, while background workflow return
 			else component.handleInput?.("\x1b");
 			step++; component.dispose?.(); return result;
 		}, notify() {} } } as unknown as ExtensionContext;
-	const presenter = createInProcessPresenter(() => actions, () => workflowSuite);
+	const presenter = createAgentPresenter(() => actions, () => workflowSuite);
 	await presenter.open({ list: "background" }, snapshot, actions, context);
 	assert.equal(screens.length, 3); assert.match(screens[1], /Workflow review-workflow/); assert.match(screens[2], /❯.*review-workflow/);
 	assert.equal(callbacks.size, 0);
@@ -128,7 +137,7 @@ test("WT-04: /tasks still opens the team board, while background workflow return
 });
 
 test("WT-04: UI integrations add no automatic commit, merge, push or force removal", () => {
-	for (const file of ["src/agents/presentation/worktree/view.ts", "src/agents/presentation/worktree/details.ts", "src/agents/backends/in-process/conversation-cards.ts", "src/agents/tools/worktree.ts"]) {
+	for (const file of ["src/agents/presentation/worktree/view.ts", "src/agents/presentation/worktree/details.ts", "src/agents/presentation/conversation-cards.ts", "src/agents/tools/worktree.ts"]) {
 		const source = readFileSync(file, "utf8");
 		assert.doesNotMatch(source, /\[\s*["'](?:commit|merge|push)["']|\b(?:exec|execFile|spawn)\([^\n]*(?:git (?:commit|merge|push)|--force)|["']--force["']/);
 	}

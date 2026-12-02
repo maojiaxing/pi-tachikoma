@@ -3,29 +3,29 @@ import { existsSync, realpathSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join, resolve } from "node:path";
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { createInProcessExecutor } from "./backends/in-process/executor.ts";
-import { registerConversationCards } from "./backends/in-process/conversation-cards.ts";
-import { createInProcessPresenter } from "./backends/in-process/presenter.ts";
+import { createAgentExecutor } from "./runtime/executor.ts";
+import { registerConversationCards } from "./presentation/conversation-cards.ts";
+import { createAgentPresenter } from "./presentation/presenter.ts";
 import { registerAgentCommands } from "./commands/agent-commands.ts";
 import type {
 	AgentExecutor, McpAccess, McpSessionSnapshot, AgentMessage, AgentOutcome, AgentPresenter, AgentRecord, AgentSpec, ChildAgentBinding, SpawnRequest, SpawnResult, TeamContent, TeamContext, SuiteActions, SuiteSnapshot, ViewTarget,
 } from "./contracts.ts";
-import { DEFAULT_DEFINITION_NAME } from "./core/builtin-definitions.ts";
-import { findDefinition, parseSessionDefinitions, resolveDefinitions, type AgentDefinition } from "./core/definitions.ts";
-import { resolveMcpAccess, snapshotMcpSession, assertResumableMcpAccess, isMcpTool } from "./core/mcp-access.ts";
+import { DEFAULT_DEFINITION_NAME } from "./core/policy/builtin-definitions.ts";
+import { findDefinition, parseSessionDefinitions, resolveDefinitions, type AgentDefinition } from "./core/policy/definitions.ts";
+import { resolveMcpAccess, snapshotMcpSession, assertResumableMcpAccess, isMcpTool } from "./core/mcp/access.ts";
 import { ParentWake } from "./core/parent-wake.ts";
-import { AGENT_MESSAGE_TYPE, appendInbox, formatAgentMessage, MAIN_SENDER, takeInbox } from "./core/mailbox.ts";
-import { TaskBoard } from "./core/task-board.ts";
-import { addTeammate, approvedShutdown, closeTeam, initializeTeam, removeTeammate, sendTeamMessage, sessionTeam, teamInbox, TEAM_LEAD } from "./core/team.ts";
+import { AGENT_MESSAGE_TYPE, appendInbox, formatAgentMessage, MAIN_SENDER, takeInbox } from "./core/team/mailbox.ts";
+import { TaskBoard } from "./core/team/task-board.ts";
+import { addTeammate, approvedShutdown, closeTeam, initializeTeam, removeTeammate, sendTeamMessage, sessionTeam, teamInbox, TEAM_LEAD } from "./core/team/team.ts";
 import { BOARD_TOOLS, registerBoardTools } from "./tools/task-board.ts";
 import { deliverOutcome, writeOutputFile } from "./core/notifications.ts";
-import { canSpawn, inheritableTools, resolveModel, resolveThinkingLevel, resolveToolSet } from "./core/policy.ts";
+import { canSpawn, inheritableTools, resolveModel, resolveThinkingLevel, resolveToolSet } from "./core/policy/policy.ts";
 import { readAgentRecords } from "./core/recovery.ts";
 import { AgentRegistry, isTerminal, releaseSuiteState, suiteStateFor } from "./core/registry.ts";
 import { createWorktree, finishWorktree } from "./core/worktree.ts";
 import { buildSnapshot } from "./core/view-model.ts";
 import { HerdrAgentBridge } from "./herdr/bridge.ts";
-import { registerForeignToolGate } from "./routing/foreign-tool-gate.ts";
+import { registerForeignToolGate } from "./core/policy/foreign-tool-gate.ts";
 import { readAgentSettings, type AgentSettings } from "./settings.ts";
 import { registerAgentTool } from "./tools/agent.ts";
 import { registerListAgentsTool } from "./tools/list-agents.ts";
@@ -47,7 +47,7 @@ const PRESENTER_UPDATE_DELAY_MS = 30;
 
 export type { SpawnRequest, SpawnResult } from "./contracts.ts";
 
-export interface SuiteBackends {
+export interface SuiteRuntime {
 	executor: AgentExecutor;
 	presenters: AgentPresenter[];
 }
@@ -79,18 +79,18 @@ export class AgentSuite implements SuiteActions {
 	private readonly worktreeFinalizers = new Map<string, Promise<void>>();
 	private readonly changeListeners = new Set<() => void>();
 	settings: AgentSettings;
-	readonly backends: SuiteBackends;
+	readonly runtime: SuiteRuntime;
 	/** Everything that wakes the parent conversation goes through here, so nothing is queued after Pi's last look at its queue. */
 	readonly wake: ParentWake;
 	/** The `--agents` value and what it defines. A session definition replaces a file definition of the same name. */
 	private sessionDefinitionsJson: string | undefined;
 	private sessionDefinitions: AgentDefinition[] = [];
 
-	constructor(extensionApi: ExtensionAPI, settings: AgentSettings, backends: SuiteBackends, origin?: Pick<AgentSpec, "id" | "name" | "kind" | "depth" | "tools" | "mcp">) {
+	constructor(extensionApi: ExtensionAPI, settings: AgentSettings, runtime: SuiteRuntime, origin?: Pick<AgentSpec, "id" | "name" | "kind" | "depth" | "tools" | "mcp">) {
 		this.origin = origin;
 		this.extensionApi = extensionApi;
 		this.settings = settings;
-		this.backends = backends;
+		this.runtime = runtime;
 		this.wake = new ParentWake(extensionApi);
 	}
 
@@ -143,7 +143,7 @@ export class AgentSuite implements SuiteActions {
 		this.teamTimer = undefined;
 		if (this.updateTimer) clearTimeout(this.updateTimer);
 		this.updateTimer = undefined;
-		for (const presenter of this.backends.presenters) presenter.dispose();
+		for (const presenter of this.runtime.presenters) presenter.dispose();
 		if (!registry) return;
 		if (reason !== "reload") {
 			for (const record of registry.list()) {
@@ -152,7 +152,7 @@ export class AgentSuite implements SuiteActions {
 				await registry.handle(record.id)?.stop().catch(() => undefined);
 			}
 			// An agent's outcome does not wait for its session to close; the end of the conversation does.
-			await this.backends.executor.closed?.();
+			await this.runtime.executor.closed?.();
 			if (sessionId && !this.origin) setBackgroundAgentCount(sessionId, 0, this.extensionApi.events);
 		}
 		if (reason !== "reload" && this.team) closeTeam(this.team);
@@ -204,7 +204,7 @@ export class AgentSuite implements SuiteActions {
 			const teamMember = !caller && this.settings.teams && context.mode === "tui" && Boolean(request.name) && !(request.isolation ?? definition.isolation) && (request.kind ?? "subagent") === "subagent";
 			const kind = teamMember ? "teammate" : request.kind ?? "subagent";
 			const backend = "in-process" as const;
-			const executor = this.backends.executor;
+			const executor = this.runtime.executor;
 			// A fork is the conversation itself with its tools; a definition's servers are for agents started as that type.
 			const parentMcp = caller ? caller.mcp : this.sessionMcp;
 			const boundary = parentMcp ?? (caller || this.sessionMcpRestricted ? { servers: {}, allow: [], deny: [], reach: [], resourceTools: [], resourceServers: [], inheritedTools: [], namespaces: [] } : undefined);
@@ -340,7 +340,7 @@ export class AgentSuite implements SuiteActions {
 		this.worktreeFinalizers.delete(record.id);
 		const previous = { state: record.state, endedAt: record.endedAt, foreground: record.foreground, delivered: record.delivered, error: record.error, tools: record.tools, stoppedByUser: record.stoppedByUser };
 		registry.update(record, { tools: resumedTools, state: "starting", endedAt: undefined, foreground: false, delivered: false, error: undefined, stoppedByUser: undefined });
-		try { registry.attach(record, await this.backends.executor.resume(record, message, context)); }
+		try { registry.attach(record, await this.runtime.executor.resume(record, message, context)); }
 		catch (error) {
 			registry.update(record, previous);
 			throw error;
@@ -387,7 +387,7 @@ export class AgentSuite implements SuiteActions {
 		const context = this.context;
 		if (!context) return false;
 		const snapshot = this.snapshot();
-		for (const presenter of this.backends.presenters) {
+		for (const presenter of this.runtime.presenters) {
 			if (await presenter.open(target, snapshot, this, context)) return true;
 		}
 		return false;
@@ -524,7 +524,7 @@ export class AgentSuite implements SuiteActions {
 			if (!context) return;
 			const snapshot = this.snapshot();
 			// Pi invalidates a context when its session is replaced or disposed; a view of a gone session is not an error.
-			for (const presenter of this.backends.presenters) {
+			for (const presenter of this.runtime.presenters) {
 				try { presenter.update(snapshot, context); }
 				catch (error) {
 					// A view failure cannot detach the mailbox or lifecycle of the live session.
@@ -556,8 +556,8 @@ export function registerAgents(extensionApi: ExtensionAPI): void {
 export function registerAgentSuite(extensionApi: ExtensionAPI, settings: AgentSettings, origin?: Pick<AgentSpec, "id" | "name" | "kind" | "depth" | "tools" | "mcp">): AgentSuite {
 	let workflows: WorkflowSuite | undefined;
 	const suite: AgentSuite = new AgentSuite(extensionApi, settings, {
-		executor: createInProcessExecutor(),
-		presenters: [createInProcessPresenter((): SuiteActions => suite, () => workflows)],
+		executor: createAgentExecutor(),
+		presenters: [createAgentPresenter((): SuiteActions => suite, () => workflows)],
 	}, origin);
 	const herdrBridge = !origin ? new HerdrAgentBridge() : undefined;
 	workflows = !origin ? new WorkflowSuite(extensionApi, suite) : undefined;

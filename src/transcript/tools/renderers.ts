@@ -3,8 +3,8 @@ import type { Theme, ToolRenderers, ToolRendererResolver } from "@earendil-works
 import { getCapabilities, getImageDimensions, imageFallback, type Component } from "@earendil-works/pi-tui";
 import { buildBashCommandPresentation, buildBashPreview } from "../bash/command.ts";
 import { scrubMagicContextForDisplay, stripTransientMagicContextTags } from "../messages/math.ts";
-import { copySkip, dirIcon, fileIcon, RESET, shortPath, withBranch } from "../render/text.ts";
-import { buildPreviewText, collectNonEmptyLines, formatElapsedSeconds, getTextContent, liveLineCountTrailing, makeText, runningPreviewBlock, toolHeader, toolOutputDetailHint, toolStatusDot } from "../render/tool-text.ts";
+import { branchGlyph, copySkip, dirIcon, fileIcon, RESET, shortPath, withBranch, WRAP_MARK } from "../render/text.ts";
+import { buildPreviewText, collectNonEmptyLines, formatElapsedSeconds, getTextContent, liveLineCountTrailing, makeText, paintStatusDot, runningPreviewBlock, toolHeader, toolOutputDetailHint, toolStatusDot } from "../render/tool-text.ts";
 import { arg, callLabel, fields } from "./call-label.ts";
 import { DiffRow, diffSections } from "./diff-row.ts";
 import type { ToolRenderEnvironment } from "./environment.ts";
@@ -43,6 +43,125 @@ function resultTitle(name: string, details: Record<string, unknown>): string {
 		default: return name === "apply_patch" || name === "edit" ? "Applied" : "Done";
 	}
 }
+const BASH_DEFAULT_PREVIEW_LINES = 3;
+const BASH_COLLAPSED_COMMAND_CHARS = 60;
+const CODEMODE_COLLAPSED_CALLS = 8;
+const CODEMODE_COLLAPSED_ARGS_CHARS = 72;
+const CODEMODE_SCRIPT_HEADER = /^Script (?:completed|failed)\nWall time ([\d.]+) seconds\nOutput:\n*/;
+
+interface CodemodeCall {
+	name: string;
+	args?: string;
+	status?: string;
+	durationMs?: number;
+	cost?: number;
+	error?: string;
+}
+
+function clipText(value: string, max: number): string {
+	const single = value.replace(/\s+/g, " ").trim();
+	return single.length > max ? `${single.slice(0, max - 3)}...` : single;
+}
+
+function formatCallMs(ms: number | undefined): string {
+	if (ms === undefined || !Number.isFinite(ms)) return "";
+	return ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`;
+}
+
+function renderCodemodeResult(result: ToolResult, isPartial: boolean, theme: Theme, ctx: RowContext, env: ToolRenderEnvironment, pad: string): string {
+	const details = fields(result.details);
+	const rawCalls = Array.isArray(details.calls) ? details.calls : [];
+	const calls = rawCalls.filter((entry): entry is CodemodeCall =>
+		!!entry && typeof entry === "object" && typeof (entry as CodemodeCall).name === "string");
+	const expanded = ctx.expanded;
+	const hints = previewOptions(env, ctx);
+	const hint = () => toolOutputDetailHint(theme, expanded, false, hints);
+	const branchPrefix = (last: boolean) => `${pad}  ${branchGlyph(last ? "└" : "├", env.palette)} `;
+	const contPrefix = (continued: boolean) => `${pad}  ${continued ? `${branchGlyph("│", env.palette)} ` : "  "}`;
+	const branchOf = (last: boolean) => `${branchPrefix(last)}${WRAP_MARK}`;
+	const contOf = (continued: boolean) => `${contPrefix(continued)}${WRAP_MARK}`;
+	const formatCall = (call: CodemodeCall): { dot: string; head: string; errorLines: string[] } => {
+		const color = call.status === "error" ? env.palette.statusError
+			: call.status === "cancelled" ? env.palette.fgSafeMuted : env.palette.statusSuccess;
+		const dot = paintStatusDot(color);
+		const callArgs = typeof call.args === "string" && call.args.trim()
+			? expanded ? call.args.trim() : clipText(call.args, CODEMODE_COLLAPSED_ARGS_CHARS) : "";
+		const duration = formatCallMs(call.durationMs);
+		const suffix = call.status === "running" ? "…" : duration ? ` ${duration}` : "";
+		const head = `${theme.fg("toolTitle", call.name)}${callArgs ? ` ${theme.fg("dim", callArgs)}` : ""}${suffix ? theme.fg("dim", suffix) : ""}`;
+		const errorLines = expanded && typeof call.error === "string" && call.error.trim()
+			? call.error.trim().split("\n").map((line) => `${env.palette.statusError}${line}\x1b[39m`) : [];
+		return { dot, head, errorLines };
+	};
+
+	const rawText = scrubMagicContextForDisplay(stripTransientMagicContextTags(getTextContent(result))).replace(/\r\n/g, "\n");
+	const headerMatch = CODEMODE_SCRIPT_HEADER.exec(rawText);
+	const strippedText = headerMatch ? rawText.slice(headerMatch[0].length).trimEnd() : rawText.trimEnd();
+	const outputLines = strippedText ? strippedText.split("\n") : [];
+
+	const failedCount = calls.filter((call) => call.status === "error").length;
+	const wallTime = headerMatch ? `${headerMatch[1]}s` : formatCallMs(ctx.durationMs);
+	const statParts: string[] = [];
+	if (calls.length > 0) statParts.push(`${calls.length} call${calls.length === 1 ? "" : "s"}`);
+	if (failedCount > 0) statParts.push(`${failedCount} failed`);
+	if (wallTime) statParts.push(wallTime);
+	const nextStats = statParts.join(" · ");
+	if (nextStats && ctx.state._codemodeStats !== nextStats) {
+		ctx.state._codemodeStats = nextStats;
+		queueMicrotask(() => { if (!env.signal.aborted) ctx.invalidate(); });
+	}
+
+	if (!expanded) {
+		const rows: string[] = [];
+		if (calls.length > 0) {
+			const shown = calls.slice(-CODEMODE_COLLAPSED_CALLS);
+			if (shown.length < calls.length) {
+				rows.push(`${branchOf(false)}${theme.fg("dim", `… +${calls.length - shown.length} earlier calls`)}`);
+			}
+			shown.forEach((call, index) => {
+				const isLast = isPartial && index === shown.length - 1;
+				const { dot, head } = formatCall(call);
+				rows.push(`${branchPrefix(isLast)}${dot} ${WRAP_MARK}${head}`);
+			});
+			if (isPartial) return rows.join("\n");
+		} else if (isPartial) {
+			return `${branchOf(true)}${theme.fg("dim", "Running…")}`;
+		}
+		if (ctx.isError) {
+			const errLine = outputLines.find((line) => line.trim() && !/^Script error:?$/i.test(line.trim())) ?? "Script failed";
+			rows.push(`${branchOf(true)}${env.palette.statusError}${clipText(errLine, 90)}\x1b[39m${hint()}`);
+		} else if (outputLines.length > 0) {
+			rows.push(`${branchOf(true)}${theme.fg("dim", `${outputLines.length} line${outputLines.length === 1 ? "" : "s"} output`)}${hint()}`);
+		} else {
+			rows.push(`${branchOf(true)}${env.palette.statusSuccess}Done\x1b[39m${hint()}`);
+		}
+		return rows.join("\n");
+	}
+
+	// Expanded: show every nested call (with full args & errors) and full script output.
+	const rows: string[] = [];
+	const hasOutput = !isPartial && outputLines.length > 0;
+	const fullOutputPath = typeof details.fullOutputPath === "string" ? details.fullOutputPath : undefined;
+	calls.forEach((call, index) => {
+		const isLast = !hasOutput && !fullOutputPath && index === calls.length - 1;
+		const { dot, head, errorLines } = formatCall(call);
+		rows.push(`${branchPrefix(isLast)}${dot} ${WRAP_MARK}${head}`);
+		for (const err of errorLines) rows.push(`${contPrefix(!isLast)}  ${WRAP_MARK}${err}`);
+	});
+	if (hasOutput) {
+		const preview = buildPreviewText(outputLines, true, theme, env.preferences.previewLines, outputLines.length,
+			ctx.isError ? (line) => `${env.palette.statusError}${line}\x1b[39m` : undefined, hints);
+		const previewLines = preview.split("\n");
+		const hasPathAfter = !!fullOutputPath;
+		rows.push(`${branchOf(!hasPathAfter)}${previewLines[0] ?? ""}`);
+		for (const line of previewLines.slice(1)) rows.push(`${contOf(hasPathAfter)}${line}`);
+	} else if (!calls.length) {
+		rows.push(`${branchOf(!fullOutputPath)}${ctx.isError ? `${env.palette.statusError}Script failed\x1b[39m` : `${env.palette.statusSuccess}Done\x1b[39m`}`);
+	}
+	if (fullOutputPath) rows.push(`${branchOf(true)}${theme.fg("dim", `Full output: ${fullOutputPath}`)}`);
+	return rows.join("\n");
+}
+
 function textResult(name: string, result: ToolResult, theme: Theme, ctx: RowContext, env: ToolRenderEnvironment): string {
 	const prefs = env.preferences, hints = previewOptions(env, ctx), expanded = ctx.expanded;
 	const text = scrubMagicContextForDisplay(stripTransientMagicContextTags(getTextContent(result))).replace(/\r\n/g, "\n");
@@ -54,15 +173,24 @@ function textResult(name: string, result: ToolResult, theme: Theme, ctx: RowCont
 	if (name === "bash") {
 		const exit = ctx.isError && /\s*Command exited with code (\d+)\s*$/.exec(raw);
 		const lines = collectNonEmptyLines(exit ? raw.slice(0, exit.index) : raw).lines;
-		const status = theme.fg(ctx.isError ? "error" : "success", exit ? `Exit ${exit[1]}` : ctx.isError ? "Failed" : "Done");
+		const status = `${ctx.isError ? env.palette.statusError : env.palette.statusSuccess}${exit ? `Exit ${exit[1]}` : ctx.isError ? "Failed" : "Done"}\x1b[39m`;
 		const head = `${status} (${lines.length} lines)${truncated}`;
 		const rewrite = expanded && env.rtkRewrite(ctx.toolCallId);
 		const annotation = rewrite ? `\nRTK rewrite\noriginal : ${rewrite.original}\nrewritten: ${rewrite.rewritten}` : "";
 		if (prefs.bashOutputMode === "summary") return head + annotation;
-		if (!expanded && prefs.bashOutputMode !== "preview") return head + (lines.length ? hint() : "");
+		if (!expanded) {
+			if (!lines.length) return `${status}${truncated}`;
+			const limit = prefs.bashOutputMode === "preview" ? Math.max(1, prefs.bashCollapsedLines) : BASH_DEFAULT_PREVIEW_LINES;
+			const shown = lines.slice(0, limit).map((line) => theme.fg("dim", line));
+			const remaining = lines.length - shown.length;
+			if (remaining > 0) shown.push(`${theme.fg("dim", `… +${remaining} lines`)}${hint()}`);
+			if (ctx.isError) return [`${status}${truncated}`, ...shown].join("\n");
+			if (truncated) shown[0] = `${shown[0]}${truncated}`;
+			return shown.join("\n");
+		}
 		return head + annotation + (lines.length ? `\n${buildPreviewText(lines, expanded, theme, prefs.bashCollapsedLines, lines.length, undefined, { ...hints, previewLines: prefs.bashCollapsedLines })}` : "");
 	}
-	if (ctx.isError) return theme.fg("error", (expanded ? raw : raw.split("\n")[0]) || "Failed");
+	if (ctx.isError) return `${env.palette.statusError}${(expanded ? raw : raw.split("\n")[0]) || "Failed"}\x1b[39m`;
 	if (name === "read") {
 		const image = result.content.find((block) => block.type === "image");
 		if (image?.type === "image") {
@@ -147,14 +275,25 @@ export function createToolRendererResolver(environment: (theme: Theme) => ToolRe
 				if (name === "bash" && ctx.isPartial && command && env.localIntents && ready && row.watching !== command) {
 					row.clearWatch?.(); row.clearWatch = env.localIntents.watch(command, ctx.invalidate); row.watching = command;
 				}
+				const pad = " ".repeat(Math.max(0, ctx.outputPad ?? 0));
 				const duration = name === "bash" ? ctx.durationMs ?? (ctx.isPartial && row.startedAt ? Date.now() - row.startedAt : 0) : 0;
 				const badge = name === "bash" && env.rtkRewrite(ctx.toolCallId) ? " (RTK)" : "";
-				let line = toolHeader(label, detail + badge, theme, toolStatusDot(ctx, theme, env.blink), liveLineCountTrailing(ctx, theme) + (duration >= 1000 ? ` · ${formatElapsedSeconds(duration)}` : ""));
+				const bashHeadline = name === "bash" && label === "Bash" && command ? buildBashCommandPresentation(command).headline : "";
+				const bashCommandSuffix = bashHeadline && detail && detail !== bashHeadline
+					? ` ${theme.fg("dim", `(${ctx.expanded ? bashHeadline : clipText(bashHeadline, BASH_COLLAPSED_COMMAND_CHARS)})`)}` : "";
+				const cmStats = name === "codemode" && typeof ctx.state._codemodeStats === "string" && ctx.state._codemodeStats
+					? ` ${theme.fg("dim", `(${ctx.state._codemodeStats})`)}` : "";
+				let line = toolHeader(label, detail + badge, theme, `${pad}${toolStatusDot(ctx, theme, env.blink)}`,
+					bashCommandSuffix + cmStats + liveLineCountTrailing(ctx, theme) + (duration >= 1000 ? ` · ${formatElapsedSeconds(duration)}` : ""));
+				if (name === "codemode" && ctx.expanded) {
+					const code = arg(fields(args), "code").replace(/\r\n/g, "\n").trimEnd();
+					if (code) line += `\n${code.split("\n").map((entry) => `${pad}  ${WRAP_MARK}${theme.fg("dim", entry)}`).join("\n")}`;
+				}
 				if (name === "bash" && ready && (ctx.expanded || ctx.isPartial || ctx.isError) && env.preferences.bashCommandPreviewLines) {
-					line += `\n${buildBashPreview(buildBashCommandPresentation(command).sourceLines, env.preferences.bashCommandPreviewLines).join("\n")}`;
+					line += `\n${buildBashPreview(buildBashCommandPresentation(command).sourceLines, env.preferences.bashCommandPreviewLines).map((entry) => `${pad}  ${WRAP_MARK}${entry}`).join("\n")}`;
 				}
 				if ((name === "edit" || name === "apply_patch") && ready && ctx.isPartial) {
-					const component = diffView("call", name, {}, `${copySkip(" ● ")}${label} ${shortPath(ctx.cwd, detail)}`, row, env, ctx);
+					const component = diffView("call", name, {}, `${copySkip(`${pad || " "}● `)}${WRAP_MARK}${label} ${shortPath(ctx.cwd, detail)}`, row, env, ctx);
 					if (component) return component;
 				}
 				forgetDiff(row, "call");
@@ -165,9 +304,19 @@ export function createToolRendererResolver(environment: (theme: Theme) => ToolRe
 				const env = environment(theme);
 				if (env.signal.aborted) return detachedComponent;
 				const row = state(ctx);
+				const pad = " ".repeat(Math.max(0, ctx.outputPad ?? 0));
+				if (name === "codemode") {
+					if (!options.isPartial) {
+						row.blinkRequested = false; env.blink.clear(ctx); row.clearBlink = undefined;
+					}
+					forgetDiff(row, "result");
+					return makeText(ctx.lastComponent, renderCodemodeResult(result, options.isPartial, theme, ctx, env, pad),
+						{ palette: env.palette, paletteRevision: env.palette.revision });
+				}
 				let body: string;
 				if (options.isPartial) {
 					body = runningPreviewBlock(result, "", ctx.expanded, theme, ctx, { ...previewOptions(env, ctx), tail: name === "bash" });
+					if (pad && body) body = body.split("\n").map((entry) => `${pad}${entry}`).join("\n");
 				} else {
 					row.blinkRequested = false; env.blink.clear(ctx); row.clearBlink = undefined;
 					row.clearWatch?.(); row.clearWatch = undefined; row.watching = undefined;
@@ -175,10 +324,11 @@ export function createToolRendererResolver(environment: (theme: Theme) => ToolRe
 					const changes = name === "edit" || name === "apply_patch" || name === "write" || (name === "bash" && Array.isArray(details.fileEdits) && details.fileEdits.length > 0);
 					if (changes && !ctx.isError) {
 						body = resultTitle(name, details);
-						const component = diffView("result", name, details, `${copySkip("  └ ")}${body}`, row, env, ctx);
+						const component = diffView("result", name, details, `${copySkip(`${pad || " "}  ${branchGlyph("└", env.palette)} `)}${WRAP_MARK}${body}`, row, env, ctx);
 						if (component) return component;
 					} else body = textResult(name, result, theme, ctx, env);
 					body = withBranch(body, env.palette, ctx.isError, false, false);
+					if (pad && body) body = body.split("\n").map((entry) => `${pad}${entry}`).join("\n");
 				}
 				forgetDiff(row, "result");
 				return makeText(ctx.lastComponent, body, { palette: env.palette, paletteRevision: env.palette.revision });

@@ -25,6 +25,16 @@ function summary(args: Record<string, unknown>): string {
 		return `${key}=${brief(repr, 48)}`;
 	}).join(", "));
 }
+function leadingCommentSummary(code: string): string {
+	for (const raw of code.replace(/\r\n/g, "\n").split("\n")) {
+		const line = raw.trim();
+		if (!line) continue;
+		if (/^\/\/\s*@options\b/i.test(line)) continue;
+		if (line.startsWith("//")) return cleanIntentLabel(line.slice(2)) ?? "";
+		return "";
+	}
+	return "";
+}
 export function callLabel(name: string, value: unknown, cwd: string, env: ToolRenderEnvironment, ready: boolean): [string, string] {
 	const args = fields(value), path = shortPath(cwd, arg(args, "path", "file_path"));
 	if (name === "read") {
@@ -41,6 +51,10 @@ export function callLabel(name: string, value: unknown, cwd: string, env: ToolRe
 		const label = env.preferences.bashIntent === "model" ? cleanIntentLabel(args.displaySummary) : env.localIntents?.labelFor(command);
 		if (edit) return [edit.kind === "write" ? "Write" : "Edit", `${list(edit.paths, "files")} (${edit.via})${label ? ` — ${label}` : ""}`];
 		return ["Bash", label || buildBashCommandPresentation(command).headline];
+	}
+	if (name === "codemode") {
+		const summaryText = cleanIntentLabel(args.displaySummary) || leadingCommentSummary(arg(args, "code"));
+		return ["Codemode", summaryText];
 	}
 	if (name === "apply_patch") return ["Apply Patch", list(extractApplyPatchFiles(arg(args, "patchText", "patch_text", "patch", "input")), "files") || "patch"];
 	const direct = /^mcp__(.+?)__(.+)$/.exec(name);

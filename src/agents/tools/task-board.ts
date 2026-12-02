@@ -1,7 +1,7 @@
 /** Claude Code task tools, shared by a lead and its teammates. */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import type { TaskBoard } from "../core/task-board.ts";
+import type { TaskBoard } from "../core/team/task-board.ts";
 
 export const BOARD_TOOLS = ["TaskCreate", "TaskUpdate", "TaskGet", "TaskList"];
 const text = Type.String({ minLength: 1 });

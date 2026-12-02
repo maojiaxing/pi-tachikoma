@@ -95,24 +95,28 @@ export class WorkflowCardBindings {
 			this.timer.unref?.();
 		}
 	}
-	private component(initial: WorkflowView | undefined, theme: Theme, expanded: boolean, standalone: boolean): Component | undefined {
+	private component(initial: WorkflowView | undefined, theme: Theme, expanded: boolean, standalone: boolean, outputPad = 0): Component | undefined {
 		if (!initial) return undefined;
 		// A rebuild is explicit (opening/expanding/history navigation), so it takes a fresh frame.
 		this.displayedViews.set(initial.id, initial);
+		const pad = Number.isFinite(outputPad) ? Math.max(0, Math.floor(outputPad)) : 0;
 		return {
 			render: (width) => {
 				const view = this.displayedViews.get(initial.id) ?? initial;
-				return (standalone ? renderWorkflowEntryCard(view, theme, { expanded, width }) : renderWorkflowCard(view, theme, { expanded, width }))?.render(width) ?? [];
+				const effectivePad = pad > 0 && width > pad ? pad : 0;
+				const innerWidth = Math.max(1, width - effectivePad);
+				const lines = (standalone ? renderWorkflowEntryCard(view, theme, { expanded, width: innerWidth }) : renderWorkflowCard(view, theme, { expanded, width: innerWidth }))?.render(innerWidth) ?? [];
+				return effectivePad ? lines.map((line) => `${" ".repeat(effectivePad)}${line}`) : lines;
 			},
 			invalidate() {},
 		};
 	}
-	toolResult(details: unknown, theme: Theme, expanded: boolean, invalidate: () => void): Component | undefined {
+	toolResult(details: unknown, theme: Theme, expanded: boolean, invalidate: () => void, outputPad = 0): Component | undefined {
 		if (!object(details) || typeof details.runId !== "string") return undefined;
 		const fallback = workflowRecord(details.record) ? details.record : undefined;
 		const view = this.resolve(details.runId, fallback);
 		this.track(view, invalidate);
-		return this.component(view, theme, expanded, false);
+		return this.component(view, theme, expanded, false, outputPad);
 	}
 	refresh(): void {
 		if (this.disposed) return;

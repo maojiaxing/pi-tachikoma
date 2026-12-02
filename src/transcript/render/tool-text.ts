@@ -16,6 +16,7 @@ export interface ToolRenderState extends Record<string, unknown> {
 	_agentBreathe?: boolean;
 	_liveLineCount?: number;
 	_diffComponentWidth?: number;
+	_codemodeStats?: string;
 }
 export interface ToolTextContext {
 	state?: ToolRenderState;
@@ -278,14 +279,18 @@ export class BlinkController {
 	}
 }
 
+export const STATUS_SUCCESS_ANSI = "\x1b[38;2;22;163;74m"; // #16A34A
+export const STATUS_ERROR_ANSI = "\x1b[38;2;255;107;128m"; // #FF6B80
 export function paintStatusDot(colorAnsi: string): string { return `${colorAnsi}${STATUS_DOT_BOLD}●${TRANSPARENT_RESET}`; }
 export function themeStatusDot(theme: ToolTheme, color: "success" | "error" | "dim" | "muted"): string {
+	if (color === "success") return paintStatusDot(STATUS_SUCCESS_ANSI);
+	if (color === "error") return paintStatusDot(STATUS_ERROR_ANSI);
 	return theme.fg(color, `${STATUS_DOT_BOLD}●`);
 }
-export function agentBreatheDot(theme: ToolTheme, phase: number | BlinkController = 0): string {
+export function agentBreatheDot(_theme: ToolTheme, phase: number | BlinkController = 0): string {
 	const index = typeof phase === "number" ? phase : phase.getPhaseIndex();
 	const glyph = AGENT_BREATHE_GLYPHS[((Math.floor(index) % AGENT_BREATHE_GLYPHS.length) + AGENT_BREATHE_GLYPHS.length) % AGENT_BREATHE_GLYPHS.length];
-	return glyph === " " ? " " : theme.fg("success", `${glyph === "●" ? STATUS_DOT_BOLD : ""}${glyph}`);
+	return glyph === " " ? " " : `${STATUS_SUCCESS_ANSI}${glyph === "●" ? STATUS_DOT_BOLD : ""}${glyph}${TRANSPARENT_RESET}`;
 }
 /** Reading a dot does not arm a timer; call BlinkController.setup() when execution starts. */
 export function blinkDot(ctx: ToolTextContext, theme: ToolTheme, blink?: BlinkController): string {
@@ -305,7 +310,8 @@ export function toolStatusDot(ctx: ToolTextContext, theme: ToolTheme, blink?: Bl
 export function toolHeader(tool: string, summary: string, theme: ToolTheme, prefix = "", trailing = "", summaryColor: "accent" | "text" = "accent"): string {
 	const label = theme.fg("toolTitle", theme.bold(tool));
 	// Keep the marker here rather than in the summary so branch-aware Text can preserve the label.
-	const body = summary ? `${label} ${WRAP_MARK}${theme.fg(summaryColor, summary)}` : label;
+	const body = summary ? `${label} ${WRAP_MARK}${theme.fg(summaryColor, summary)}`
+		: prefix || trailing ? `${WRAP_MARK}${label}` : label;
 	return `${prefix}${body}${trailing}`;
 }
 export function liveLineCountTrailing(ctx: ToolTextContext, theme: ToolTheme): string {

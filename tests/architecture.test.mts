@@ -35,7 +35,7 @@ const ACTIVITY = /^src\/activity\//;
 const AGENT_VIEWS = /^src\/agents\/presentation\//;
 const WORKTREE_VIEW = /^src\/agents\/presentation\/worktree\//;
 const WORKFLOW_SUITE = /^src\/agents\/workflow-suite\.ts$/;
-const IN_PROCESS = /^src\/agents\/backends\/in-process\//;
+const RUNTIME = /^src\/agents\/runtime\//;
 const HERDR_BRIDGE = /^src\/agents\/herdr\//;
 const SUITE = /^src\/agents\/(?:suite|child-suite|workflow-suite|session-agent-suite)\.ts$/;
 const TOOLS = /^src\/agents\/tools\//;
@@ -47,19 +47,17 @@ const LAYER_RULES: LayerRule[] = [
 	{ layer: "presentation assembly", matches: /^src\/presentation\.ts$/, mayImport: [TRANSCRIPT] },
 	{ layer: "transcript", matches: TRANSCRIPT, mayImport: [TRANSCRIPT, SHARED] },
 	{ layer: "activity", matches: ACTIVITY, mayImport: [ACTIVITY, SHARED] },
-	{ layer: "agent presentation", matches: AGENT_VIEWS, mayImport: [AGENT_VIEWS, CORE, CONTRACTS, WORKFLOW_SUITE, SHARED] },
+	{ layer: "agent presentation", matches: AGENT_VIEWS, mayImport: [AGENT_VIEWS, CORE, CONTRACTS, WORKFLOW_SUITE, TOOLS, SHARED] },
 	{ layer: "hud", matches: /^src\/hud\//, mayImport: [/^src\/hud\//, SHARED] },
 	{ layer: "commands", matches: /^src\/commands\//, mayImport: [/^src\/commands\//, SHARED] },
 	{ layer: "contracts", matches: CONTRACTS, mayImport: [] },
 	{ layer: "settings", matches: SETTINGS, mayImport: [SHARED] },
 	{ layer: "suite", matches: SUITE, mayImport: [/^src\//] },
 	{ layer: "core", matches: CORE, mayImport: [CORE, CONTRACTS, SETTINGS, SHARED] },
-	{ layer: "in-process ui", matches: /^src\/agents\/backends\/in-process\/ui\//, mayImport: [IN_PROCESS, AGENT_VIEWS, CORE, CONTRACTS, SHARED] },
-	{ layer: "in-process backend", matches: IN_PROCESS, mayImport: [IN_PROCESS, AGENT_VIEWS, WORKFLOW_SUITE, CORE, CONTRACTS, SETTINGS, SHARED, TOOLS] },
+	{ layer: "agent runtime", matches: RUNTIME, mayImport: [RUNTIME, CORE, CONTRACTS, SETTINGS, SHARED, TOOLS] },
 	{ layer: "herdr bridge", matches: HERDR_BRIDGE, mayImport: [HERDR_BRIDGE, CORE, CONTRACTS, SHARED] },
 	{ layer: "tools", matches: /^src\/agents\/tools\//, mayImport: [TOOLS, WORKTREE_VIEW, CORE, SUITE, CONTRACTS, SHARED] },
-	{ layer: "agent commands", matches: /^src\/agents\/commands\//, mayImport: [/^src\/agents\/commands\//, SUITE, CORE, IN_PROCESS, AGENT_VIEWS, CONTRACTS, SHARED] },
-	{ layer: "routing", matches: /^src\/agents\/routing\//, mayImport: [/^src\/agents\/routing\//, CORE, CONTRACTS, SETTINGS, SHARED] },
+	{ layer: "agent commands", matches: /^src\/agents\/commands\//, mayImport: [/^src\/agents\/commands\//, SUITE, CORE, AGENT_VIEWS, CONTRACTS, SHARED] },
 ];
 
 /** Edges of code that is scheduled for removal; each entry names the plan step that deletes it. */
@@ -113,7 +111,7 @@ test("Core is not used as an identifier prefix; Herdr Core code is named Herdr*"
 });
 
 test("Claude Code's tool parameter spellings stay at the tool boundary", () => {
-	for (const file of [...sourceFiles("src/agents/core"), ...sourceFiles("src/agents/backends")]) {
+	for (const file of [...sourceFiles("src/agents/core"), ...sourceFiles("src/agents/runtime")]) {
 		assert.doesNotMatch(codeOf(file), /\b(?:subagent_type|run_in_background|task_id)\b/, `${file} uses a tool parameter name; convert it in src/agents/tools`);
 	}
 });

@@ -217,9 +217,8 @@ export interface AgentHandle {
 	onEvent(listener: (event: AgentEvent) => void): () => void;
 }
 
-/** Functional abstraction: where and how an agent runs. */
+/** Functional abstraction: how an agent runs. */
 export interface AgentExecutor {
-	readonly backend: "in-process";
 	start(spec: AgentSpec, context: ExtensionContext): Promise<AgentHandle>;
 	/** Starts a new run of a settled agent with its earlier conversation, under the same id. */
 	resume(record: AgentRecord, message: AgentMessage, context: ExtensionContext): Promise<AgentHandle>;
@@ -271,7 +270,6 @@ export interface SuiteActions {
 
 /** Presentation abstraction: how agents are shown, and how the user reaches them. */
 export interface AgentPresenter {
-	readonly backend: BackendKind;
 	/** Called on every change of the snapshot. */
 	update(snapshot: SuiteSnapshot, context: ExtensionContext): void;
 	/** Shows the target. Returns false when this presenter does not own it. */

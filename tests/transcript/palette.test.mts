@@ -91,7 +91,7 @@ for (const light of [false, true]) {
 		assert.equal(palette.bgAddWord, rgbBgAnsi(theme, mixRgb(terminal.background, addition, light ? 0.3 : 0.36)));
 		assert.equal(palette.bgGutterDel, rgbBgAnsi(theme, mixRgb(terminal.background, deletion, light ? 0.08 : 0.1)));
 		assert.equal(palette.bgEmpty, TRANSPARENT_BG); assert.equal(palette.bgBase, TRANSPARENT_BG);
-		assert.equal(palette.statusSuccess, theme.getFgAnsi("success")); assert.equal(palette.statusError, theme.getFgAnsi("error"));
+		assert.equal(palette.statusSuccess, rgbFgAnsi(theme, { r: 22, g: 163, b: 74 })); assert.equal(palette.statusError, rgbFgAnsi(theme, { r: 255, g: 107, b: 128 }));
 		assert.equal(palette.statusPending, theme.getFgAnsi("dim")); assert.equal(palette.fgSafeMuted, theme.getFgAnsi("muted"));
 		assert.equal(palette.borderColor, palette.outlineAnsi); assert.equal(palette.toolRule, palette.branchAnsi);
 		assert.equal(palette.codeBlockLangFg, palette.outlineAnsi); assert.equal(palette.workedLineFg, palette.outlineAnsi);
@@ -144,7 +144,7 @@ test("themeAdaptive false is a fixed Claude fallback on both light/dark hosts an
 	assert.ok(secondRevision > firstRevision); assert.deepEqual(second, first);
 	assert.equal(light.isLight, false); assert.equal(light.shikiTheme, "github-dark");
 	assert.equal(light.borderColor, "\x1b[38;5;238m"); assert.equal(light.workedLineFg, "\x1b[38;2;140;140;140m");
-	assert.equal(light.statusSuccess, "\x1b[32m"); assert.equal(light.statusError, "\x1b[31m");
+	assert.equal(light.statusSuccess, "\x1b[38;2;22;163;74m"); assert.equal(light.statusError, "\x1b[38;2;255;107;128m");
 	const theme = themeFixture(true).theme;
 	assert.equal(store.update(theme, resolvePreferences({})).isLight, true);
 	assert.deepEqual({ ...store.update(theme, off), revision: light.revision }, light);

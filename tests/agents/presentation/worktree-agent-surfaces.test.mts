@@ -28,8 +28,8 @@ async function load(t: TestContext) {
 	t.after(() => harness.dispose());
 	harness.copyExtension("agents.ts", "agents.ts");
 	const module = (path: string) => pathToFileURL(join(harness.directory, "src", "agents", path)).href;
-	const panel: typeof import("../../../src/agents/backends/in-process/ui/agent-panel.ts") = await import(module("backends/in-process/ui/agent-panel.ts"));
-	const viewer: typeof import("../../../src/agents/backends/in-process/ui/transcript-viewer.ts") = await import(module("backends/in-process/ui/transcript-viewer.ts"));
+	const panel: typeof import("../../../src/agents/presentation/agent/agent-panel.ts") = await import(module("presentation/agent/agent-panel.ts"));
+	const viewer: typeof import("../../../src/agents/presentation/agent/transcript-viewer.ts") = await import(module("presentation/agent/transcript-viewer.ts"));
 	const views: typeof import("../../../src/agents/presentation/worktree/view.ts") = await import(module("presentation/worktree/view.ts"));
 	const details: typeof import("../../../src/agents/presentation/worktree/details.ts") = await import(module("presentation/worktree/details.ts"));
 	const tools: typeof import("../../../src/agents/tools/worktree.ts") = await import(module("tools/worktree.ts"));
@@ -56,7 +56,10 @@ test("M6 agent rows use the shared workspace badge and keep non-worktree rows un
 	const before = JSON.stringify(snapshot);
 	const lines = panel.renderAgentPanel({ snapshot, now: value.startedAt, frame: 0, focused: false }, theme, 200);
 	assert.ok(lines[1].includes(details.renderWorktreeBadge(views.buildWorktreeView(worktree))));
-	assert.match(lines[1], /retained.*availability unknown.*changes unknown/);
+	assert.match(lines[1], /\[worktree · retained\]/);
+	assert.doesNotMatch(lines[1], /availability unknown|changes unknown/);
+	const activeLines = panel.renderAgentPanel({ snapshot: { agents: [agent({ ...worktree, recordState: "active" })] }, now: value.startedAt, frame: 0, focused: false }, theme, 200);
+	assert.doesNotMatch(activeLines.join("\n"), /worktree/);
 	assert.equal(JSON.stringify(snapshot), before);
 	const plain = panel.renderAgentPanel({ snapshot: { agents: [agent()] }, now: Date.now(), frame: 0, focused: false }, theme, 200);
 	assert.doesNotMatch(plain.join("\n"), /worktree/);
@@ -81,7 +84,8 @@ test("M6 transcript caches inspection outside render and preserves message, inte
 		const screen = component.render(120).join("\n");
 		assert.match(screen, /Workspace/);
 		assert.ok(screen.includes(workspace.path));
-		assert.match(screen, /availability unknown.*changes unknown/);
+		assert.match(screen, /State\s+retained$/m);
+		assert.doesNotMatch(screen, /availability unknown|changes unknown/);
 		assert.match(screen, /Review the changes/);
 	}
 	assert.equal(inspections, 1, "render never inspects disk/Git");

@@ -1,12 +1,11 @@
 /** Tool grouping, sentence rendering and chat reordering; all ownership is explicit. */
 import type { Component, TuiMouseEvent, TuiMouseEventResult } from "@earendil-works/pi-tui";
 import { buildBashCommandPresentation } from "../bash/command.ts";
-import { detectBashFileEdit } from "../bash/file-edit.ts";
 import {
 	alignTrailingMarkedLine, branchGlyph, brightenAnsi, clampLineWidth, CLIP_MARK, copySkip, isBlankLine,
 	shortPath, stripAnsi, TRAILING_MARK, TRANSPARENT_RESET, truncateToWidth, visibleWidth, WRAP_MARK, type BranchPalette,
 } from "../render/text.ts";
-import { formatElapsedSeconds, paintStatusDot, toolOutputDetailHint, type DetailHintOptions, type ToolRenderState } from "../render/tool-text.ts";
+import { formatElapsedSeconds, paintStatusDot, STATUS_ERROR_ANSI, STATUS_SUCCESS_ANSI, toolOutputDetailHint, type DetailHintOptions, type ToolRenderState } from "../render/tool-text.ts";
 import type { ToolBackgroundMode } from "../preferences.ts";
 
 export const TOOL_GROUP_MARKER = Symbol.for("pi.cockpit.toolGroup");
@@ -41,7 +40,7 @@ export interface GroupPalette extends BranchPalette {
 	readonly hoverAnsi?: string;
 }
 const DEFAULT_PALETTE: GroupPalette = {
-	branchAnsi: "\x1b[90m", dimAnsi: "\x1b[90m", errorAnsi: "\x1b[31m", successAnsi: "\x1b[32m", pendingAnsi: "\x1b[90m", hoverAnsi: "\x1b[1m",
+	branchAnsi: "\x1b[90m", dimAnsi: "\x1b[90m", errorAnsi: STATUS_ERROR_ANSI, successAnsi: STATUS_SUCCESS_ANSI, pendingAnsi: "\x1b[90m", hoverAnsi: "\x1b[1m",
 };
 export interface GroupRenderSnapshot extends DetailHintOptions {
 	nowMs?: number;
@@ -83,9 +82,6 @@ function widthOf(width: number): number { return Number.isFinite(width) ? Math.m
 export function isToolGroupComponent(value: unknown): value is ToolGroupComponent {
 	return record(value) && value[TOOL_GROUP_MARKER] === true && typeof value.getTools === "function"
 		&& typeof value.releaseTools === "function" && typeof value.render === "function" && typeof value.invalidate === "function";
-}
-function isBashFileEditTool(tool: GroupTool): boolean {
-	return nameOf(tool) === "bash" && typeof tool.args?.command === "string" && detectBashFileEdit(tool.args.command) !== undefined;
 }
 export function getToolStatusForGroup(tool: GroupTool, snapshot: GroupRenderSnapshot = {}): ToolStatus {
 	const explicit = tool.state?._toolStatus ?? tool.rendererState?._toolStatus;
@@ -222,9 +218,9 @@ function statusLight(status: ToolStatus, snapshot: GroupRenderSnapshot, breathe 
 			const glyph = glyphs[((Math.floor(index) % glyphs.length) + glyphs.length) % glyphs.length];
 			return glyph === " " ? " " : `${palette.successAnsi ?? ""}${glyph === "●" ? "\x1b[1m" : ""}${glyph}${TRANSPARENT_RESET}`;
 		}
-		return snapshot.blinkOn === false ? " " : paintStatusDot(palette.successAnsi ?? "\x1b[32m");
+		return snapshot.blinkOn === false ? " " : paintStatusDot(palette.successAnsi ?? STATUS_SUCCESS_ANSI);
 	}
-	return paintStatusDot(status === "error" ? palette.errorAnsi ?? "\x1b[31m" : status === "cancelled" ? palette.dimAnsi ?? "\x1b[90m" : palette.successAnsi ?? "\x1b[32m");
+	return paintStatusDot(status === "error" ? palette.errorAnsi ?? STATUS_ERROR_ANSI : status === "cancelled" ? palette.dimAnsi ?? "\x1b[90m" : palette.successAnsi ?? STATUS_SUCCESS_ANSI);
 }
 export interface BranchedToolOptions extends GroupRenderSnapshot { agentBreathe?: boolean; }
 export function formatBranchedToolLines(lines: readonly string[], index: number, total: number, width: number, status: ToolStatus, options: BranchedToolOptions = {}): string[] {
@@ -417,14 +413,18 @@ export class ToolGroupComponent implements Component {
 		const recordLines = (row: readonly string[], titleOffset = 0): void => {
 			this.mouseLayout.push({ top: lines.length, title: lines.length + titleOffset, height: row.length }); lines.push(...row);
 		};
+		const detailHint = (expanded: boolean): string => {
+			const raw = toolOutputDetailHint(undefined, expanded, true, snapshot);
+			return palette.dimAnsi ? ` ${palette.dimAnsi}${raw.trimStart()}${TRANSPARENT_RESET}` : raw;
+		};
 		if (!this.expanded && sameName && subject) {
 			const entryLine = getCollapsedToolEntryLine({ tools: this.members, name: sameName, subject }, Math.max(0, safeWidth - 3), undefined, snapshot);
-			recordLines([clampLineWidth(`${copySkip(` ${light} `)}${entryLine}${toolOutputDetailHint(undefined, false, true, snapshot)}`, safeWidth)]);
+			recordLines([" ".repeat(safeWidth), clampLineWidth(`${copySkip(` ${light} `)}${entryLine}${detailHint(false)}`, safeWidth)], 1);
 		} else {
 			const elapsed = running && this.runStartedAt !== undefined ? ` ${palette.dimAnsi ?? ""}· ${formatElapsedSeconds((snapshot.nowMs ?? 0) - this.runStartedAt)}${TRANSPARENT_RESET}` : "";
 			const failed = counts.error ? ` ${palette.errorAnsi ?? ""}· ${counts.error} failed${TRANSPARENT_RESET}` : "";
 			const cancelled = counts.cancelled ? ` ${palette.dimAnsi ?? ""}· ${counts.cancelled} cancelled${TRANSPARENT_RESET}` : "";
-			const summary = `${copySkip(` ${light} `)}${groupSentence(this.members, running)}${running ? "…" : ""}${elapsed}${failed}${cancelled}${toolOutputDetailHint(undefined, this.expanded, true, snapshot)}`;
+			const summary = `${copySkip(` ${light} `)}${groupSentence(this.members, running)}${running ? "…" : ""}${elapsed}${failed}${cancelled}${detailHint(this.expanded)}`;
 			const header = [" ".repeat(safeWidth), clampLineWidth(summary, safeWidth)];
 			if (running && !this.expanded && pending.length) {
 				const activeLine = stripAnsi(getCompactToolLine(pending[pending.length - 1], Math.max(0, safeWidth - 5), undefined, false, snapshot)).trim().replace(/\s+\(\d+ lines?\)$/, "");
@@ -483,8 +483,8 @@ export class GroupManager {
 		if (this.disposed || !record(component) || isToolGroupComponent(component) || typeof component.toolName !== "string"
 			|| typeof component.toolCallId !== "string" || typeof component.render !== "function" || typeof component.invalidate !== "function") return false;
 		const tool = component as unknown as GroupTool;
-		return !["Workflow", "edit", "write", "apply_patch"].includes(nameOf(tool)) && !excludedTools.has(nameOf(tool))
-			&& !this.options.ownsCard?.(nameOf(tool)) && !isBashFileEditTool(tool);
+		return !["bash", "codemode", "Workflow", "edit", "write", "apply_patch"].includes(nameOf(tool)) && !excludedTools.has(nameOf(tool))
+			&& !this.options.ownsCard?.(nameOf(tool));
 	}
 	setParent(component: Component, parent: GroupContainer | ToolGroupComponent | undefined): void {
 		if (parent) this.parents.set(component, parent); else this.parents.delete(component);

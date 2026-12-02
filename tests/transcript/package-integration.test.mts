@@ -97,3 +97,27 @@ for (const transcriptFirst of [false, true]) test(`the real interactive lookup k
 	assert.equal(transformers.reduce((value, transform) => transform(value, { messageType: "user", isStreaming: false, availableWidth: 80 }), "§12§hello"), "hello");
 	assert.deepEqual(f.extensionErrors, []);
 });
+
+test("reload beforeSessionStart tool rows keep renderShell: self and repaint with the live bash renderer once session_start fires", async (t) => {
+	const f = await createSuiteFixture(t, { loadPackage: true, mode: "tui", prepare({ agentDirectory }) { settingsFile(agentDirectory, "off"); } });
+	const sdk = await import(f.harness.moduleUrl("@earendil-works/pi-coding-agent"));
+	const tui = await import(f.harness.moduleUrl("@earendil-works/pi-tui"));
+	sdk.initTheme();
+	const lookup = Reflect.get(sdk.InteractiveMode.prototype, "getRegisteredToolDefinition") as (this: { session: AgentSession }, name: string) => ToolRenderers | undefined;
+	let row: InstanceType<typeof sdk.ToolExecutionComponent> | undefined;
+	await f.session.reload({
+		beforeSessionStart: () => {
+			const definition = lookup.call({ session: f.session }, "bash");
+			assert.equal(definition?.renderShell, "self", "pre-session reload lookup must still claim renderShell: self");
+			row = new sdk.ToolExecutionComponent("bash", "b1", { command: "git status" }, { outputPad: 1 }, definition, { requestRender() {} } as never, f.session.sessionManager.getCwd());
+			row.updateResult({ content: [{ type: "text", text: "On branch main\nclean" }], isError: false }, false);
+		},
+	});
+	assert.ok(row);
+	const rendered = row.render(100).map((line: string) => tui.stripTerminalSequences(line)).join("\n");
+	assert.match(rendered, / ● Bash git status/);
+	assert.match(rendered, /   └ On branch main/);
+	assert.match(rendered, /     clean/);
+	assert.doesNotMatch(rendered, /\$ git status|Took /);
+	assert.deepEqual(f.extensionErrors, []);
+});

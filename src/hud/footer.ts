@@ -3,12 +3,13 @@
  *
  * Replaces pi's two-line footer with a single line:
  *
- *   ~/Store/Workspace.localized/research (main)          deepseek-v4-pro • high
+ *   ~/Store/Workspace.localized/research (main)
  *
  * - Left:  current directory (~-shortened, forward slashes), git branch, session
- *          name — capped at half the terminal width; when longer, the left side is
- *          folded away with a "..." marker so only complete path segments remain
- * - Right: model name and thinking level (provider prefix when several providers exist)
+ *          name — when wider than the terminal, the left side is folded away with
+ *          a "..." marker so only complete path segments remain.
+ * - Model name and thinking level live on the input box's top border next to
+ *   context usage (`src/hud/context-meter.ts`).
  * - The built-in token/cost statistics line is removed entirely.
  * - Explicit HERDR_ENV overrides detection: only "1" hides the footer.
  * - Otherwise, both Herdr Core terminal markers hide the footer automatically.
@@ -47,7 +48,7 @@ function lastSegment(path: string): string {
 function truncatePathKeepRight(text: string, maxWidth: number, ellipsis: string): string {
 	if (visibleWidth(text) <= maxWidth) return text;
 	const budget = maxWidth - visibleWidth(ellipsis) - 1; // -1 for the space after the marker
-	if (budget <= 0) return ellipsis;
+	if (budget <= 0) return truncateToWidth(ellipsis, maxWidth, "");
 	const chars = Array.from(text);
 	const isSep = (ch: string) => ch === "/" || ch === "\\";
 	// Greedily take characters from the right while they fit the budget.
@@ -84,32 +85,12 @@ function safe<T>(read: () => T, fallback: T): T {
 	}
 }
 
-function rightSideText(ctx: any, footerData: any): string {
-	const model = safe(() => ctx.model, undefined);
-	const modelName = model?.id || "no-model";
-	let right = modelName;
-	if (model?.reasoning) {
-		const level = safe(() => ctx.thinkingLevel, "off") || "off";
-		right = level === "off" ? `${modelName} • thinking off` : `${modelName} • ${level}`;
-	}
-	if (safe(() => footerData.getAvailableProviderCount(), 1) > 1 && model) {
-		right = `(${model.provider}) ${right}`;
-	}
-	return right;
-}
-
 function stateSignature(ctx: any, footerData: any): string {
 	return safe(() => {
-		const model = ctx.model;
 		return [
 			ctx.cwd,
 			ctx.sessionManager.getSessionName() ?? "",
 			footerData.getGitBranch() ?? "",
-			model?.provider ?? "",
-			model?.id ?? "",
-			model?.reasoning ? "1" : "0",
-			ctx.thinkingLevel ?? "",
-			footerData.getAvailableProviderCount(),
 		].join("|");
 	}, "");
 }
@@ -126,30 +107,7 @@ function renderLine(width: number, ctx: any, theme: any, footerData: any): strin
 	const sessionName = safe(() => ctx.sessionManager.getSessionName(), undefined);
 	if (sessionName) pwd = `${pwd} • ${sessionName}`;
 
-	// Cap the left side at half the terminal width.
-	const maxLeft = Math.max(4, Math.floor(width / 2));
-	let left = theme.fg("dim", truncatePathKeepRight(pwd, maxLeft, "..."));
-	const rightStyled = theme.fg("dim", rightSideText(ctx, footerData));
-	const leftW = visibleWidth(left);
-	const rightW = visibleWidth(rightStyled);
-	const minGap = 2;
-
-	if (leftW + minGap + rightW <= width) {
-		return left + " ".repeat(width - leftW - rightW) + rightStyled;
-	}
-	// Too narrow: shrink the left side further (still folding from the left) to keep
-	// the model name fully visible.
-	const available = width - rightW - minGap;
-	if (available > 0) {
-		left = theme.fg("dim", truncatePathKeepRight(pwd, available, "..."));
-		const pad = width - visibleWidth(left) - rightW;
-		return left + " ".repeat(pad) + rightStyled;
-	}
-	if (available === 0) {
-		return " ".repeat(width - rightW) + rightStyled;
-	}
-	// Even the right side alone doesn't fit; truncate it.
-	return truncateToWidth(rightStyled, width, "");
+	return theme.fg("dim", truncatePathKeepRight(pwd, width, "..."));
 }
 
 export function registerFooter(pi: ExtensionAPI): void {

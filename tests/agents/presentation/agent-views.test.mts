@@ -1,0 +1,181 @@
+/** The in-process views are pure functions of the snapshot; they are checked against fixed input and width. */
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { pathToFileURL } from "node:url";
+import type { Theme } from "@earendil-works/pi-coding-agent";
+import type { AgentView, SuiteSnapshot } from "../../../src/agents/contracts.ts";
+import { createTestHarness } from "../../support/harness.mts";
+
+const NOW = 1_000_000;
+/** A theme that leaves text unstyled, so assertions read like the screen. */
+const plainTheme = { fg: (_color: string, text: string) => text } as unknown as Theme;
+
+function agent(overrides: Partial<AgentView>): AgentView {
+	return {
+		id: "a1", name: "reviewer", backend: "in-process", kind: "subagent", definitionName: "code-reviewer", description: "review auth", model: "local/fixture",
+		depth: 1, descendantCount: 0, state: "running", toolCount: 0, tokenCount: 0, startedAt: NOW - 42_000, ...overrides,
+	};
+}
+
+async function loadViews(testContext: TestContext) {
+	const harness = createTestHarness();
+	testContext.after(() => harness.dispose());
+	harness.copyExtension("agents.ts", "agents.ts");
+	const ui = join(harness.directory, "src", "agents", "presentation", "agent");
+	const panel: typeof import("../../../src/agents/presentation/agent/agent-panel.ts") = await import(pathToFileURL(join(ui, "agent-panel.ts")).href);
+	const list: typeof import("../../../src/agents/presentation/agent/background-list.ts") = await import(pathToFileURL(join(ui, "background-list.ts")).href);
+	const viewer: typeof import("../../../src/agents/presentation/agent/transcript-viewer.ts") = await import(pathToFileURL(join(ui, "transcript-viewer.ts")).href);
+	const glyphs: typeof import("../../../src/agents/presentation/agent/glyphs.ts") = await import(pathToFileURL(join(ui, "glyphs.ts")).href);
+	const tasks: typeof import("../../../src/agents/presentation/agent/task-list.ts") = await import(pathToFileURL(join(ui, "task-list.ts")).href);
+	const tui: typeof import("@earendil-works/pi-tui") = await import(harness.moduleUrl("@earendil-works/pi-tui"));
+	return { panel, list, viewer, glyphs, tasks, visibleWidth: tui.visibleWidth };
+}
+
+test("the panel shows in-process agents as a tree, with activity, counts and elapsed time", async (testContext) => {
+	const { panel } = await loadViews(testContext);
+	const snapshot: SuiteSnapshot = { agents: [
+		agent({ activity: "read src/auth/token.ts", toolCount: 12, tokenCount: 18_400 }),
+		agent({ id: "a2", name: "verify-1", definitionName: "Explore", parentId: "a1", depth: 2, activity: "grep verify", toolCount: 3, startedAt: NOW - 9000 }),
+		agent({ id: "a3", name: "worker", backend: "herdr", definitionName: "general-purpose" }),
+	] };
+	const lines = panel.renderAgentPanel({ snapshot, now: NOW, frame: 0, focused: false }, plainTheme, 100);
+	assert.deepEqual(lines, [
+		"  ● main",
+		"  ⠋ reviewer       code-reviewer · read src/auth/token.ts · 12 tool uses · 18.4k tokens · 42s",
+		"  ⠋ └ verify-1     Explore · grep verify · 3 tool uses · 9s",
+		"  ↓ select",
+	]);
+});
+
+test("the panel is empty without in-process agents, drops completed ones at once and keeps failed ones for a while", async (testContext) => {
+	const { panel } = await loadViews(testContext);
+	assert.deepEqual(panel.renderAgentPanel({ snapshot: { agents: [agent({ backend: "herdr" })] }, now: NOW, frame: 0, focused: false }, plainTheme, 80), []);
+	const finished: SuiteSnapshot = { agents: [
+		agent({ id: "done", name: "finished", state: "completed", endedAt: NOW - 1000 }),
+		agent({ id: "bad", name: "broken", state: "failed", error: "model has no credentials\ndetails", endedAt: NOW - 1000 }),
+		agent({ id: "old", name: "stale", state: "stopped", endedAt: NOW - panel.PANEL_LINGER_MS - 1 }),
+	] };
+	assert.deepEqual(panel.panelRows(finished, NOW).map((row) => row.name), ["broken"]);
+	const lines = panel.renderAgentPanel({ snapshot: finished, now: NOW, frame: 0, focused: true, selectedId: "bad" }, plainTheme, 100);
+	assert.equal(lines[1].replace(/\x1b\[[0-9;]*m/g, ""), "❯ ✗ broken         code-reviewer · failed: model has no credentials · 41s");
+	assert.ok(lines[1].includes("\x1b[38;2;255;107;128m✗\x1b[39m"));
+	assert.equal(lines.at(-1), "  ↑↓ select · ⏎ open · x stop · esc back");
+});
+
+test("the panel cuts long lists and never exceeds the terminal width", async (testContext) => {
+	const { panel, visibleWidth } = await loadViews(testContext);
+	const many: SuiteSnapshot = { agents: Array.from({ length: 11 }, (_unused, index) => agent({ id: `a${index}`, name: `agent-${index}`, activity: "一段很长的中文活动描述".repeat(6) })) };
+	const lines = panel.renderAgentPanel({ snapshot: many, now: NOW, frame: 3, focused: false }, plainTheme, 40);
+	assert.equal(lines.length, 1 + panel.PANEL_ROW_LIMIT + 2);
+	assert.equal(lines.at(-2), "  … 3 more · /list-agents shows all");
+	for (const line of lines) assert.ok(visibleWidth(line) <= 40, `line fits 40 columns: ${line}`);
+});
+
+test("the background list groups running and finished entries of both backends", async (testContext) => {
+	const { list } = await loadViews(testContext);
+	const snapshot: SuiteSnapshot = { agents: [
+		agent({ id: "done", name: "explore-1", definitionName: "Explore", state: "completed", startedAt: Date.now() - 18_000, endedAt: Date.now(), tokenCount: 9000 }),
+		agent({ id: "run", name: "reviewer", activity: "read a.ts", startedAt: Date.now() - 5000 }),
+		agent({ id: "pane", name: "worker-3", backend: "herdr", definitionName: "general-purpose", startedAt: Date.now() - 5000 }),
+	] };
+	const lines = list.renderBackgroundList(snapshot, "run", 0, plainTheme, 100);
+	assert.equal(lines[0], "Background tasks");
+	assert.equal(lines[1], "  Running");
+	assert.match(lines[2], /^❯ ⠋ reviewer         subagent · code-reviewer · read a\.ts · \ds$/);
+	assert.match(lines[3], /^  ⠋ worker-3         subagent · general-purpose \(legacy\) · \ds$/);
+	assert.equal(lines[4], "  Finished");
+	assert.match(lines[5].replace(/\x1b\[[0-9;]*m/g, ""), /^  ✔ explore-1        subagent · Explore · completed · 9\.0k tokens · 1\ds$/);
+	assert.ok(lines[5].includes("\x1b[38;2;22;163;74m✔\x1b[39m"));
+	assert.equal(lines.at(-1), "↑↓ select · ⏎ open · x stop or dismiss · esc close");
+	assert.deepEqual(list.renderBackgroundList({ agents: [] }, undefined, 0, plainTheme, 60).slice(0, 2), ["Background tasks", "  No background tasks in this session"]);
+});
+
+test("the transcript shows the task, the agent's text, its tool calls and failures", async (testContext) => {
+	const { viewer } = await loadViews(testContext);
+	const lines = viewer.transcriptLines([
+		{ role: "user", content: "审查 src/auth 下的鉴权逻辑" },
+		{ role: "assistant", content: [{ type: "thinking", thinking: "hidden" }, { type: "text", text: "先看 token 的校验入口。" }, { type: "toolCall", name: "read", arguments: { path: "src/auth/token.ts" } }] },
+		{ role: "toolResult", toolName: "read", isError: true, content: [{ type: "text", text: "ENOENT" }] },
+		{ role: "assistant", content: [], stopReason: "error", errorMessage: "provider unavailable" },
+	], plainTheme, 60);
+	assert.deepEqual(lines, ["▸ 审查 src/auth 下的鉴权逻辑", "● 先看 token 的校验入口。", "  ⎿ read src/auth/token.ts", "  ✗ read failed", "✗ provider unavailable"]);
+	const wrapped = viewer.transcriptLines([{ role: "assistant", content: [{ type: "text", text: "一二三四五六七八九十" }] }], plainTheme, 12);
+	assert.deepEqual(wrapped, ["● 一二三四五", "  六七八九十"]);
+});
+
+test("three idle teammates fold together and disappear after thirty idle seconds", async (t) => {
+	const { panel } = await loadViews(t);
+	const snapshot = { agents: [1, 2, 3].map((index) => agent({ id: String(index), name: 'peer-' + index, kind: 'teammate', state: 'idle', idleSince: NOW })) };
+	assert.ok(panel.renderAgentPanel({ snapshot, now: NOW, frame: 0, focused: false }, plainTheme, 80).some((line) => line.includes('3 idle teammates')));
+	assert.equal(panel.renderAgentPanel({ snapshot, now: NOW + 30000, frame: 0, focused: false }, plainTheme, 80).length, 0);
+	assert.equal(panel.panelRows(snapshot, NOW + 30000, true).length, 3);
+});
+
+test("the task viewer shows owners, dependencies and details at narrow widths", async (t) => {
+	const { tasks, visibleWidth } = await loadViews(t);
+	const snapshot = { agents: [], tasks: [{ id: '1', subject: '验证依赖', description: 'First line\nSecond line', status: 'pending' as const, owner: 'reviewer', blockedBy: ['2'] }] };
+	assert.match(tasks.taskLines(snapshot, 100, '1')[0], /reviewer.*blocked by #2/);
+	let closed = false;
+	const view = new tasks.TaskList({ theme: plainTheme, snapshot: () => snapshot, onClose: () => { closed = true; } });
+	view.handleInput('\r');
+	assert.ok(view.render(80).includes('First line'));
+	for (const width of [1, 12, 50, 80]) assert.ok(view.render(width).every((line) => visibleWidth(line) <= width));
+	view.handleInput('\u001b');
+	view.handleInput('\u001b');
+	assert.equal(closed, true);
+});
+
+test("in-process presenter smoothly switches away from an already-open modal on remote open", async (testContext) => {
+	const harness = createTestHarness();
+	testContext.after(() => harness.dispose());
+	harness.copyExtension("agents.ts", "agents.ts");
+	const presenterPath = join(harness.directory, "src", "agents", "presentation", "presenter.ts");
+	const { createAgentPresenter }: typeof import("../../../src/agents/presentation/presenter.ts") = await import(pathToFileURL(presenterPath).href);
+
+	const openedModals: Array<{ index: number; done: () => void; closed: boolean }> = [];
+	const context = {
+		hasUI: true,
+		mode: "tui",
+		sessionManager: { getSessionId: () => "sess-modal-switch" },
+		ui: {
+			setWidget() {},
+			onTerminalInput: () => () => {},
+			getEditorText: () => "",
+			notify() {},
+			custom(factory: (tui: unknown, theme: unknown, keys: unknown, done: () => void) => { dispose?(): void }) {
+				return new Promise<void>((resolve) => {
+					const entry = { index: openedModals.length, done: () => {}, closed: false };
+					let component: { dispose?(): void } | undefined;
+					entry.done = () => {
+						if (entry.closed) return;
+						entry.closed = true;
+						component?.dispose?.();
+						resolve();
+					};
+					openedModals.push(entry);
+					component = factory({ terminal: { rows: 30 }, requestRender() {} }, plainTheme, {}, entry.done);
+				});
+			},
+		},
+	} as unknown as import("@earendil-works/pi-coding-agent").ExtensionContext;
+
+	const actions = { stop: async () => {}, interrupt: async () => {}, message: async () => {}, dismiss() {}, open: async () => true };
+	const presenter = createAgentPresenter(() => actions);
+	const snapshot: SuiteSnapshot = { agents: [agent({ id: "a1", name: "first" }), agent({ id: "a2", name: "second" })] };
+
+	const firstOpen = presenter.open({ agent: "a1" }, snapshot, actions, context);
+	await new Promise((resolve) => setTimeout(resolve, 10));
+	assert.equal(openedModals.length, 1);
+	assert.equal(openedModals[0].closed, false);
+
+	const secondOpen = presenter.open({ agent: "a2" }, snapshot, actions, context);
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	assert.equal(openedModals[0].closed, true, "the prior modal closes cleanly before the next opens");
+	assert.equal(openedModals.length, 2);
+	assert.equal(openedModals[1].closed, false);
+
+	openedModals[1].done();
+	await Promise.all([firstOpen, secondOpen]);
+	presenter.dispose();
+});

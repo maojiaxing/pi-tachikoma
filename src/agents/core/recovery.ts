@@ -2,7 +2,7 @@
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { AgentRecord } from "../contracts.ts";
-import { isMcpAccess } from "./mcp-access.ts";
+import { isMcpAccess } from "./mcp/access.ts";
 
 const STATES = ["starting", "running", "idle", "interrupted", "completed", "failed", "stopped"];
 function isRecord(value: unknown): value is Record<string, unknown> { return typeof value === "object" && value !== null && !Array.isArray(value); }

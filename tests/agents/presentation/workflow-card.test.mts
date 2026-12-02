@@ -142,10 +142,11 @@ test("workspace badges and retained/removed facts stay separate from schema resu
 	const before = JSON.stringify(source);
 	const view = buildWorkflowView(source, 999999);
 	const text = plain(view, { width: 150 }).join("\n");
-	assert.match(text, /\[worktree · retained · availability unknown · changes unknown\]/);
+	assert.match(text, /\[worktree · retained\]/);
+	assert.doesNotMatch(text, /availability unknown|changes unknown/);
 	assert.match(text, /Worktree retained/);
 	assert.match(text, /Path: C:\/项目 space\/worktree/);
-	assert.match(text, /Worktree removed/);
+	assert.doesNotMatch(text, /Worktree removed/);
 	assert.doesNotMatch(text, /Merge|schemaSecret|result-hidden/);
 	assert.equal(JSON.stringify(source), before);
 	assert.deepEqual(view.agents[0].result, { schemaSecret: "agent-result-hidden" });

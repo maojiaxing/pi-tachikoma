@@ -4,9 +4,9 @@ import { buildParagraphSegments, formatMathForDisplay, stripTransientMagicContex
 import {
 	branchGlyph, clampLineWidth, copySkip, copySkipCodeIndent, COPY_DROP_LINE, isBlankLine,
 	normalizeLeadingCheckGlyph, padToWidth, stripAnsi, stripOsc133Zones, TRANSPARENT_BG,
-	TRANSPARENT_RESET, truncateToWidth, visibleWidth, withFinalBranchBlock, wrapMarkedLine, wrapTextWithAnsi, type BranchPalette,
+	TRANSPARENT_RESET, truncateToWidth, visibleWidth, withFinalBranchBlock, wrapMarkedLine, wrapTextWithAnsi, WRAP_MARK, type BranchPalette,
 } from "../render/text.ts";
-import { paintStatusDot } from "../render/tool-text.ts";
+import { paintStatusDot, STATUS_ERROR_ANSI, STATUS_SUCCESS_ANSI } from "../render/tool-text.ts";
 import type { ToolBackgroundMode } from "../preferences.ts";
 
 export interface MessagePalette extends BranchPalette {
@@ -15,7 +15,7 @@ export interface MessagePalette extends BranchPalette {
 	readonly successAnsi?: string;
 }
 const DEFAULT_PALETTE: MessagePalette = {
-	branchAnsi: "\x1b[90m", dimAnsi: "\x1b[90m", errorAnsi: "\x1b[31m", borderAnsi: "\x1b[90m", codeLanguageAnsi: "\x1b[90m", successAnsi: "\x1b[32m",
+	branchAnsi: "\x1b[90m", dimAnsi: "\x1b[90m", errorAnsi: STATUS_ERROR_ANSI, borderAnsi: "\x1b[90m", codeLanguageAnsi: "\x1b[90m", successAnsi: STATUS_SUCCESS_ANSI,
 };
 const PI_CODE_BLOCK_INDENT = "  ";
 export const DOTTED_PARAGRAPH_MARKER = Symbol.for("pi.cockpit.dottedParagraph");
@@ -270,10 +270,11 @@ export function formatSubagentNotification(lines: readonly string[], width: numb
 		groups[groups.length - 1].push(line);
 	}
 	const formatted = groups.flatMap((group, groupIndex) => {
-		const header = normalizeLeadingCheckGlyph(group[0]);
+		const header = normalizeLeadingCheckGlyph(group[0]).replace(/^((?:\x1b\[[0-9;]*m)*[●○✗■✓✔](?:\x1b\[[0-9;]*m)*\s+)/, `$1${WRAP_MARK}`);
 		const rest = group.slice(1);
 		const detailStart = rest.findIndex((line) => /^(?:⎿|transcript:|No output\.|Done\b|Wrapped up\b|Stopped\b|Error:|Aborted\b)/.test(stripAnsi(line).trimStart()));
-		const body = detailStart < 0 ? rest : [...rest.slice(0, detailStart), ...withFinalBranchBlock(rest.slice(detailStart).map((line) => {
+		const lead = (detailStart < 0 ? rest : rest.slice(0, detailStart)).map((line) => line.replace(/^((?:\x1b\[[0-9;]*m)*\s+)/, `$1${WRAP_MARK}`));
+		const body = detailStart < 0 ? lead : [...lead, ...withFinalBranchBlock(rest.slice(detailStart).map((line) => {
 			const marker = line.indexOf("⎿");
 			if (marker >= 0) return `${(line.slice(0, marker).match(/\x1b\[[0-9;]*m/g) ?? []).join("")}${line.slice(marker + 1).trimStart()}`;
 			return line.replace(/^((?:\x1b\[[0-9;]*m)*)\s{2}/, "$1");
@@ -289,7 +290,7 @@ const AGENT_WIDGET_ACTIVITY_RE = new RegExp(`^${ANSI_PREFIX}(│| )  ${ANSI_PREF
 export function restyleAgentWidgetLines(lines: readonly string[], width: number, palette: MessagePalette = DEFAULT_PALETTE): string[] {
 	return lines.map((raw) => {
 		const line = raw.replace(/[ \t]*\r?\n\s*/g, " ");
-		if (AGENT_WIDGET_HEADING_RE.test(line)) return clampLineWidth(` ${paintStatusDot(palette.successAnsi ?? "\x1b[32m")} Agents`, width);
+		if (AGENT_WIDGET_HEADING_RE.test(line)) return clampLineWidth(` ${paintStatusDot(palette.successAnsi ?? STATUS_SUCCESS_ANSI)} Agents`, width);
 		const item = AGENT_WIDGET_ITEM_RE.exec(line);
 		if (item) {
 			const rest = item[4].replace(/^((?:\x1b\[[0-9;]*m)*)[✓✔✗■]((?:\x1b\[[0-9;]*m)*)(?=\s)/, "$1\x1b[1m●$2");

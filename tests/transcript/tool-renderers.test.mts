@@ -141,6 +141,67 @@ test("the seven built-in names return display renderers through Pi's official To
 		const component = f.renderCall(name, args);
 		assert.match(f.plain(component), expected, name);
 	}
+	const bashRenderer = f.select("bash");
+	const trimLines = (component: Component, width = 120): string => f.plain(component, width).split("\n").map((line) => line.trimEnd()).join("\n");
+	const paddedCall = bashRenderer.renderCall!({ command: "git status", displaySummary: "查看仓库状态" }, f.theme, f.context({ command: "git status", displaySummary: "查看仓库状态" }, { outputPad: 1, expanded: false }));
+	assert.match(trimLines(paddedCall), /^ ● Bash 查看仓库状态 \(git status\)$/);
+	const longCommand = "git show HEAD^:src/index.ts | tail -150; rg -n 'watchDebounceMs|class ConfigWatcher' src/config.ts";
+	const clippedCall = bashRenderer.renderCall!({ command: longCommand, displaySummary: "对比旧版生命周期" }, f.theme, f.context({ command: longCommand, displaySummary: "对比旧版生命周期" }, { outputPad: 1, expanded: false }));
+	assert.match(trimLines(clippedCall), /^ ● Bash 对比旧版生命周期 \(git show .*\.\.\.\)$/);
+	const expandedCall = bashRenderer.renderCall!({ command: longCommand, displaySummary: "对比旧版生命周期" }, f.theme, f.context({ command: longCommand, displaySummary: "对比旧版生命周期" }, { outputPad: 1, expanded: true }));
+	assert.ok(trimLines(expandedCall, 200).includes(`(${longCommand})`));
+
+	const defaultFx = await fixture(t, undefined, { bashOutputMode: "opencode" });
+	const defaultBash = defaultFx.select("bash");
+	const trimDefault = (component: Component, width = 120): string => defaultFx.plain(component, width).split("\n").map((line) => line.trimEnd()).join("\n");
+	const paddedResult = defaultBash.renderResult!(result([{ type: "text", text: "line 1\nline 2\nline 3\nline 4\nline 5" }]), { expanded: false, isPartial: false }, defaultFx.theme, defaultFx.context({ command: "git status" }, { outputPad: 1, expanded: false }));
+	assert.match(trimDefault(paddedResult), /^   └ line 1\n     line 2\n     line 3\n     … \+2 lines \(ctrl\+o to toggle\)$/);
+	const emptyResult = defaultBash.renderResult!(result([{ type: "text", text: "" }]), { expanded: false, isPartial: false }, defaultFx.theme, defaultFx.context({ command: "npm run typecheck" }, { outputPad: 1, expanded: false }));
+	assert.match(trimDefault(emptyResult), /^   └ Done$/);
+	const errResult = defaultBash.renderResult!(result([{ type: "text", text: "FAIL a.ts\nFAIL b.ts\nFAIL c.ts\nFAIL d.ts\nCommand exited with code 1" }], undefined, true),
+		{ expanded: false, isPartial: false }, defaultFx.theme, defaultFx.context({ command: "npm test" }, { outputPad: 1, expanded: false, isError: true }));
+	assert.match(trimDefault(errResult), /^   └ Exit 1\n     FAIL a\.ts\n     FAIL b\.ts\n     FAIL c\.ts\n     … \+1 lines \(ctrl\+o to toggle\)$/);
+
+	const cmRenderer = f.select("codemode");
+	const cmState: Record<string, unknown> = {};
+	const cmCollapsedCall = cmRenderer.renderCall!({ code: "await tools.read({ path: 'a.ts' });", displaySummary: "批量读取并检索配置" }, f.theme, f.context({ code: "await tools.read({ path: 'a.ts' });", displaySummary: "批量读取并检索配置" }, { outputPad: 1, expanded: false, state: cmState }));
+	assert.match(trimLines(cmCollapsedCall), /^ ● Codemode 批量读取并检索配置$/);
+	const cmCommentCall = cmRenderer.renderCall!({ code: "// 检查配置改动\nawait tools.read({ path: 'a.ts' });" }, f.theme, f.context({ code: "// 检查配置改动\nawait tools.read({ path: 'a.ts' });" }, { outputPad: 1, expanded: false }));
+	assert.match(trimLines(cmCommentCall), /^ ● Codemode 检查配置改动$/);
+	const cmExpandedCall = cmRenderer.renderCall!({ code: "await tools.read({ path: 'a.ts' });", displaySummary: "批量读取并检索配置" }, f.theme, f.context({ code: "await tools.read({ path: 'a.ts' });", displaySummary: "批量读取并检索配置" }, { outputPad: 1, expanded: true, state: cmState }));
+	assert.match(trimLines(cmExpandedCall), /await tools\.read/);
+	const cmPayload = result([{ type: "text", text: "Script completed\nWall time 1.2 seconds\nOutput:\n" }, { type: "text", text: "hidden output line 1\nhidden output line 2" }], {
+		calls: [
+			{ name: "read", args: "src/index.ts", status: "ok", durationMs: 12 },
+			{ name: "bash", args: "git status", status: "ok", durationMs: 48 },
+		],
+	});
+	const cmCollapsed = trimLines(cmRenderer.renderResult!(cmPayload, { expanded: false, isPartial: false }, f.theme, f.context({}, { outputPad: 1, expanded: false, state: cmState })));
+	assert.match(cmCollapsed, /├ ● read src\/index\.ts 12ms/);
+	assert.match(cmCollapsed, /├ ● bash git status 48ms$/m);
+	assert.match(cmCollapsed, /└ 2 lines output \(ctrl\+o to toggle\)$/);
+	assert.doesNotMatch(cmCollapsed, /hidden output line|Script completed/, "collapsed codemode lists only executed calls and output line count");
+	const cmHeaderWithStats = cmRenderer.renderCall!({ code: "await tools.read({ path: 'a.ts' });", displaySummary: "批量读取并检索配置" }, f.theme, f.context({ code: "await tools.read({ path: 'a.ts' });", displaySummary: "批量读取并检索配置" }, { outputPad: 1, expanded: false, state: cmState }));
+	assert.match(trimLines(cmHeaderWithStats), /^ ● Codemode 批量读取并检索配置 \(2 calls · 1\.2s\)$/);
+	const cmExpanded = trimLines(cmRenderer.renderResult!(cmPayload, { expanded: true, isPartial: false }, f.theme, f.context({}, { outputPad: 1, expanded: true, state: cmState })));
+	assert.match(cmExpanded, /read src\/index\.ts 12ms/);
+	assert.match(cmExpanded, /hidden output line 1/);
+	assert.doesNotMatch(cmExpanded, /Script completed/);
+
+	// Narrow-width hanging-indent alignment for codemode calls, expanded code, and bash headers/results.
+	const cmWrapPayload = result([{ type: "text", text: "Script completed\nWall time 1.2 seconds\nOutput:\n" }, { type: "text", text: "very long output line that wraps across multiple rows cleanly" }], {
+		calls: [{ name: "bash", args: "git show HEAD^:src/index.ts | rg -n watchDebounceMs", status: "ok", durationMs: 48 }],
+	});
+	const cmWrapped = cmRenderer.renderResult!(cmWrapPayload, { expanded: true, isPartial: false }, f.theme, f.context({}, { outputPad: 1, expanded: true, state: cmState })).render(34).map((line) => stripAnsi(line).trimEnd());
+	assert.match(cmWrapped[0], /^   ├ ● bash /);
+	const outputStart = cmWrapped.findIndex((line) => line.startsWith("   └ "));
+	assert.ok(outputStart > 1, "long nested call should wrap before the output branch");
+	for (const cont of cmWrapped.slice(1, outputStart)) assert.match(cont, /^   │   \S/, `nested call wrap keeps │ rail and col 7 text: ${JSON.stringify(cont)}`);
+	for (const cont of cmWrapped.slice(outputStart + 1)) assert.match(cont, /^     \S/, `codemode output wrap keeps col 5 text: ${JSON.stringify(cont)}`);
+
+	const cmEmptySummaryWrap = cmRenderer.renderCall!({ code: "await tools.read({ path: 'a.ts' });" }, f.theme, f.context({ code: "await tools.read({ path: 'a.ts' });" }, { outputPad: 1, expanded: true, state: cmState })).render(24).map((line) => stripAnsi(line).trimEnd());
+	assert.match(cmEmptySummaryWrap[0], /^ ● Codemode/);
+	for (const cont of cmEmptySummaryWrap.slice(1)) assert.match(cont, /^   \S/, `empty-summary header & expanded code align at col 3: ${JSON.stringify(cont)}`);
 });
 
 test("generic custom, late MCP, OpenAI-style and apply_patch tools are handled without getAllTools", async (t) => {
@@ -178,7 +239,8 @@ test("call and result components are reused from partial output to final output"
 	const finalResult = renderer.renderResult!(result([{ type: "text", text: "line one\nline two" }]),
 		{ expanded: false, isPartial: false }, f.theme, { ...partialContext, isPartial: false, lastComponent: partialResult });
 	assert.equal(finalResult, partialResult, "partial preview and settled output keep the same result-row component identity");
-	assert.match(f.plain(finalResult), /Done/);
+	assert.match(f.plain(finalResult), /line one/);
+	assert.match(f.plain(finalResult), /line two/);
 });
 
 test("raw tool errors remain visible and image results keep an explicit fallback when images are disabled", async (t) => {

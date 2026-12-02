@@ -109,11 +109,6 @@ export function bindChat(chat: ChatContainer, options: ChatOptions): ChatBinding
 			}
 			if (row.toolName === "read" && !options.owns(row.toolName)) {
 				remove = bindReadImages(row);
-			} else if (row.toolName === "bash" && !options.owns(row.toolName)) {
-				remove = aroundInstanceMethod<[unknown], void>(row, "updateArgs", (next, args) => {
-					next(args);
-					if (active && isToolGroupComponent(groups.getParent(row)) && !groups.isGroupableTool(row)) groups.ejectToolFromGroup(row);
-				});
 			}
 		} else if (assistant(row)) {
 			// The SDK inserts an empty assistant, then streams into that same object. A settled

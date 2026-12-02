@@ -39,7 +39,7 @@ pi-tachikoma 自带 agent 运行时。所有环境使用 `Agent`、`SendMessage`
 
 ## 对话流里的展示
 
-按 Claude Code 的样式：调用占一行，结果在下一行的 `⎿` 分支上，全文只在展开该行时显示。实现在 `backends/in-process/conversation-cards.ts`，两个后端的结果都由它绘制。
+按 Claude Code 的样式：调用占一行，结果在下一行的 `⎿` 分支上，全文只在展开该行时显示。实现在 `presentation/conversation-cards.ts`。
 
 | 位置 | 折叠时 | 展开后 |
 | --- | --- | --- |
@@ -53,7 +53,7 @@ pi-tachikoma 自带 agent 运行时。所有环境使用 `Agent`、`SendMessage`
 | 其他 agent 的消息 | 暗色一行 `› From @researcher: 摘要或首行`，不含写给模型的包装语 | 加上全文 |
 | teammate 空闲 | `◌ researcher is idle.` | 加上它的最后回答 |
 
-装了 `pi-claude-code-ui` 时，`Agent` 这一行交给它绘制，样式与其他工具行一致：`● Agent 描述 (类型)`，下一行是 `└ Running in background (id)`、`└ Done · 3 tool uses · 4.2k tokens · 9s`、`└ Error: 原因` 等。该包按 pi-subagents 的字段名读结果，所以 `conversation-cards.ts` 的 `restyledAgentResult` 在绘制前把结果换成它的名字（`async_launched` → `background`，到达轮数上限 → `steered`，`totalToolUseCount` → `toolUses`，`totalDurationMs` → `durationMs`，失败原因放进 `error`）；工具返回的 `details` 本身不变。`Workflow` 行该包没有对应绘制，仍用上表的卡片。两者的分工在 `backends/in-process/own-tool-cards.ts`，靠该包在行组件上留下的标记识别它是否已加载；该包改了字段名或标记时，这里要跟着改。
+装了 `pi-claude-code-ui` 时，`Agent` 这一行交给它绘制，样式与其他工具行一致：`● Agent 描述 (类型)`，下一行是 `└ Running in background (id)`、`└ Done · 3 tool uses · 4.2k tokens · 9s`、`└ Error: 原因` 等。该包按 pi-subagents 的字段名读结果，所以 `presentation/conversation-cards.ts` 的 `restyledAgentResult` 在绘制前把结果换成它的名字（`async_launched` → `background`，到达轮数上限 → `steered`，`totalToolUseCount` → `toolUses`，`totalDurationMs` → `durationMs`，失败原因放进 `error`）；工具返回的 `details` 本身不变。`Workflow` 行该包没有对应绘制，仍用上表的卡片。
 
 状态一律用状态值本身的英文（`running`、`completed`、`failed`、`stopped`、`queued` 等），用量统一写作 `N tool uses · X tokens · 时长`。交互视图（编辑器下方的 agent 列表、`/tasks`、转录查看器、`/workflows`）里的标题、分组、空状态和按键提示也都是英文，按键提示写作 `↑↓ select · ⏎ open · x stop · esc back` 这种“键 + 动词”的紧凑形式，80 列内不被截断。斜杠命令的说明、命令的文本输出、通知和对话框也是英文，措辞和排版取自 Claude Code 的同名命令（没有同名命令的 `/agent-backend` 参照 `/effort` 不带参数时的 `Current effort level: …`）：列表写作 `Agents (1):`，下面每行 `  [running]  ·  name (id)  ·  type  ·  in-process  ·  description`；`/subtask` 输出 `⑂ forked name (id)`；`/effort high` 输出 `Set effort level to high`；`/agent-backend` 首行是 `Current agent backend: auto (Herdr backend unavailable: not a Windows Herdr Core terminal)`。命令输出走 `ui.notify()`，在对话流里显示为一行暗色文字，不进入模型上下文。
 

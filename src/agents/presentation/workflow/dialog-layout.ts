@@ -93,8 +93,9 @@ function phaseLine(phase: WorkflowPhaseView, selected: boolean, set: WorkflowDia
 		{ text: ` ${phase.counts.done}/${phase.counts.total}`, color: "dim" }];
 }
 function agentLine(agent: WorkflowAgentView, selected: boolean, set: WorkflowDialogGlyphs, frame: number, compact: boolean): WorkflowCardLine {
+	const badge = renderWorktreeBadge(agent.worktree);
 	return [{ text: selected ? set.cursor + " " : "  ", color: "accent" }, glyph(agent, set, frame), { text: ` ${agent.label}`, bold: selected },
-		{ text: ` ${renderWorktreeBadge(agent.worktree)}`, color: "dim" },
+		...(badge ? [{ text: ` ${badge}`, color: "dim" as const }] : []),
 		{ text: compact ? ` · ${agent.statusLabel}` : ` · ${agent.statusLabel} · ${workflowAgentStats(agent).join(" · ")}`, color: "dim" }];
 }
 function jsonText(value: unknown): string {

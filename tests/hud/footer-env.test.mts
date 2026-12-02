@@ -120,7 +120,7 @@ for (const value of [undefined, "", "0", "2", "true", "01"]) {
 		const lines = fixture.render();
 		assert.equal(lines.length, 1);
 		assert.match(lines[0], /footer-env-fixture \(main\)/);
-		assert.match(lines[0], /test-model • high/);
+		assert.doesNotMatch(lines[0], /test-model/, "model and thinking level moved to the top border HUD");
 		assert.equal(fixture.timers.active.size, 1);
 		assert.equal(fixture.branchSubscriptionCount(), 1);
 		assert.doesNotThrow(() => fixture.timers.tick());
@@ -143,7 +143,7 @@ test("session recreation rechecks HERDR_ENV and disposes the previous visible fo
 	assert.deepEqual(fixture.render(), []);
 	process.env.HERDR_ENV = "0";
 	fixture.startSession();
-	assert.match(fixture.render()[0], /test-model • high/);
+	assert.match(fixture.render()[0], /footer-env-fixture \(main\)/);
 	assert.equal(fixture.timers.active.size, 1);
 	assert.equal(fixture.branchSubscriptionCount(), 1);
 	process.env.HERDR_ENV = "1";
@@ -159,7 +159,7 @@ for (const value of ["", "0", "2", "true", "01"]) {
 		const lines = fixture.render();
 		assert.equal(lines.length, 1);
 		assert.match(lines[0], /footer-env-fixture \(main\)/);
-		assert.match(lines[0], /test-model • high/);
+		assert.doesNotMatch(lines[0], /test-model/);
 		assert.equal(fixture.timers.active.size, 1);
 		assert.equal(fixture.branchSubscriptionCount(), 1);
 	});
@@ -176,7 +176,7 @@ for (const terminalMarkers of [
 		const fixture = await createFixture(testContext, undefined, terminalMarkers);
 		const lines = fixture.render();
 		assert.equal(lines.length, 1);
-		assert.match(lines[0], /test-model • high/);
+		assert.match(lines[0], /footer-env-fixture \(main\)/);
 		assert.equal(fixture.timers.active.size, 1);
 		assert.equal(fixture.branchSubscriptionCount(), 1);
 	});
@@ -198,7 +198,7 @@ test("session recreation rechecks Herdr Core markers and disposes the visible fo
 	assert.deepEqual(fixture.render(), []);
 	delete process.env.HC_TERMINAL_SOCKET;
 	fixture.startSession();
-	assert.match(fixture.render()[0], /test-model • high/);
+	assert.match(fixture.render()[0], /footer-env-fixture \(main\)/);
 	assert.equal(fixture.timers.active.size, 1);
 	assert.equal(fixture.branchSubscriptionCount(), 1);
 	process.env.HC_TERMINAL_SOCKET = "test-core-socket";

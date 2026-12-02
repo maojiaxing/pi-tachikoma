@@ -14,7 +14,7 @@ const base = join(harness.directory, "src/agents");
 const { WorkflowCardBindings }: typeof import("../../../src/agents/presentation/workflow/card-bindings.ts") = await import(pathToFileURL(join(base, "presentation/workflow/card-bindings.ts")).href);
 const { WORKFLOW_ENTRY_TYPE, renderWorkflowCard, plainWorkflowCardLines, layoutWorkflowCard }: typeof import("../../../src/agents/presentation/workflow/card.ts") = await import(pathToFileURL(join(base, "presentation/workflow/card.ts")).href);
 const { buildWorkflowView }: typeof import("../../../src/agents/presentation/workflow/view-model.ts") = await import(pathToFileURL(join(base, "presentation/workflow/view-model.ts")).href);
-const { registerConversationCards }: typeof import("../../../src/agents/backends/in-process/conversation-cards.ts") = await import(pathToFileURL(join(base, "backends/in-process/conversation-cards.ts")).href);
+const { registerConversationCards }: typeof import("../../../src/agents/presentation/conversation-cards.ts") = await import(pathToFileURL(join(base, "presentation/conversation-cards.ts")).href);
 const theme = { fg: (_key: string, text: string) => text, bold: (text: string) => text } as unknown as Theme;
 function run(): WorkflowRecord { return { version: 1, id: "r1", taskId: "workflow-r1", sessionId: "s", ownerPid: 1, state: "running", directory: "/fixture", scriptPath: "/fixture/script.js", args: null, startedAt: 1000,
 	meta: { name: "review", description: "Inspect routes", phases: ["Review"] }, logs: [], agents: [{ index: 7, label: "auth", prompt: "Read auth", phase: "Review", state: "running", options: {}, toolCount: 2, tokenCount: 8200, startedAt: 1000 }] }; }
