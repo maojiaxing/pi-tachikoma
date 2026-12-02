@@ -48,7 +48,7 @@ export interface WorkflowGlyphs {
 	warning: string;
 }
 export const UNICODE_GLYPHS: Readonly<WorkflowGlyphs> = Object.freeze({
-	pointer: "▸", tick: "✔", cross: "✘", running: "●", queued: "◌", groupTop: "╭─", groupMid: "├─", groupBottom: "╰─",
+	pointer: "▸", tick: "✔", cross: "✗", running: "●", queued: "◌", groupTop: "╭─", groupMid: "├─", groupBottom: "╰─",
 	vertical: "│", branch: "├─", lastBranch: "└─", log: "└", logBranch: "├", warning: "⚠",
 });
 export const ASCII_GLYPHS: Readonly<WorkflowGlyphs> = Object.freeze({

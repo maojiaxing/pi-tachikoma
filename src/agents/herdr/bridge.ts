@@ -95,6 +95,11 @@ export class HerdrAgentBridge {
 		this.ackTtlMs = options.ackTtlMs ?? ACK_TTL_MS;
 	}
 
+	/** Whether the bridge is actively bound to a Herdr Core terminal transport. */
+	isActive(): boolean {
+		return this.transport !== undefined && this.host !== undefined;
+	}
+
 	/** Starts syncing and command listening for a root session. No-op outside Herdr. */
 	bind(host: HerdrBridgeHost): void {
 		this.resetLocalState();

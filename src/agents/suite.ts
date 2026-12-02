@@ -398,6 +398,11 @@ export class AgentSuite implements SuiteActions {
 		return Boolean(this.context && this.context.hasUI && this.context.mode === "tui");
 	}
 
+	/** Triggers a presentation refresh (for example after binding an external bridge that takes over the bottom panel). */
+	refreshPresenters(): void {
+		this.scheduleUpdate();
+	}
+
 	promptSection(context: ExtensionContext): string {
 		const types = this.definitions(context).map((definition) => `- ${definition.name}: ${definition.description || "(no description)"}`);
 		return [
@@ -555,11 +560,11 @@ export function registerAgents(extensionApi: ExtensionAPI): void {
 
 export function registerAgentSuite(extensionApi: ExtensionAPI, settings: AgentSettings, origin?: Pick<AgentSpec, "id" | "name" | "kind" | "depth" | "tools" | "mcp">): AgentSuite {
 	let workflows: WorkflowSuite | undefined;
+	const herdrBridge = !origin ? new HerdrAgentBridge() : undefined;
 	const suite: AgentSuite = new AgentSuite(extensionApi, settings, {
 		executor: createAgentExecutor(),
-		presenters: [createAgentPresenter((): SuiteActions => suite, () => workflows)],
+		presenters: [createAgentPresenter((): SuiteActions => suite, () => workflows, { hidePanel: () => herdrBridge?.isActive() === true })],
 	}, origin);
-	const herdrBridge = !origin ? new HerdrAgentBridge() : undefined;
 	workflows = !origin ? new WorkflowSuite(extensionApi, suite) : undefined;
 	if (herdrBridge) {
 		suite.subscribeChanges(() => herdrBridge.sync());
@@ -597,6 +602,7 @@ export function registerAgentSuite(extensionApi: ExtensionAPI, settings: AgentSe
 				skipWorkflowAgent: (runId, agentIndex) => workflows ? workflows.skipAgent(runId, agentIndex) : { status: "unavailable", message: "Workflows are unavailable." },
 				retryWorkflowAgent: (runId, agentIndex) => workflows ? workflows.retryAgent(runId, agentIndex) : { status: "unavailable", message: "Workflows are unavailable." },
 			});
+			if (herdrBridge.isActive()) suite.refreshPresenters();
 		}
 	});
 	extensionApi.on("session_shutdown", async (event) => {

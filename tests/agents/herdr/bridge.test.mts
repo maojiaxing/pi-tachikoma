@@ -95,7 +95,9 @@ test("bridge reconciles stale labels on bind, throttles metric updates, preserve
 	};
 
 	const bridge = new HerdrAgentBridge({ transport: fake.transport, structuralFlushMs: 10, metricsFlushMs: 120, ackTtlMs: 5_000 });
+	assert.equal(bridge.isActive(), false, "inactive before bind");
 	bridge.bind(host);
+	assert.equal(bridge.isActive(), true, "active once bound to a transport");
 	await waitFor(() => Boolean(fake.labels[META_KEY]) && !fake.labels[`${NODE_PREFIX}stale99`], "initial reconcile & meta");
 	assert.equal(fake.labels["herdr.space"], "keep-me", "non-tachikoma labels are untouched");
 	assert.ok(fake.labels[`${NODE_PREFIX}ag111111`]);
@@ -193,4 +195,5 @@ test("bridge executes full inbound command action set, clears cmd labels, and wr
 	assert.equal(fake.labels[`${ACK_PREFIX}wrong`], undefined);
 
 	await bridge.unbind("quit");
+	assert.equal(bridge.isActive(), false, "inactive after unbind");
 });

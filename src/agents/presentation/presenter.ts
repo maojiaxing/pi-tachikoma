@@ -18,11 +18,26 @@ const VIEW_REFRESH_INTERVAL_MS = 300;
 const FINISHED_STATES = ["completed", "failed", "stopped"];
 
 /** The live session of an agent, when its handle is this backend's. */
-function liveMessages(context: ExtensionContext, agentId: string): readonly unknown[] | undefined {
+function liveSession(context: ExtensionContext, agentId: string): Record<string, unknown> | undefined {
 	const handle: unknown = suiteStateFor(context.sessionManager.getSessionId()).handles.get(agentId);
 	if (handle === null || typeof handle !== "object" || !("session" in handle)) return undefined;
 	const session = handle.session;
-	return session !== null && typeof session === "object" && "messages" in session && Array.isArray(session.messages) ? session.messages : undefined;
+	return session !== null && typeof session === "object" ? session as Record<string, unknown> : undefined;
+}
+
+function liveMessages(context: ExtensionContext, agentId: string): readonly unknown[] | undefined {
+	const session = liveSession(context, agentId);
+	if (!session || !Array.isArray(session.messages)) return undefined;
+	const state = session.state !== null && typeof session.state === "object" ? session.state as Record<string, unknown> : undefined;
+	const streaming = state?.streamingMessage;
+	if (streaming && session.messages.at(-1) !== streaming) return [...session.messages, streaming];
+	return session.messages;
+}
+
+function livePendingToolCalls(context: ExtensionContext, agentId: string): ReadonlySet<string> | undefined {
+	const session = liveSession(context, agentId);
+	const state = session?.state !== null && typeof session?.state === "object" ? session.state as Record<string, unknown> : undefined;
+	return state?.pendingToolCalls instanceof Set ? state.pendingToolCalls as ReadonlySet<string> : undefined;
 }
 
 function savedMessages(sessionFile: string | undefined): unknown[] {
@@ -36,7 +51,16 @@ interface ActiveModal {
 	done: Promise<void>;
 }
 
-export function createAgentPresenter(actions: () => SuiteActions, workflows?: () => WorkflowSuite | undefined): AgentPresenter {
+export interface AgentPresenterOptions {
+	/** When true, hide the native below-editor agent panel widget (e.g. while Herdr bridge is active). */
+	hidePanel?: () => boolean;
+}
+
+export function createAgentPresenter(
+	actions: () => SuiteActions,
+	workflows?: () => WorkflowSuite | undefined,
+	options?: AgentPresenterOptions,
+): AgentPresenter {
 	let snapshot: SuiteSnapshot = { agents: [] };
 	let context: ExtensionContext | undefined;
 	let installed = false;
@@ -93,7 +117,7 @@ export function createAgentPresenter(actions: () => SuiteActions, workflows?: ()
 
 	const handleKey = (data: string): { consume?: boolean } | undefined => {
 		const current = rows();
-		if (viewOpen || !current.length || !context) return undefined;
+		if (viewOpen || options?.hidePanel?.() || !current.length || !context) return undefined;
 		if (!focused) {
 			// Down from an empty prompt moves into the list, as in Claude Code.
 			if (!matchesKey(data, "down") || context.ui.getEditorText() !== "") return undefined;
@@ -137,8 +161,8 @@ export function createAgentPresenter(actions: () => SuiteActions, workflows?: ()
 		// Elapsed times and lingering rows change without any event from an agent.
 		clock = setInterval(() => {
 			frame++;
-			if (rows().length) requestRender?.();
-			else uninstall();
+			if (options?.hidePanel?.() || !rows().length) uninstall();
+			else requestRender?.();
 		}, CLOCK_INTERVAL_MS);
 		clock.unref();
 	};
@@ -167,6 +191,7 @@ export function createAgentPresenter(actions: () => SuiteActions, workflows?: ()
 					theme,
 					agent: () => snapshot.agents.find((agent) => agent.id === agentId),
 					messages: () => cachedMessages,
+					pendingToolCalls: () => livePendingToolCalls(current, agentId),
 					terminalRows: () => tui.terminal.rows,
 					onMessage: (text) => { void actions().message(agentId, text).catch((error: unknown) => current.ui.notify(error instanceof Error ? error.message : String(error), "error")); },
 					onInterrupt: () => { void actions().interrupt(agentId); },
@@ -174,8 +199,10 @@ export function createAgentPresenter(actions: () => SuiteActions, workflows?: ()
 					onWorkspaceChange: () => tui.requestRender(),
 				});
 				const refresh = setInterval(() => { refreshMessages(); tui.requestRender(); }, VIEW_REFRESH_INTERVAL_MS);
+				const blink = setInterval(() => { viewer.tick(); tui.requestRender(); }, CLOCK_INTERVAL_MS);
 				refresh.unref();
-				return Object.assign(viewer, { dispose: () => clearInterval(refresh) });
+				blink.unref();
+				return Object.assign(viewer, { dispose: () => { clearInterval(refresh); clearInterval(blink); } });
 			});
 		});
 	};
@@ -276,6 +303,14 @@ export function createAgentPresenter(actions: () => SuiteActions, workflows?: ()
 			snapshot = next;
 			context = current;
 			if (!current.hasUI) return;
+			if (options?.hidePanel?.()) {
+				if (current.mode !== "tui") {
+					try { current.ui.setWidget(PANEL_WIDGET_KEY, undefined); } catch { context = undefined; }
+				} else {
+					uninstall();
+				}
+				return;
+			}
 			if (current.mode !== "tui") {
 				// Other UI hosts take plain lines; component factories are ignored there.
 				const lines = rows().map((agent) => `${agent.state} ${agent.name} · ${agent.activity ?? agent.description}`);

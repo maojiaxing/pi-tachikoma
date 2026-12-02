@@ -293,7 +293,9 @@ export function restyleAgentWidgetLines(lines: readonly string[], width: number,
 		if (AGENT_WIDGET_HEADING_RE.test(line)) return clampLineWidth(` ${paintStatusDot(palette.successAnsi ?? STATUS_SUCCESS_ANSI)} Agents`, width);
 		const item = AGENT_WIDGET_ITEM_RE.exec(line);
 		if (item) {
-			const rest = item[4].replace(/^((?:\x1b\[[0-9;]*m)*)[✓✔✗■]((?:\x1b\[[0-9;]*m)*)(?=\s)/, "$1\x1b[1m●$2");
+			const rest = item[4].replace(/^((?:\x1b\[[0-9;]*m)*)([✓✔✗✘■○])((?:\x1b\[[0-9;]*m)*)(?=\s)/,
+				(_match, lead: string, glyph: string, tail: string) =>
+					`${lead}${glyph === "✓" || glyph === "✔" ? "✔" : glyph === "✗" || glyph === "✘" ? "✗" : "○"}${tail}`);
 			return clampLineWidth(`   ${branchGlyph(item[2] as "├" | "└", palette)} ${rest}`, width);
 		}
 		const activity = AGENT_WIDGET_ACTIVITY_RE.exec(line);

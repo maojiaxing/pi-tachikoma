@@ -152,7 +152,7 @@ function trimAnsiLeft(text: string, count = Infinity): string {
 	return current;
 }
 function stripLeadingToolStatus(line: string): string {
-	return line.replace(/^((?:\x1b\[[0-9;]*m|[ \t]|[├└│─])*)(?:\x1b\[[0-9;]*m)*(?:[●○◌✗■⬤•·]| )(?:\x1b\[[0-9;]*m)*\s+/, "$1");
+	return line.replace(/^((?:\x1b\[[0-9;]*m|[ \t]|[├└│─])*)(?:\x1b\[[0-9;]*m)*(?:[●○◌✓✔✗✘■⬤•·]| )(?:\x1b\[[0-9;]*m)*\s+/, "$1");
 }
 function removeGroupedToolPrefix(line: string, label?: string): string {
 	let content = trimAnsiLeft(stripLeadingToolStatus(line));
@@ -222,6 +222,13 @@ function statusLight(status: ToolStatus, snapshot: GroupRenderSnapshot, breathe 
 	}
 	return paintStatusDot(status === "error" ? palette.errorAnsi ?? STATUS_ERROR_ANSI : status === "cancelled" ? palette.dimAnsi ?? "\x1b[90m" : palette.successAnsi ?? STATUS_SUCCESS_ANSI);
 }
+function branchStatusGlyph(status: ToolStatus, snapshot: GroupRenderSnapshot, breathe = false): string {
+	if (status === "pending") return statusLight(status, snapshot, breathe);
+	const palette = snapshot.palette ?? DEFAULT_PALETTE;
+	if (status === "error") return `${palette.errorAnsi ?? STATUS_ERROR_ANSI}✗${TRANSPARENT_RESET}`;
+	if (status === "cancelled") return `${palette.dimAnsi ?? "\x1b[90m"}○${TRANSPARENT_RESET}`;
+	return `${palette.successAnsi ?? STATUS_SUCCESS_ANSI}✔${TRANSPARENT_RESET}`;
+}
 export interface BranchedToolOptions extends GroupRenderSnapshot { agentBreathe?: boolean; }
 export function formatBranchedToolLines(lines: readonly string[], index: number, total: number, width: number, status: ToolStatus, options: BranchedToolOptions = {}): string[] {
 	const content = lines.filter((line) => isImageLine(line) || !isBlankLine(line));
@@ -230,7 +237,7 @@ export function formatBranchedToolLines(lines: readonly string[], index: number,
 	const last = index === total - 1;
 	return safeContent.map((line, lineIndex) => {
 		if (isImageLine(line)) return line;
-		const prefix = lineIndex === 0 ? `   ${branchGlyph(last ? "└" : "├", palette)} ${statusLight(status, options, options.agentBreathe)} ` : last ? "     " : `   ${branchGlyph("│", palette)} `;
+		const prefix = lineIndex === 0 ? `   ${branchGlyph(last ? "└" : "├", palette)} ${branchStatusGlyph(status, options, options.agentBreathe)} ` : last ? "     " : `   ${branchGlyph("│", palette)} `;
 		return clampLineWidth(`${copySkip(prefix)}${lineIndex === 0 ? removeGroupedToolPrefix(line) : line}`, width);
 	});
 }

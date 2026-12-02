@@ -190,24 +190,64 @@ test("the seven built-in names return display renderers through Pi's official To
 			{ name: "bash", args: "git status", status: "ok", durationMs: 48 },
 		],
 	});
-	const cmCollapsed = trimLines(cmRenderer.renderResult!(cmPayload, { expanded: false, isPartial: false }, f.theme, f.context({}, { outputPad: 1, expanded: false, state: cmState })));
-	assert.match(cmCollapsed, /├ ● read src\/index\.ts 12ms/);
-	assert.match(cmCollapsed, /├ ● bash git status 48ms$/m);
+	const cmCollapsedComponent = cmRenderer.renderResult!(cmPayload, { expanded: false, isPartial: false }, f.theme, f.context({}, { outputPad: 1, expanded: false, state: cmState }));
+	const cmCollapsed = trimLines(cmCollapsedComponent);
+	assert.match(cmCollapsed, /├ ✔ read src\/index\.ts 12ms/);
+	assert.match(cmCollapsed, /├ ✔ bash git status 48ms$/m);
+	assert.doesNotMatch(cmCollapsed, /├ ●/, "completed codemode command results use ✔/✗ instead of dots");
+	assert.ok(cmCollapsedComponent.render(120).join("\n").includes(`${f.palette.statusSuccess}✔\x1b[39m`));
 	assert.match(cmCollapsed, /└ 2 lines output \(ctrl\+o to expand\)$/);
 	assert.doesNotMatch(cmCollapsed, /hidden output line|Script completed/, "collapsed codemode lists only executed calls and output line count");
 	const cmHeaderWithStats = cmRenderer.renderCall!({ code: "await tools.read({ path: 'a.ts' });", displaySummary: "批量读取并检索配置" }, f.theme, f.context({ code: "await tools.read({ path: 'a.ts' });", displaySummary: "批量读取并检索配置" }, { outputPad: 1, expanded: false, state: cmState }));
 	assert.match(trimLines(cmHeaderWithStats), /^ ● Codemode 批量读取并检索配置 \(2 calls · 1\.2s\)$/);
 	const cmExpanded = trimLines(cmRenderer.renderResult!(cmPayload, { expanded: true, isPartial: false }, f.theme, f.context({}, { outputPad: 1, expanded: true, state: cmState })));
-	assert.match(cmExpanded, /read src\/index\.ts 12ms/);
+	assert.match(cmExpanded, /├ ✔ read src\/index\.ts 12ms/);
 	assert.match(cmExpanded, /hidden output line 1/);
 	assert.doesNotMatch(cmExpanded, /Script completed/);
+	const cmMixedPayload = result([{ type: "text", text: "Script failed\nWall time 0.8 seconds\nOutput:\n" }, { type: "text", text: "boom" }], {
+		calls: [
+			{ name: "read", args: "ok.ts", status: "ok", durationMs: 5 },
+			{ name: "bash", args: "false", status: "error", durationMs: 20, error: "exit 1" },
+			{ name: "grep", args: "skip", status: "cancelled", durationMs: 1 },
+		],
+	}, true);
+	const cmMixedComponent = cmRenderer.renderResult!(cmMixedPayload, { expanded: true, isPartial: false }, f.theme, f.context({}, { outputPad: 1, expanded: true, isError: true }));
+	const cmMixed = trimLines(cmMixedComponent);
+	assert.match(cmMixed, /├ ✔ read ok\.ts 5ms/);
+	assert.match(cmMixed, /├ ✗ bash false 20ms/);
+	assert.match(cmMixed, /├ ○ grep skip 1ms/);
+	assert.doesNotMatch(cmMixed, /├ ●/, "settled codemode command results never use dots");
+	assert.ok(cmMixedComponent.render(120).join("\n").includes(`${f.palette.statusError}✗\x1b[39m`));
+
+	const cmJsonPayload = result([{ type: "text", text: "Script completed\nWall time 0.1 seconds\nOutput:\n" }, { type: "text", text: "ok" }], {
+		calls: [
+			{ name: "bash", args: JSON.stringify({ command: "git show HEAD^:package.json; ls -ld node_modules", displaySummary: "查看依赖" }), status: "ok", durationMs: 22 },
+			{ name: "bash", args: "{\"command\":\"git grep -n -E 'readFromCtx|runWithActiveCtx|refreshStatus' src/ && echo \\\"ok\\\"...", status: "ok", durationMs: 17 },
+			{ name: "read", args: JSON.stringify({ path: "src/index.ts", offset: 1, limit: 50 }), status: "ok", durationMs: 5 },
+			{ name: "write", args: "{\"path\":\"src/out.ts\",\"content\":\"very long content\\nline 2...", status: "ok", durationMs: 8 },
+			{ name: "grep", args: JSON.stringify({ pattern: "paintStatusDot", path: "src/transcript" }), status: "ok", durationMs: 6 },
+			{ name: "ls", args: "{}", status: "ok", durationMs: 2 },
+			{ name: "mcp__docs__search", args: JSON.stringify({ query: "renderer", limit: 5 }), status: "ok", durationMs: 14 },
+		],
+	});
+	const cmJsonCollapsed = trimLines(cmRenderer.renderResult!(cmJsonPayload, { expanded: false, isPartial: false }, f.theme, f.context({}, { outputPad: 1, expanded: false })));
+	assert.match(cmJsonCollapsed, /├ ✔ bash git show HEAD\^:package\.json; ls -ld node_modules 22ms/);
+	assert.match(cmJsonCollapsed, /├ ✔ bash git grep -n -E 'readFromCtx\|runWithActiveCtx\|refreshStatus' src\/ && e\.\.\. 17ms/);
+	assert.match(cmJsonCollapsed, /├ ✔ read src\/index\.ts \(offset=1, limit=50\) 5ms/);
+	assert.match(cmJsonCollapsed, /├ ✔ write src\/out\.ts 8ms/);
+	assert.match(cmJsonCollapsed, /├ ✔ grep "paintStatusDot" in src\/transcript 6ms/);
+	assert.match(cmJsonCollapsed, /├ ✔ ls \. 2ms/);
+	assert.match(cmJsonCollapsed, /├ ✔ mcp__docs__search query=renderer, limit=5 14ms/);
+	assert.doesNotMatch(cmJsonCollapsed, /\{"command":|\{"path":|\{"pattern":|\{"query":/, "codemode nested calls render concise args instead of raw JSON");
+	const cmJsonExpanded = trimLines(cmRenderer.renderResult!(cmJsonPayload, { expanded: true, isPartial: false }, f.theme, f.context({}, { outputPad: 1, expanded: true })), 200);
+	assert.match(cmJsonExpanded, /├ ✔ bash git grep -n -E 'readFromCtx\|runWithActiveCtx\|refreshStatus' src\/ && echo "ok"\.\.\. 17ms/);
 
 	// Narrow-width hanging-indent alignment for codemode calls, expanded code, and bash headers/results.
 	const cmWrapPayload = result([{ type: "text", text: "Script completed\nWall time 1.2 seconds\nOutput:\n" }, { type: "text", text: "very long output line that wraps across multiple rows cleanly" }], {
 		calls: [{ name: "bash", args: "git show HEAD^:src/index.ts | rg -n watchDebounceMs", status: "ok", durationMs: 48 }],
 	});
 	const cmWrapped = cmRenderer.renderResult!(cmWrapPayload, { expanded: true, isPartial: false }, f.theme, f.context({}, { outputPad: 1, expanded: true, state: cmState })).render(34).map((line) => stripAnsi(line).trimEnd());
-	assert.match(cmWrapped[0], /^   ├ ● bash /);
+	assert.match(cmWrapped[0], /^   ├ ✔ bash /);
 	const outputStart = cmWrapped.findIndex((line) => line.startsWith("   └ "));
 	assert.ok(outputStart > 1, "long nested call should wrap before the output branch");
 	for (const cont of cmWrapped.slice(1, outputStart)) assert.match(cont, /^   │   \S/, `nested call wrap keeps │ rail and col 7 text: ${JSON.stringify(cont)}`);

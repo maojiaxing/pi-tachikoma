@@ -5,8 +5,9 @@ import { matchesKey, truncateToWidth, visibleWidth, type Component } from "@eare
 import type { WorkflowDialogState } from "./dialog-state.ts";
 import type { TranscriptSnapshot, TranscriptSource } from "./transcript-source.ts";
 import { sanitizeTranscriptText } from "./transcript-source.ts";
+import { transcriptLines } from "../agent/transcript-viewer.ts";
 
-export interface WorkflowConversationData { readonly title: string; readonly lines: readonly string[]; }
+export interface WorkflowConversationData { readonly title: string; readonly lines: readonly string[]; readonly messages?: readonly unknown[]; }
 export interface WorkflowConversationInspector {
 	getState(): WorkflowDialogState;
 	setState(state: WorkflowDialogState): void;
@@ -47,6 +48,7 @@ export async function loadWorkflowConversation(source: TranscriptSource, snapsho
 	if (snapshot.status !== "ready" || !snapshot.path) throw new Error("No readable conversation is available for this agent.");
 	const raw = await loadSession(snapshot.path);
 	const lines: string[] = [];
+	const messages: unknown[] = [];
 	// JSONL's unfinished final line is not a message; it will be read on the next explicit refresh.
 	for (const entry of raw.split("\n").slice(0, -1)) {
 		let value: unknown;
@@ -54,18 +56,21 @@ export async function loadWorkflowConversation(source: TranscriptSource, snapsho
 		if (!object(value)) continue;
 		if (value.type === "message" && object(value.message)) {
 			const message = value.message;
+			messages.push(message);
 			const role = String(message.role ?? "Message");
 			const heading = role === "toolResult" ? `Tool result: ${String(message.toolName ?? "Tool")} (${String(message.toolCallId ?? "")})${message.isError ? " · error" : ""}` : role;
 			lines.push(heading, ...sanitizeTranscriptText(text(message.content)).split("\n"), "");
 		} else if ((value.type === "compaction" || value.type === "branch_summary") && typeof value.summary === "string") {
-			lines.push(value.type === "compaction" ? "Compaction summary" : "Branch summary", ...sanitizeTranscriptText(value.summary).split("\n"), "");
+			const summary = sanitizeTranscriptText(value.summary);
+			messages.push({ role: "custom", content: `${value.type === "compaction" ? "Compaction summary" : "Branch summary"}\n${summary}` });
+			lines.push(value.type === "compaction" ? "Compaction summary" : "Branch summary", ...summary.split("\n"), "");
 		}
 	}
 	if (!lines.length) {
 		// A ready source with no conversation is not an empty inspector pretending to be a full transcript.
 		throw new Error(source.snapshot().pendingBytes ? "The conversation has not written a complete message yet." : "No conversation messages are available for this agent.");
 	}
-	return Object.freeze({ title: sanitizeTranscriptText(title), lines: Object.freeze(lines) });
+	return Object.freeze({ title: sanitizeTranscriptText(title), lines: Object.freeze(lines), messages: Object.freeze(messages) });
 }
 
 function wrap(lines: readonly string[], width: number): string[] {
@@ -94,6 +99,7 @@ export class WorkflowConversationViewer implements Component {
 	private readonly options: WorkflowConversationViewerOptions;
 	private data: WorkflowConversationData;
 	private scroll = 0;
+	private expanded = true;
 	private width = 80;
 	private timer: ReturnType<typeof setInterval> | undefined;
 	private refreshing = false;
@@ -112,17 +118,24 @@ export class WorkflowConversationViewer implements Component {
 		}
 	}
 	private bodyRows(): number { return Math.max(1, Math.floor(this.options.terminalRows() * 0.8) - 3); }
-	private body(): string[] { return wrap(this.data.lines, Math.max(1, this.width)); }
+	private body(): string[] {
+		if (this.data.messages?.length) {
+			return transcriptLines(this.data.messages, this.options.theme, Math.max(1, this.width), { expanded: this.expanded });
+		}
+		return wrap(this.data.lines, Math.max(1, this.width));
+	}
 	render(width: number): string[] {
 		this.width = width;
 		const lines = this.body();
 		const scroll = Math.max(0, Math.min(this.scroll, lines.length - this.bodyRows()));
+		const toggleHint = this.data.messages?.length ? ` · ctrl+o ${this.expanded ? "collapse" : "expand"}` : "";
 		return [this.options.theme.fg("accent", `${this.data.title} · Read-only conversation`),
-			...lines.slice(scroll, scroll + this.bodyRows()), "", this.options.theme.fg("dim", "↑↓ scroll · PgUp/PgDn · Home/End · esc/Ctrl+C close")]
+			...lines.slice(scroll, scroll + this.bodyRows()), "", this.options.theme.fg("dim", `↑↓ scroll · PgUp/PgDn · Home/End${toggleHint} · esc/Ctrl+C close`)]
 			.map((line) => truncateToWidth(line, Math.max(1, width)));
 	}
 	handleInput(key: string): void {
 		if (matchesKey(key, "escape") || matchesKey(key, "ctrl+c")) { this.options.onClose(); return; }
+		if (matchesKey(key, "ctrl+o") && this.data.messages?.length) { this.expanded = !this.expanded; this.options.requestRender(); return; }
 		const max = Math.max(0, this.body().length - this.bodyRows());
 		if (matchesKey(key, "home")) this.scroll = 0;
 		else if (matchesKey(key, "end")) this.scroll = max;

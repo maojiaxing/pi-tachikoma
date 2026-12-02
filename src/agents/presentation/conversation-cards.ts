@@ -84,9 +84,14 @@ function statusDot(view: { status?: CardStatus; isError?: boolean; blinkOn?: boo
 	return `${paintStatus(STATUS_SUCCESS_ANSI, theme.bold("●"))} `;
 }
 
-/** `● Explore find the auth checks @scout`, and the prompt when expanded. Arguments may still be arriving. */
+function agentCallTitle(definitionName: string | undefined): string {
+	const type = definitionName?.trim();
+	return type && type !== "Agent" ? `Agent(${type})` : "Agent";
+}
+
+/** `● Agent(Explore) find the auth checks @scout`, and the prompt when expanded. Arguments may still be arriving. */
 export function agentCallText(args: AgentCallFields, theme: Theme, view: CardView): string {
-	const head = `${statusDot(view, theme)}${theme.fg("toolTitle", theme.bold(args.definitionName || "Agent"))}`;
+	const head = `${statusDot(view, theme)}${theme.fg("toolTitle", theme.bold(agentCallTitle(args.definitionName)))}`;
 	const desc = args.description ? ` ${theme.fg("accent", args.description)}` : "";
 	const name = args.name ? theme.fg("dim", ` @${args.name}`) : "";
 	return view.expanded && args.prompt ? `${head}${desc}${name}\n${indentedDim(args.prompt, theme)}` : `${head}${desc}${name}`;

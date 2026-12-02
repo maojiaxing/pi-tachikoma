@@ -97,17 +97,65 @@ test("the background list groups running and finished entries of both backends",
 	assert.deepEqual(list.renderBackgroundList({ agents: [] }, undefined, 0, plainTheme, 60).slice(0, 2), ["Background tasks", "  No background tasks in this session"]);
 });
 
-test("the transcript shows the task, the agent's text, its tool calls and failures", async (testContext) => {
+test("the transcript matches main-agent message formatting: user prompt, thinking, assistant text, paired tool calls and errors", async (testContext) => {
 	const { viewer } = await loadViews(testContext);
-	const lines = viewer.transcriptLines([
+	const strip = (value: string) => value.replace(/\x1b\[[0-9;]*m/g, "");
+	const messages = [
 		{ role: "user", content: "审查 src/auth 下的鉴权逻辑" },
-		{ role: "assistant", content: [{ type: "thinking", thinking: "hidden" }, { type: "text", text: "先看 token 的校验入口。" }, { type: "toolCall", name: "read", arguments: { path: "src/auth/token.ts" } }] },
-		{ role: "toolResult", toolName: "read", isError: true, content: [{ type: "text", text: "ENOENT" }] },
+		{
+			role: "assistant",
+			content: [
+				{ type: "thinking", thinking: "先检查 token 校验入口" },
+				{ type: "text", text: "先看 token 的校验入口。" },
+				{ type: "toolCall", id: "c1", name: "read", arguments: { path: "src/auth/token.ts" } },
+				{ type: "toolCall", id: "c2", name: "bash", arguments: { command: "npm test", displaySummary: "运行测试" } },
+				{ type: "toolCall", id: "c3", name: "grep", arguments: { pattern: "verify", path: "src" } },
+			],
+		},
+		{ role: "toolResult", toolCallId: "c1", toolName: "read", isError: true, content: [{ type: "text", text: "ENOENT" }] },
+		{ role: "toolResult", toolCallId: "c2", toolName: "bash", isError: false, content: [{ type: "text", text: "pass 1\npass 2\npass 3\npass 4" }] },
 		{ role: "assistant", content: [], stopReason: "error", errorMessage: "provider unavailable" },
-	], plainTheme, 60);
-	assert.deepEqual(lines, ["▸ 审查 src/auth 下的鉴权逻辑", "● 先看 token 的校验入口。", "  └ read src/auth/token.ts", "  ✗ read failed", "✗ provider unavailable"]);
-	const wrapped = viewer.transcriptLines([{ role: "assistant", content: [{ type: "text", text: "一二三四五六七八九十" }] }], plainTheme, 12);
-	assert.deepEqual(wrapped, ["● 一二三四五", "  六七八九十"]);
+	];
+	const collapsed = viewer.transcriptLines(messages, plainTheme, 80, { active: true, frame: 0 });
+	assert.deepEqual(collapsed.map(strip), [
+		" ❯ 审查 src/auth 下的鉴权逻辑",
+		"",
+		" ∴ Thought… (ctrl+o to expand)",
+		"",
+		" ● 先看 token 的校验入口。",
+		"",
+		" ● Read src/auth/token.ts",
+		"   └ ENOENT",
+		"",
+		" ● Bash 运行测试 (npm test)",
+		"   └ pass 1",
+		"     pass 2",
+		"     pass 3",
+		"     … +1 lines (ctrl+o to expand)",
+		"",
+		' ● Grep "verify" in src',
+		"   └ Running…",
+		"",
+		" ● provider unavailable",
+	]);
+	assert.ok(collapsed[6].includes("\x1b[38;2;255;107;128m"), "failed tool dot uses #FF6B80");
+	assert.ok(collapsed[9].includes("\x1b[38;2;22;163;74m"), "succeeded tool dot uses #16A34A");
+	assert.ok(collapsed[15].includes("\x1b[38;2;255;255;255m"), "running tool dot uses #FFFFFF");
+	const offBlink = viewer.transcriptLines(messages, plainTheme, 80, { active: true, frame: 1 });
+	assert.equal(strip(offBlink[15]), '   Grep "verify" in src', "running tool dot blinks off on odd frame");
+
+	const expanded = viewer.transcriptLines(messages, plainTheme, 80, { expanded: true, active: false });
+	assert.ok(expanded.map(strip).includes(" ∴ 先检查 token 校验入口"), "expanded mode reveals thinking text");
+	assert.ok(expanded.map(strip).includes("     pass 4"), "expanded mode reveals full bash output");
+	assert.ok(expanded.map(strip).includes(' ◌ Grep "verify" in src'), "inactive unsettled tool uses hollow idle glyph ◌");
+
+	const wrapped = viewer.transcriptLines([{ role: "assistant", content: [{ type: "text", text: "一二三四五六七八九十" }] }], plainTheme, 13);
+	assert.deepEqual(wrapped.map(strip), [" ● 一二三四五", "   六七八九十"]);
+
+	const agentCall = viewer.transcriptLines([
+		{ role: "assistant", content: [{ type: "toolCall", id: "a1", name: "Agent", arguments: { subagent_type: "general-purpose", description: "审查历史提交生命周期", name: "f601aaf-lifecycle" } }] },
+	], plainTheme, 100, { active: false });
+	assert.equal(strip(agentCall[0]), " ◌ Agent(general-purpose) 审查历史提交生命周期 @f601aaf-lifecycle");
 });
 
 test("three idle teammates fold together and disappear after thirty idle seconds", async (t) => {
@@ -183,5 +231,67 @@ test("in-process presenter smoothly switches away from an already-open modal on 
 
 	openedModals[1].done();
 	await Promise.all([firstOpen, secondOpen]);
+	presenter.dispose();
+});
+
+test("in-process presenter hides the below-editor bottom panel when hidePanel is active while keeping modal open working", async (testContext) => {
+	const harness = createTestHarness();
+	testContext.after(() => harness.dispose());
+	harness.copyExtension("agents.ts", "agents.ts");
+	const presenterPath = join(harness.directory, "src", "agents", "presentation", "presenter.ts");
+	const { createAgentPresenter }: typeof import("../../../src/agents/presentation/presenter.ts") = await import(pathToFileURL(presenterPath).href);
+
+	const widgetCalls: Array<{ key: string; installed: boolean }> = [];
+	let inputHandlers = 0;
+	let opened = 0;
+	let hidden = true;
+	const context = {
+		hasUI: true,
+		mode: "tui",
+		sessionManager: { getSessionId: () => "sess-herdr-hide" },
+		ui: {
+			setWidget(key: string, content: unknown) { widgetCalls.push({ key, installed: content !== undefined }); },
+			onTerminalInput: () => { inputHandlers++; return () => { inputHandlers--; }; },
+			getEditorText: () => "",
+			notify() {},
+			custom(factory: (tui: unknown, theme: unknown, keys: unknown, done: () => void) => { dispose?(): void }) {
+				return new Promise<void>((resolve) => {
+					opened++;
+					const component = factory({ terminal: { rows: 30 }, requestRender() {} }, plainTheme, {}, () => {
+						component?.dispose?.();
+						resolve();
+					});
+					setImmediate(() => { component?.dispose?.(); resolve(); });
+				});
+			},
+		},
+	} as unknown as import("@earendil-works/pi-coding-agent").ExtensionContext;
+
+	const actions = { stop: async () => {}, interrupt: async () => {}, message: async () => {}, dismiss() {}, open: async () => true };
+	const presenter = createAgentPresenter(() => actions, undefined, { hidePanel: () => hidden });
+	const snapshot: SuiteSnapshot = { agents: [agent({ id: "a1", name: "worker" })] };
+
+	// While Herdr bridge owns the panel, no below-editor widget or input handler is installed.
+	presenter.update(snapshot, context);
+	assert.deepEqual(widgetCalls, []);
+	assert.equal(inputHandlers, 0);
+
+	// Remote/explicit modal open still works when the bottom view is hidden.
+	assert.equal(await presenter.open({ agent: "a1" }, snapshot, actions, context), true);
+	assert.equal(opened, 1);
+
+	// When hidePanel turns off, the native panel installs; turning it back on uninstalls it cleanly.
+	hidden = false;
+	presenter.update(snapshot, context);
+	assert.deepEqual(widgetCalls, [{ key: "pi-cockpit:agent-panel", installed: true }]);
+	assert.equal(inputHandlers, 1);
+
+	hidden = true;
+	presenter.update(snapshot, context);
+	assert.deepEqual(widgetCalls, [
+		{ key: "pi-cockpit:agent-panel", installed: true },
+		{ key: "pi-cockpit:agent-panel", installed: false },
+	]);
+	assert.equal(inputHandlers, 0);
 	presenter.dispose();
 });

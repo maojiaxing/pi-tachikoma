@@ -217,7 +217,7 @@ test("repeated reads collapse to one subject with a leading spacer and hide diff
 	group.setExpanded(true);
 	const expanded = visible(group.render(120));
 	assert.match(expanded[0], /^ ● Read 2 files/);
-	assert.equal(expanded.filter((line) => /[├└] ●/.test(line)).length, 2);
+	assert.equal(expanded.filter((line) => /[├└] ✔/.test(line)).length, 2);
 	manager.dispose();
 });
 
@@ -325,8 +325,11 @@ test("compact, expanded and branched helpers retain labels, metadata and literal
 	assert.match(stripAnsi(expanded[1]), /└ output/);
 	const image = "\x1b_Ga=T;image-data\x1b\\";
 	const branched = formatBranchedToolLines([" ● Read a.ts", "output", image], 0, 2, 80, "success");
-	assert.match(stripAnsi(branched[0]), /^   ├ ● Read a\.ts$/);
+	assert.match(stripAnsi(branched[0]), /^   ├ ✔ Read a\.ts$/);
 	assert.equal(branched[2], image);
+	assert.match(stripAnsi(formatBranchedToolLines([" ● Read b.ts"], 0, 2, 80, "error")[0]), /^   ├ ✗ Read b\.ts$/);
+	assert.match(stripAnsi(formatBranchedToolLines([" ● Read c.ts"], 1, 2, 80, "cancelled")[0]), /^   └ ○ Read c\.ts$/);
+	assert.match(stripAnsi(formatBranchedToolLines([" ● Read d.ts"], 1, 2, 80, "pending")[0]), /^   └ ● Read d\.ts$/);
 	const counts = stripAnsi(getCollapsedToolEntryLine({ tools: [row, new ToolRow("read", { path: "a.ts" }, "error")], name: "read", subject: "a.ts" }, 100));
 	assert.match(counts, /×2 · 1 done · 1 failed/);
 });

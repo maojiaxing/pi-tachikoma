@@ -5,7 +5,7 @@ import { buildBashCommandPresentation, buildBashPreview } from "../bash/command.
 import { scrubMagicContextForDisplay, stripTransientMagicContextTags } from "../messages/math.ts";
 import { branchGlyph, copySkip, dirIcon, fileIcon, RESET, shortPath, withBranch, WRAP_MARK } from "../render/text.ts";
 import { buildPreviewText, collectNonEmptyLines, formatElapsedSeconds, getTextContent, liveLineCountTrailing, makeText, paintStatusDot, runningPreviewBlock, STATUS_RUNNING_ANSI, toolHeader, toolOutputDetailHint, toolStatusDot } from "../render/tool-text.ts";
-import { arg, callLabel, fields } from "./call-label.ts";
+import { arg, callLabel, fields, formatCodemodeCallArgs } from "./call-label.ts";
 import { DiffRow, diffSections } from "./diff-row.ts";
 import type { ToolRenderEnvironment } from "./environment.ts";
 
@@ -80,19 +80,19 @@ function renderCodemodeResult(result: ToolResult, isPartial: boolean, theme: The
 	const contPrefix = (continued: boolean) => `${pad}  ${continued ? `${branchGlyph("│", env.palette)} ` : "  "}`;
 	const branchOf = (last: boolean) => `${branchPrefix(last)}${WRAP_MARK}`;
 	const contOf = (continued: boolean) => `${contPrefix(continued)}${WRAP_MARK}`;
-	const formatCall = (call: CodemodeCall): { dot: string; head: string; errorLines: string[] } => {
-		const color = call.status === "error" ? env.palette.statusError
-			: call.status === "running" ? STATUS_RUNNING_ANSI
-				: call.status === "cancelled" ? env.palette.fgSafeMuted : env.palette.statusSuccess;
-		const dot = paintStatusDot(color);
-		const callArgs = typeof call.args === "string" && call.args.trim()
-			? expanded ? call.args.trim() : clipText(call.args, CODEMODE_COLLAPSED_ARGS_CHARS) : "";
+	const formatCall = (call: CodemodeCall): { icon: string; head: string; errorLines: string[] } => {
+		const icon = call.status === "error" ? `${env.palette.statusError}✗\x1b[39m`
+			: call.status === "running" ? paintStatusDot(STATUS_RUNNING_ANSI)
+				: call.status === "cancelled" ? `${env.palette.fgSafeMuted}○\x1b[39m`
+					: `${env.palette.statusSuccess}✔\x1b[39m`;
+		const rawArgs = formatCodemodeCallArgs(call.name, call.args, ctx.cwd, expanded);
+		const callArgs = rawArgs ? expanded ? rawArgs : clipText(rawArgs, CODEMODE_COLLAPSED_ARGS_CHARS) : "";
 		const duration = formatCallMs(call.durationMs);
 		const suffix = call.status === "running" ? "…" : duration ? ` ${duration}` : "";
 		const head = `${theme.fg("toolTitle", call.name)}${callArgs ? ` ${theme.fg("dim", callArgs)}` : ""}${suffix ? theme.fg("dim", suffix) : ""}`;
 		const errorLines = expanded && typeof call.error === "string" && call.error.trim()
 			? call.error.trim().split("\n").map((line) => `${env.palette.statusError}${line}\x1b[39m`) : [];
-		return { dot, head, errorLines };
+		return { icon, head, errorLines };
 	};
 
 	const rawText = scrubMagicContextForDisplay(stripTransientMagicContextTags(getTextContent(result))).replace(/\r\n/g, "\n");
@@ -121,8 +121,8 @@ function renderCodemodeResult(result: ToolResult, isPartial: boolean, theme: The
 			}
 			shown.forEach((call, index) => {
 				const isLast = isPartial && index === shown.length - 1;
-				const { dot, head } = formatCall(call);
-				rows.push(`${branchPrefix(isLast)}${dot} ${WRAP_MARK}${head}`);
+				const { icon, head } = formatCall(call);
+				rows.push(`${branchPrefix(isLast)}${icon} ${WRAP_MARK}${head}`);
 			});
 			if (isPartial) return rows.join("\n");
 		} else if (isPartial) {
@@ -145,8 +145,8 @@ function renderCodemodeResult(result: ToolResult, isPartial: boolean, theme: The
 	const fullOutputPath = typeof details.fullOutputPath === "string" ? details.fullOutputPath : undefined;
 	calls.forEach((call, index) => {
 		const isLast = !hasOutput && !fullOutputPath && index === calls.length - 1;
-		const { dot, head, errorLines } = formatCall(call);
-		rows.push(`${branchPrefix(isLast)}${dot} ${WRAP_MARK}${head}`);
+		const { icon, head, errorLines } = formatCall(call);
+		rows.push(`${branchPrefix(isLast)}${icon} ${WRAP_MARK}${head}`);
 		for (const err of errorLines) rows.push(`${contPrefix(!isLast)}  ${WRAP_MARK}${err}`);
 	});
 	if (hasOutput) {

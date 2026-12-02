@@ -137,7 +137,7 @@ try {
 		await shows(/PARENT_FOREGROUND_DONE/, "the answer after the waited-for agent");
 		assert.equal(jobs.get("fg"), 2, "one child turn before read and one after its result");
 		let text = await screen("an agent the model waited for");
-		assert.match(text, /Explore Inspect notes/);
+		assert.match(text, /Agent\(Explore\) Inspect notes/);
 		assert.match(text, /└ Done · 1 tool call · [\d.]+[kM]? tokens · \d+s/);
 		assert.doesNotMatch(text, /run_in_background|FIXTURE_JOB:fg/, "the call is a card, not its JSON arguments");
 		passed.push("a waited-for Agent call is one card: type description, then Done with its counts");

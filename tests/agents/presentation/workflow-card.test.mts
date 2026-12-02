@@ -46,8 +46,8 @@ test("inline phase tree shows counts, stats and raw-state glyphs, not dialog fil
 	assert.match(text, /● agent-9.*Running/);
 	assert.match(plain(view, { width: 180, frame: 1 }).join("\n"), /└─   agent-9.*Running/);
 	assert.match(text, /◌ agent-21.*Queued/);
-	assert.match(text, /✘ agent-12.*Skipped/);
-	assert.match(text, /✘ agent-18.*Blocked/);
+	assert.match(text, /✗ agent-12.*Skipped/);
+	assert.match(text, /✗ agent-18.*Blocked/);
 	assert.match(text, /dependency was denied/);
 	assert.match(text, /15 tool calls.*26\.6k tokens/);
 });

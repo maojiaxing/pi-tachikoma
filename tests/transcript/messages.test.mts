@@ -253,16 +253,17 @@ test("custom notification framing follows explicit default/transparent/outline s
 });
 
 test("agent widget restyling keeps original spinner and colors while normalizing terminal glyphs", () => {
-	const source = Object.freeze(["● Agents", "├─ \x1b[32m✓ worker done\x1b[0m", "└─ ⠹ worker running", "│    ⎿ current activity", "└─ \x1b[31m✗ error\n\nsecond line\x1b[0m"]);
+	const source = Object.freeze(["● Agents", "├─ \x1b[32m✓ worker done\x1b[0m", "└─ ⠹ worker running", "│    ⎿ current activity", "├─ \x1b[90m■ worker stopped\x1b[0m", "└─ \x1b[31m✗ error\n\nsecond line\x1b[0m"]);
 	const lines = restyleAgentWidgetLines(source, 80, palette);
 	assert.equal(stripAnsi(lines[0]), " ● Agents");
-	assert.match(stripAnsi(lines[1]), /^   ├ ● worker done$/);
+	assert.match(stripAnsi(lines[1]), /^   ├ ✔ worker done$/);
 	assert.ok(lines[1].includes("\x1b[32m"));
 	assert.match(stripAnsi(lines[2]), /⠹ worker running/);
 	assert.match(stripAnsi(lines[3]), /│   current activity/);
-	assert.doesNotMatch(lines[4], /\n/);
-	assert.match(stripAnsi(lines[4]), /● error second line/);
-	assert.ok(source[4].includes("\n"));
+	assert.match(stripAnsi(lines[4]), /^   ├ ○ worker stopped$/);
+	assert.doesNotMatch(lines[5], /\n/);
+	assert.match(stripAnsi(lines[5]), /^   └ ✗ error second line$/);
+	assert.ok(source[5].includes("\n"));
 });
 
 test("MessageRenderCache invalidates on width, palette, mode, expansion and explicit generations", () => {
