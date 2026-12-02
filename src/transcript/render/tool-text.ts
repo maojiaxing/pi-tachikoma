@@ -279,6 +279,7 @@ export class BlinkController {
 	}
 }
 
+export const STATUS_RUNNING_ANSI = "\x1b[38;2;255;255;255m"; // #FFFFFF
 export const STATUS_SUCCESS_ANSI = "\x1b[38;2;22;163;74m"; // #16A34A
 export const STATUS_ERROR_ANSI = "\x1b[38;2;255;107;128m"; // #FF6B80
 export function paintStatusDot(colorAnsi: string): string { return `${colorAnsi}${STATUS_DOT_BOLD}●${TRANSPARENT_RESET}`; }
@@ -290,21 +291,22 @@ export function themeStatusDot(theme: ToolTheme, color: "success" | "error" | "d
 export function agentBreatheDot(_theme: ToolTheme, phase: number | BlinkController = 0): string {
 	const index = typeof phase === "number" ? phase : phase.getPhaseIndex();
 	const glyph = AGENT_BREATHE_GLYPHS[((Math.floor(index) % AGENT_BREATHE_GLYPHS.length) + AGENT_BREATHE_GLYPHS.length) % AGENT_BREATHE_GLYPHS.length];
-	return glyph === " " ? " " : `${STATUS_SUCCESS_ANSI}${glyph === "●" ? STATUS_DOT_BOLD : ""}${glyph}${TRANSPARENT_RESET}`;
+	return glyph === " " ? " " : `${STATUS_RUNNING_ANSI}${glyph === "●" ? STATUS_DOT_BOLD : ""}${glyph}${TRANSPARENT_RESET}`;
 }
 /** Reading a dot does not arm a timer; call BlinkController.setup() when execution starts. */
 export function blinkDot(ctx: ToolTextContext, theme: ToolTheme, blink?: BlinkController): string {
 	if (ctx.state?._toolStatus !== "pending") return themeStatusDot(theme, "dim");
-	if (!blink) return themeStatusDot(theme, "success");
+	if (!blink) return paintStatusDot(STATUS_RUNNING_ANSI);
 	if (!blink.isActive(ctx)) return " ";
 	if (ctx.state?._agentBreathe === true) return agentBreatheDot(theme, blink);
-	return blink.isBlinkOn(ctx) ? themeStatusDot(theme, "success") : " ";
+	return blink.isBlinkOn(ctx) ? paintStatusDot(STATUS_RUNNING_ANSI) : " ";
 }
 export function toolStatusDot(ctx: ToolTextContext, theme: ToolTheme, blink?: BlinkController): string {
 	const status = ctx.state?._toolStatus;
 	const dot = status === "success" ? themeStatusDot(theme, "success")
 		: status === "error" || status === "failed" ? themeStatusDot(theme, "error")
-			: status === "idle" || status === "cancelled" ? themeStatusDot(theme, "dim") : blinkDot(ctx, theme, blink);
+			: status === "idle" ? theme.fg("dim", "◌")
+				: status === "cancelled" ? themeStatusDot(theme, "dim") : blinkDot(ctx, theme, blink);
 	return `${dot} `;
 }
 export function toolHeader(tool: string, summary: string, theme: ToolTheme, prefix = "", trailing = "", summaryColor: "accent" | "text" = "accent"): string {
@@ -361,16 +363,16 @@ function nonNegativeLimit(value: number | undefined, fallback: number): number {
 	return value !== undefined && Number.isFinite(value) && value >= 0 ? Math.floor(value) : fallback;
 }
 function detailHintParts(expanded: boolean, hasMore: boolean, options: DetailHintOptions): string[] {
-	const parts = [`${options.expandKey ?? "ctrl+o"} ${expanded ? "to collapse" : "to toggle"}`];
+	const parts = [`${options.expandKey ?? "ctrl+o"} ${expanded ? "to collapse" : "to expand"}`];
 	if (expanded && (hasMore || options.extraToolOutputExpanded)) parts.push(`${options.detailKey ?? "ctrl+shift+o"} ${options.extraToolOutputExpanded ? "less detail" : "more detail"}`);
 	return parts;
 }
 export function toolOutputDetailHint(theme: ToolTheme | undefined, expanded: boolean, hasMore = false, options: DetailHintOptions = {}): string {
-	const hint = `(${detailHintParts(expanded, hasMore, options).join(" • ")})`;
+	const hint = `(${detailHintParts(expanded, hasMore, options).join(" · ")})`;
 	return ` ${theme ? theme.fg("dim", hint) : hint}`;
 }
 export function inlineDetailHint(expanded: boolean, hasMore = false, options: DetailHintOptions = {}): string {
-	return detailHintParts(expanded, hasMore, options).map((part) => ` • ${part}`).join("");
+	return detailHintParts(expanded, hasMore, options).map((part) => ` · ${part}`).join("");
 }
 export function buildPreviewText(
 	lines: readonly string[], expanded: boolean, theme: ToolTheme, fallbackCollapsed = 8,
@@ -387,7 +389,7 @@ export function buildPreviewText(
 	const remaining = Math.max(0, totalLineCount - limit);
 	if (remaining > 0 && options.showTruncationHints !== false) shown.push(theme.fg("muted", `... (${remaining} more lines${inlineDetailHint(expanded, true, options)})`));
 	if (expanded && totalLineCount > maxLines && options.showTruncationHints !== false) {
-		shown.push(theme.fg("warning", `(display capped at ${maxLines} lines • ${options.detailKey ?? "ctrl+shift+o"} ${options.extraToolOutputExpanded ? "less detail" : "more detail"})`));
+		shown.push(theme.fg("warning", `(display capped at ${maxLines} lines · ${options.detailKey ?? "ctrl+shift+o"} ${options.extraToolOutputExpanded ? "less detail" : "more detail"})`));
 	}
 	return shown.join("\n");
 }

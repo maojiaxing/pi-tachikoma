@@ -5,7 +5,7 @@
  * thinking level on the right end of the input box's top border, like a box
  * label embedded in the rule itself:
  *
- *   ───────────────────────────────── 296k (59%) • deepseek-v4-pro • high ──
+ *   ───────────────────────────────── deepseek-v4-pro (max) • 296k (59%) ──
  *   > your prompt
  *
  * No extra rows, no progress bar. The extension patches
@@ -82,17 +82,17 @@ function buildUsageText(usage: ContextUsage | undefined, theme: Theme): string {
 	);
 }
 
-/** "deepseek-v4-pro • high", "deepseek-v4-pro • thinking off", or "gpt-4o" — or "" when no model. */
+/** "deepseek-v4-pro (high)", "deepseek-v4-pro (thinking off)", or "gpt-4o" — or "" when no model. */
 function formatModelInfo(model: MeterModelInfo | undefined, thinkingLevel: string | undefined): string {
 	if (!model) return "";
 	if (!model.reasoning) return model.id;
 	const level = thinkingLevel || "off";
-	return level === "off" ? `${model.id} • thinking off` : `${model.id} • ${level}`;
+	return level === "off" ? `${model.id} (thinking off)` : `${model.id} (${level})`;
 }
 
 /**
  * Returns candidate right-hand labels in preference order:
- * 1. "296k (59%) • deepseek-v4-pro • high"
+ * 1. "deepseek-v4-pro (high) • 296k (59%)"
  * 2. "296k (59%)" (graceful fallback on narrow terminals)
  * Or model-only when usage is unknown/zero and a model is active.
  */
@@ -106,7 +106,7 @@ function buildMeterCandidates(
 	const modelText = formatModelInfo(model, thinkingLevel);
 	const candidates: string[] = [];
 	if (usageText && modelText) {
-		candidates.push(`${usageText}${dimText(theme, ` • ${modelText}`)}`);
+		candidates.push(`${dimText(theme, `${modelText} • `)}${usageText}`);
 		candidates.push(usageText);
 	} else if (usageText) {
 		candidates.push(usageText);

@@ -166,11 +166,11 @@ test("renderers include word backgrounds, stripes for unpaired changes, context,
 
 test("diff summaries/rules/hints and max line numbers handle large diffs and responsive metadata", () => {
 	assert.equal(stripAnsi(summarizeDiff(2, 3, palette)), "+2 -3"); assert.equal(stripAnsi(summarizeDiff(0, 0, palette)), "no changes");
-	assert.equal(stripAnsi(diffSummaryWithMeta(1, 0, 1, "split", palette)), "+1 • 1 hunk • split");
-	assert.equal(stripAnsi(diffSummaryWithMeta(0, 2, 2, "", palette)), "-2 • 2 hunks");
+	assert.equal(stripAnsi(diffSummaryWithMeta(1, 0, 1, "split", palette)), "+1 · 1 hunk · split");
+	assert.equal(stripAnsi(diffSummaryWithMeta(0, 2, 2, "", palette)), "-2 · 2 hunks");
 	assert.equal(visibleWidth(diffRule(35, palette)), 35); assert.equal(visibleWidth(diffRule(-1, palette)), 0);
 	for (const width of [0, 1, 5, 20, 80, 200]) assert.ok(visibleWidth(collapsedDiffHint(1234, 3, width)) <= width);
-	assert.match(collapsedDiffHint(2, 1, 200, "alt+o to toggle"), /alt\+o to toggle/);
+	assert.match(collapsedDiffHint(2, 1, 200, "alt+o to expand"), /alt\+o to expand/);
 	const lines = Array.from({ length: 150_000 }, (_, index) => ({ type: "ctx" as const, oldNum: index + 1, newNum: index + 100, content: "" }));
 	assert.equal(maxLineNumber(lines), 150_099); assert.equal(maxLineNumber([]), 0);
 });

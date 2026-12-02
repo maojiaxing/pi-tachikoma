@@ -253,16 +253,16 @@ export function diffSummaryWithMeta(added: number, removed: number, hunks: numbe
 	const extras: string[] = [];
 	if (hunks > 0) extras.push(`${palette.fgDim}${hunks} hunk${hunks === 1 ? "" : "s"}${TRANSPARENT_RESET}`);
 	if (mode) extras.push(`${palette.fgDim}${mode}${TRANSPARENT_RESET}`);
-	const separator = ` ${palette.fgDim}•${TRANSPARENT_RESET} `;
+	const separator = ` ${palette.fgDim}·${TRANSPARENT_RESET} `;
 	return summarizeDiff(added, removed, palette) + (extras.length ? separator + extras.join(separator) : "");
 }
 
-export function collapsedDiffHint(remainingLines: number, hiddenHunks: number, width = termWidth(), toggleHint = "ctrl+o to toggle"): string {
+export function collapsedDiffHint(remainingLines: number, hiddenHunks: number, width = termWidth(), toggleHint = "ctrl+o to expand"): string {
 	const ceiling = validWidth(width);
 	const candidates = [
-		`… (${remainingLines} more diff lines${hiddenHunks > 0 ? ` • ${hiddenHunks} more hunks` : ""}${toggleHint ? ` • ${toggleHint}` : ""})`,
-		`… (${remainingLines} more lines${hiddenHunks > 0 ? ` • ${hiddenHunks} hunks` : ""})`,
-		`… (+${remainingLines}${hiddenHunks > 0 ? ` • +${hiddenHunks}h` : ""})`, "…",
+		`… (${remainingLines} more diff lines${hiddenHunks > 0 ? ` · ${hiddenHunks} more hunks` : ""}${toggleHint ? ` · ${toggleHint}` : ""})`,
+		`… (${remainingLines} more lines${hiddenHunks > 0 ? ` · ${hiddenHunks} hunks` : ""})`,
+		`… (+${remainingLines}${hiddenHunks > 0 ? ` · +${hiddenHunks}h` : ""})`, "…",
 	];
 	return candidates.find((candidate) => visibleWidth(candidate) <= ceiling) ?? truncateToWidth("…", ceiling, "");
 }

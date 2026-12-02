@@ -195,6 +195,8 @@ test("WF-02/06: dialog Activity pairs calls/results and separate Outcome/Workspa
 });
 
 test("Unicode and ASCII dialog glyphs retain different inline/filter semantics and safe ASCII chrome", () => {
+	assert.deepEqual(UNICODE_DIALOG_GLYPHS.running, ["●", " "]);
+	assert.equal(UNICODE_DIALOG_GLYPHS.queued, "◌");
 	assert.notEqual(UNICODE_DIALOG_GLYPHS.queued, UNICODE_DIALOG_GLYPHS.running[0]);
 	assert.notEqual(UNICODE_DIALOG_GLYPHS.skipped, UNICODE_DIALOG_GLYPHS.failed);
 	assert.ok(Object.values(ASCII_DIALOG_GLYPHS).flat().every((value) => /^[\x20-\x7e]+$/.test(value)));

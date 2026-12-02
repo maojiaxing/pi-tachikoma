@@ -84,7 +84,7 @@ test("pending, partial completion, failure and cancellation remain distinct", ()
 	const rows = [new ToolRow("read", {}, "pending"), new ToolRow("bash"), new ToolRow("grep", {}, "error"), new ToolRow("ls", {}, "cancelled")];
 	const snapshot = { workInFlight: true };
 	assert.deepEqual(countToolStatuses(rows, snapshot), { pending: 1, success: 1, error: 1, cancelled: 1 });
-	assert.equal(stripAnsi(formatToolGroupCounts(rows, snapshot)), "1 running • 1 done • 1 failed • 1 cancelled");
+	assert.equal(stripAnsi(formatToolGroupCounts(rows, snapshot)), "1 running · 1 done · 1 failed · 1 cancelled");
 	assert.equal(getToolGroupOverallStatus(rows, snapshot), "error");
 	rows[2].setStatus("success");
 	assert.equal(getToolGroupOverallStatus(rows, snapshot), "pending");
@@ -128,8 +128,8 @@ test("consecutive rows join a group with stable object identity and injected hov
 	assert.equal(calls.length, 6);
 	assert.equal(first.invalidated, 0, "group insertion does not rerender every child");
 	const renderedGroup = group.render(120);
-	assert.match(visible(renderedGroup)[0], /^ ● Read 1 file, listed 1 directory \(ctrl\+o to toggle\)$/);
-	assert.ok(renderedGroup.some((line) => line.includes("\x1b[90m(ctrl+o to toggle)")), "toggle hint is dimmed gray");
+	assert.match(visible(renderedGroup)[0], /^ ● Read 1 file, listed 1 directory \(ctrl\+o to expand\)$/);
+	assert.ok(renderedGroup.some((line) => line.includes("\x1b[90m(ctrl+o to expand)")), "expand hint is dimmed gray");
 	manager.dispose();
 	assert.deepEqual(parent.children, [first, second, separator]);
 });
@@ -328,7 +328,7 @@ test("compact, expanded and branched helpers retain labels, metadata and literal
 	assert.match(stripAnsi(branched[0]), /^   ├ ● Read a\.ts$/);
 	assert.equal(branched[2], image);
 	const counts = stripAnsi(getCollapsedToolEntryLine({ tools: [row, new ToolRow("read", { path: "a.ts" }, "error")], name: "read", subject: "a.ts" }, 100));
-	assert.match(counts, /×2 • 1 done • 1 failed/);
+	assert.match(counts, /×2 · 1 done · 1 failed/);
 });
 
 test("handleMouse has the exact Pi 1.6.1 return type and toggles on a single primary click", () => {

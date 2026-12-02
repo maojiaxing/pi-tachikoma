@@ -3,12 +3,12 @@ import type { Theme } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import type { AgentState, AgentView } from "../../contracts.ts";
 
-const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+const STATUS_RUNNING_ANSI = "\x1b[38;2;255;255;255m"; // #FFFFFF
 const STATUS_SUCCESS_ANSI = "\x1b[38;2;22;163;74m"; // #16A34A
 const STATUS_ERROR_ANSI = "\x1b[38;2;255;107;128m"; // #FF6B80
 
 export function stateGlyph(state: AgentState, frame: number, theme: Theme): string {
-	if (state === "starting" || state === "running") return theme.fg("accent", SPINNER_FRAMES[frame % SPINNER_FRAMES.length]);
+	if (state === "starting" || state === "running") return Math.abs(Math.trunc(frame)) % 2 === 0 ? `${STATUS_RUNNING_ANSI}●\x1b[39m` : " ";
 	if (state === "idle") return theme.fg("muted", "◌");
 	if (state === "interrupted") return theme.fg("warning", "⏸");
 	if (state === "completed") return `${STATUS_SUCCESS_ANSI}✔\x1b[39m`;
@@ -25,14 +25,15 @@ export function formatDuration(durationMs: number): string {
 }
 
 export function formatTokens(tokenCount: number): string {
+	if (tokenCount >= 1_000_000) return `${(tokenCount / 1_000_000).toFixed(1)}M`;
 	if (tokenCount < 1000) return String(tokenCount);
 	return `${(tokenCount / 1000).toFixed(tokenCount < 100_000 ? 1 : 0)}k`;
 }
 
-/** Counts in Claude Code's wording, leaving out what is zero or unknown: `12 tool uses`, `18.4k tokens`, `42s`. */
+/** Counts leaving out what is zero or unknown: `12 tool calls`, `18.4k tokens`, `42s`. */
 export function usageParts(usage: { toolCount?: number; tokenCount?: number; durationMs?: number }): string[] {
 	const parts: string[] = [];
-	if (usage.toolCount) parts.push(`${usage.toolCount} tool use${usage.toolCount === 1 ? "" : "s"}`);
+	if (usage.toolCount) parts.push(`${usage.toolCount} tool call${usage.toolCount === 1 ? "" : "s"}`);
 	if (usage.tokenCount) parts.push(`${formatTokens(usage.tokenCount)} tokens`);
 	if (usage.durationMs !== undefined) parts.push(formatDuration(usage.durationMs));
 	return parts;

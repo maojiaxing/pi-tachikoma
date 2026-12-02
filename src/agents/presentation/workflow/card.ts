@@ -5,13 +5,15 @@ import type { WorkflowRecord } from "../../core/workflow/run-record.ts";
 import { renderWorktreeBadge, renderWorktreeCompletionNotice } from "../worktree/details.ts";
 import type { WorkflowAgentView, WorkflowSelectionValue, WorkflowView } from "./view-model.ts";
 
+const STATUS_RUNNING_ANSI = "\x1b[38;2;255;255;255m"; // #FFFFFF
+
 export const WORKFLOW_TICK_MS = 1000;
 export const WORKFLOW_ENTRY_TYPE = "pi-cockpit:workflow-entry";
 export interface WorkflowEntryData {
 	readonly runId: string;
 	readonly record: WorkflowRecord;
 }
-export type WorkflowCardColor = "success" | "error" | "warning" | "dim" | "muted" | "toolTitle" | "accent";
+export type WorkflowCardColor = "running" | "success" | "error" | "warning" | "dim" | "muted" | "toolTitle" | "accent";
 export interface WorkflowCardSegment {
 	text: string;
 	color?: WorkflowCardColor;
@@ -26,12 +28,15 @@ export interface WorkflowCardOptions {
 	showToolTitle?: boolean;
 	/** Raises the finite tree/log limits, never reads transcripts or expands schema results. */
 	expanded?: boolean;
+	/** Animation frame for blinking running indicators; even frames show the dot, odd frames hide it. */
+	frame?: number;
 }
 export interface WorkflowGlyphs {
 	pointer: string;
 	tick: string;
 	cross: string;
 	running: string;
+	queued: string;
 	groupTop: string;
 	groupMid: string;
 	groupBottom: string;
@@ -39,15 +44,16 @@ export interface WorkflowGlyphs {
 	branch: string;
 	lastBranch: string;
 	log: string;
+	logBranch: string;
 	warning: string;
 }
 export const UNICODE_GLYPHS: Readonly<WorkflowGlyphs> = Object.freeze({
-	pointer: "▸", tick: "✔", cross: "✘", running: "⟳", groupTop: "╭─", groupMid: "├─", groupBottom: "╰─",
-	vertical: "│", branch: "├─", lastBranch: "└─", log: "⎿", warning: "⚠",
+	pointer: "▸", tick: "✔", cross: "✘", running: "●", queued: "◌", groupTop: "╭─", groupMid: "├─", groupBottom: "╰─",
+	vertical: "│", branch: "├─", lastBranch: "└─", log: "└", logBranch: "├", warning: "⚠",
 });
 export const ASCII_GLYPHS: Readonly<WorkflowGlyphs> = Object.freeze({
-	pointer: ">", tick: "+", cross: "x", running: "*", groupTop: ",-", groupMid: "|-", groupBottom: "`-",
-	vertical: "|", branch: "|-", lastBranch: "`-", log: "\\", warning: "!",
+	pointer: ">", tick: "+", cross: "x", running: "*", queued: ".", groupTop: ",-", groupMid: "|-", groupBottom: "`-",
+	vertical: "|", branch: "|-", lastBranch: "`-", log: "\\", logBranch: "|", warning: "!",
 });
 
 export function formatCompactTokens(count: number): string {
@@ -88,11 +94,12 @@ export function workflowAgentStats(agent: WorkflowAgentView): string[] {
 	if (!agent.replayed && agent.timing.pausedMs !== undefined && agent.timing.pausedMs > 0) parts.push("paused " + formatWorkflowDuration(agent.timing.pausedMs));
 	return parts.map(safeText);
 }
-function rowGlyph(agent: WorkflowAgentView, glyphs: Readonly<WorkflowGlyphs>): WorkflowCardSegment {
+function rowGlyph(agent: WorkflowAgentView, glyphs: Readonly<WorkflowGlyphs>, frame: number): WorkflowCardSegment {
 	// Inline semantics deliberately follow raw execution state, unlike dialog filter glyphs.
 	if (agent.state === "completed" || agent.state === "replayed") return { text: glyphs.tick, color: "success" };
 	if (agent.state === "failed" || agent.state === "stopped") return { text: glyphs.cross, color: "error" };
-	return { text: glyphs.running };
+	if (agent.state === "queued") return { text: glyphs.queued, color: "dim" };
+	return Math.abs(Math.trunc(frame)) % 2 === 0 ? { text: glyphs.running, color: "running" } : { text: " " };
 }
 function cardWidth(width: number | undefined): number {
 	return width === undefined || !Number.isFinite(width) ? 80 : Math.max(1, Math.floor(width));
@@ -117,6 +124,7 @@ export function layoutWorkflowCard(view: WorkflowView, options: WorkflowCardOpti
 	const separator = ascii ? " | " : " · ";
 	const width = cardWidth(options.width);
 	const expanded = options.expanded === true;
+	const frame = options.frame ?? 0;
 	const lines: WorkflowCardLine[] = [];
 	const add = (line: WorkflowCardLine): void => { lines.push(clampLine(line, width, ascii)); };
 	const dim = (text: string): WorkflowCardSegment => ({ text, color: "dim" });
@@ -154,7 +162,7 @@ export function layoutWorkflowCard(view: WorkflowView, options: WorkflowCardOpti
 			shownAgents++;
 			const label = safeText(agent.label);
 			const tail = [agent.statusLabel, ...workflowAgentStats(agent)];
-			const row: WorkflowCardLine = [{ text: "  " }, dim(rail + (index === children.length - 1 ? glyphs.lastBranch : glyphs.branch) + " "), rowGlyph(agent, glyphs),
+			const row: WorkflowCardLine = [{ text: "  " }, dim(rail + (index === children.length - 1 ? glyphs.lastBranch : glyphs.branch) + " "), rowGlyph(agent, glyphs, frame),
 				{ text: " " + label + " ".repeat(Math.max(0, labelColumn - visibleWidth(label))) }];
 			let rowWidth = row.reduce((sum, part) => sum + visibleWidth(part.text), 0);
 			for (const part of tail) {
@@ -190,7 +198,11 @@ export function layoutWorkflowCard(view: WorkflowView, options: WorkflowCardOpti
 		for (const part of parts.slice(0, logLines)) messages.push(safeText(part));
 	}
 	if (view.logs.length > latest.length || messages.length > logLines) add([dim("  Earlier logs omitted")]);
-	for (const message of messages.slice(-logLines)) add([dim("  " + glyphs.log + "  " + message)]);
+	const shownLogs = messages.slice(-logLines);
+	shownLogs.forEach((message, index) => {
+		const prefix = index === shownLogs.length - 1 ? glyphs.log : glyphs.logBranch;
+		add([dim("  " + prefix + "  " + message)]);
+	});
 	if (view.error) add([{ text: "  " + view.error, color: "error" }]);
 	if (view.scale.warning) {
 		add([{ text: "  " + glyphs.warning + " Large workflow" + separator + view.scale.scheduledAgents + " agents (limit " + view.scale.agentCap + ")", color: "warning" }]);
@@ -207,6 +219,7 @@ export function plainWorkflowCardLines(lines: readonly WorkflowCardLine[]): stri
 export function styleWorkflowCardLines(lines: readonly WorkflowCardLine[], theme: WorkflowCardTheme): string[] {
 	return lines.map((line) => line.map((segment) => {
 		const text = segment.bold ? theme.bold(segment.text) : segment.text;
+		if (segment.color === "running") return `${STATUS_RUNNING_ANSI}${text}\x1b[39m`;
 		return segment.color ? theme.fg(segment.color, text) : text;
 	}).join(""));
 }

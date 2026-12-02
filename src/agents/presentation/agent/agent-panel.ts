@@ -66,7 +66,7 @@ export function renderAgentPanel(view: PanelView, theme: Theme, width: number): 
 		const cursor = view.focused && agent.id === view.selectedId ? theme.fg("accent", "❯ ") : "  ";
 		const indent = agent.parentId && rows.some((row) => row.id === agent.parentId) ? "└ " : "";
 		const hidden = agent.descendantCount && !rows.some((row) => row.parentId === agent.id) ? theme.fg("dim", ` (+${agent.descendantCount})`) : "";
-		const name = padToWidth(`${indent}${agent.name}`, NAME_COLUMN_WIDTH);
+		const name = padToWidth(`${indent ? theme.fg("dim", indent) : ""}${agent.name}`, NAME_COLUMN_WIDTH);
 		const badge = agent.worktree ? renderWorktreeBadge(buildWorktreeView(agent.worktree)) : "";
 		lines.push(`${cursor}${stateGlyph(agent.state, view.frame, theme)} ${name}${badge ? ` ${theme.fg("dim", badge)}` : ""} ${theme.fg("dim", describe(agent, view.now))}${hidden}`);
 	}

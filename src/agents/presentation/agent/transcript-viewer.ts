@@ -55,7 +55,7 @@ export function transcriptLines(messages: readonly unknown[], theme: Theme, widt
 		} else if (message.role === "assistant" && Array.isArray(message.content)) {
 			for (const part of message.content.filter(isRecord)) {
 				if (part.type === "text" && typeof part.text === "string" && part.text.trim()) block("● ", part.text);
-				else if (part.type === "toolCall" && typeof part.name === "string") lines.push(theme.fg("dim", `  ⎿ ${part.name}${toolSubject(part.arguments)}`));
+				else if (part.type === "toolCall" && typeof part.name === "string") lines.push(theme.fg("dim", `  └ ${part.name}${toolSubject(part.arguments)}`));
 			}
 			if (message.stopReason === "error" && typeof message.errorMessage === "string") block(theme.fg("error", "✗ "), message.errorMessage);
 		} else if (message.role === "toolResult" && message.isError === true && typeof message.toolName === "string") {

@@ -137,23 +137,23 @@ try {
 		await shows(/PARENT_FOREGROUND_DONE/, "the answer after the waited-for agent");
 		assert.equal(jobs.get("fg"), 2, "one child turn before read and one after its result");
 		let text = await screen("an agent the model waited for");
-		assert.match(text, /Explore\(Inspect notes\)/);
-		assert.match(text, /⎿ Done \(1 tool use · [\d.]+k? tokens · \d+s\)/);
+		assert.match(text, /Explore Inspect notes/);
+		assert.match(text, /└ Done · 1 tool call · [\d.]+[kM]? tokens · \d+s/);
 		assert.doesNotMatch(text, /run_in_background|FIXTURE_JOB:fg/, "the call is a card, not its JSON arguments");
-		passed.push("a waited-for Agent call is one card: type(description), then Done with its counts");
+		passed.push("a waited-for Agent call is one card: type description, then Done with its counts");
 
 		const beforeBackground = parentRequests;
 		await prompt("BACKGROUND");
 		await waitUntil(() => jobs.get("bg") === 1, "the background agent's request");
 		await shows(/Running in the background \(↓ to manage\)/, "the background card");
 		text = await screen("a background agent while it runs");
-		assert.match(text, /Agent\(Survey code\) @surveyor/);
+		assert.match(text, /Agent Survey code @surveyor/);
 		assert.match(text, /surveyor general-purpose · Survey code/, "a separate agent row, not the call heading, names the running agent");
 		gates.get("bg")!.release();
-		await shows(/Agent "surveyor" completed \(/, "the result notice");
+		await shows(/Agent surveyor · completed/, "the result notice");
 		await waitUntil(() => parentRequests >= beforeBackground + 3, "the parent's turn for the result");
 		text = await screen("a background agent's result");
-		assert.match(text, /✔ Agent "surveyor" completed \([\d.]+k? tokens · \d+s\)/);
+		assert.match(text, /● Agent surveyor · completed[\s\S]*└ [\d.]+[kM]? tokens · \d+s/);
 		assert.doesNotMatch(text, /To continue its work, send it a message/, "the collapsed notice holds no result text");
 		passed.push("a background Agent call says where it runs, and its result arrives as a one-line notice that wakes the parent");
 
@@ -172,13 +172,13 @@ try {
 		await waitUntil(() => jobs.get("wf") === 2, "both workflow agents' requests", 30_000, () => terminal.screen(NAME, 0));
 		await shows(/audit 0\/2 agents · [^\n]* · running/, "the live Workflow card's header and counter");
 		text = await screen("a workflow launch");
-		assert.match(text, /Workflow\(audit\)/);
+		assert.match(text, /Workflow audit/);
 		assert.doesNotMatch(text, /export const meta/, "the call is a card, not its script");
 		assert.match(text, /Check · 0\/2/);
 		assert.match(text, /a · Running/); assert.match(text, /b · Running/);
 		assert.match(text, /audit · running · 0\/2 agents · [^\n]*tokens · \/workflows/, "a separate status line points to the inspector");
 		gates.get("wf")!.release();
-		await shows(/Workflow "audit" completed \(2 agents · /, "the workflow's result notice");
+		await shows(/Workflow audit · completed/, "the workflow's result notice");
 		text = await screen("a workflow's result");
 		assert.match(text, /audit 2\/2 agents · [^\n]* · done/);
 		await terminal.send(NAME, "/workflows");
@@ -199,7 +199,7 @@ try {
 		await terminal.keys(NAME, "esc");
 		await shows(/Phases 1\/1[^\n]*Agents 1\/2 · all/, "return to the phase overview");
 		await terminal.keys(NAME, "esc");
-		await waitUntil(async () => { const frame = await screen(); return !frame.includes("Phases 1/1") && frame.includes('Workflow "audit" completed'); }, "return to the parent conversation");
+		await waitUntil(async () => { const frame = await screen(); return !frame.includes("Phases 1/1") && frame.includes("Workflow audit · completed"); }, "return to the parent conversation");
 		assert.equal(jobs.get("bg"), 1); assert.equal(jobs.get("wf"), 2);
 		passed.push("one live Workflow card, one result notice, a two-column inspector and a full conversation with keyboard return");
 		assert.deepEqual(requestErrors, []);

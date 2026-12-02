@@ -31,11 +31,11 @@ export interface WorkflowDialogGlyphs {
 export const UNICODE_DIALOG_GLYPHS: WorkflowDialogGlyphs = {
 	topLeft: "╭", topRight: "╮", bottomLeft: "╰", bottomRight: "╯", topJoin: "┬", bottomJoin: "┴", horizontal: "─", vertical: "│",
 	cursor: "❯", done: "✔", failed: "✗", queued: "◌", blocked: "!", skipped: "–", interrupted: "■",
-	running: ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"],
+	running: ["●", " "],
 };
 export const ASCII_DIALOG_GLYPHS: WorkflowDialogGlyphs = {
 	topLeft: "+", topRight: "+", bottomLeft: "+", bottomRight: "+", topJoin: "+", bottomJoin: "+", horizontal: "-", vertical: "|",
-	cursor: ">", done: "v", failed: "x", queued: ".", blocked: "!", skipped: "-", interrupted: "#", running: ["|", "/", "-", "\\"],
+	cursor: ">", done: "v", failed: "x", queued: ".", blocked: "!", skipped: "-", interrupted: "#", running: ["*", " "],
 };
 
 export function workflowDialogBodyRows(terminalRows: number): number {
@@ -86,7 +86,7 @@ function wrapped(text: string, width: number): string[] {
 }
 function glyph(agent: WorkflowAgentView, set: WorkflowDialogGlyphs, frame: number): WorkflowCardSegment {
 	const text = agent.status === "running" ? set.running[frame % set.running.length] : set[agent.status === "done" ? "done" : agent.status];
-	return { text, color: agent.status === "failed" ? "error" : agent.status === "done" ? "success" : ["blocked", "interrupted", "skipped"].includes(agent.status) ? "warning" : "dim" };
+	return { text, color: agent.status === "failed" ? "error" : agent.status === "done" ? "success" : agent.status === "running" ? "running" : ["blocked", "interrupted", "skipped"].includes(agent.status) ? "warning" : "dim" };
 }
 function phaseLine(phase: WorkflowPhaseView, selected: boolean, set: WorkflowDialogGlyphs): WorkflowCardLine {
 	return [{ text: selected ? set.cursor + " " : "  ", color: "accent" }, { text: phase.title, bold: selected },
@@ -115,7 +115,7 @@ export function workflowAgentDetailLines(input: WorkflowDialogInput, contentWidt
 	if (agent.blockedReason) lines.push(...wrapped(`Blocked: ${agent.blockedReason}`, width).map((value) => line(value, "warning")));
 	if (agent.attempts !== undefined && agent.attempts > 1) lines.push(line(`Attempt ${agent.attempts} · retry ${agent.attempts - 1}`, "dim"));
 	if (agent.replayed) lines.push(line("Replayed · from resume journal", "dim"));
-	const section = (title: string, text: string, collapsedRows: number, color?: WorkflowCardSegment["color"]): void => {
+	const section = (title: string, text: string, collapsedRows: number, color: WorkflowCardSegment["color"] = "dim"): void => {
 		lines.push(line(""), line(title, "accent", true));
 		const rows = wrapped(text, width);
 		const shown = input.state.expanded ? rows : rows.slice(0, collapsedRows);

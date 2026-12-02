@@ -155,12 +155,26 @@ test("the seven built-in names return display renderers through Pi's official To
 	const defaultBash = defaultFx.select("bash");
 	const trimDefault = (component: Component, width = 120): string => defaultFx.plain(component, width).split("\n").map((line) => line.trimEnd()).join("\n");
 	const paddedResult = defaultBash.renderResult!(result([{ type: "text", text: "line 1\nline 2\nline 3\nline 4\nline 5" }]), { expanded: false, isPartial: false }, defaultFx.theme, defaultFx.context({ command: "git status" }, { outputPad: 1, expanded: false }));
-	assert.match(trimDefault(paddedResult), /^   └ line 1\n     line 2\n     line 3\n     … \+2 lines \(ctrl\+o to toggle\)$/);
+	assert.match(trimDefault(paddedResult), /^   └ line 1\n     line 2\n     line 3\n     … \+2 lines \(ctrl\+o to expand\)$/);
 	const emptyResult = defaultBash.renderResult!(result([{ type: "text", text: "" }]), { expanded: false, isPartial: false }, defaultFx.theme, defaultFx.context({ command: "npm run typecheck" }, { outputPad: 1, expanded: false }));
 	assert.match(trimDefault(emptyResult), /^   └ Done$/);
 	const errResult = defaultBash.renderResult!(result([{ type: "text", text: "FAIL a.ts\nFAIL b.ts\nFAIL c.ts\nFAIL d.ts\nCommand exited with code 1" }], undefined, true),
 		{ expanded: false, isPartial: false }, defaultFx.theme, defaultFx.context({ command: "npm test" }, { outputPad: 1, expanded: false, isError: true }));
-	assert.match(trimDefault(errResult), /^   └ Exit 1\n     FAIL a\.ts\n     FAIL b\.ts\n     FAIL c\.ts\n     … \+1 lines \(ctrl\+o to toggle\)$/);
+	assert.match(trimDefault(errResult), /^   └ Exit 1\n     FAIL a\.ts\n     FAIL b\.ts\n     FAIL c\.ts\n     … \+1 lines \(ctrl\+o to expand\)$/);
+	const dimFx = await fixture(t, undefined, { bashOutputMode: "opencode", bashCommandPreviewLines: 2 });
+	const dimTheme = { fg: (color: string, text: string) => `<${color}>${text}</${color}>`, bold: (text: string) => text } as unknown as Theme;
+	const dimBash = dimFx.select("bash");
+	const dimBashCall = dimBash.renderCall!({ command: "echo hi\necho bye" }, dimTheme, dimFx.context({ command: "echo hi\necho bye" }, { outputPad: 1, expanded: true })).render(120).join("\n");
+	assert.ok(dimBashCall.includes("<dim>echo hi</dim>"), "expanded bash command preview lines stay dimmed");
+	const dimBashResult = dimBash.renderResult!(result([{ type: "text", text: "stdout 1\nstdout 2" }]), { expanded: true, isPartial: false }, dimTheme, dimFx.context({ command: "echo hi" }, { outputPad: 1, expanded: true })).render(120).join("\n");
+	assert.ok(dimBashResult.includes("<dim>stdout 1</dim>") && dimBashResult.includes("<dim>stdout 2</dim>"), "expanded bash output lines stay dimmed");
+	const dimGeneric = dimFx.select("late_tool").renderResult!(result([{ type: "text", text: "detail 1\ndetail 2" }]), { expanded: true, isPartial: false }, dimTheme, dimFx.context({}, { expanded: true })).render(120).join("\n");
+	assert.ok(dimGeneric.includes("<dim>detail 1</dim>") && dimGeneric.includes("<dim>detail 2</dim>"), "expanded generic tool lines stay dimmed");
+	const dimMcp = dimFx.select("mcp__docs__search").renderResult!(result([{ type: "text", text: "hit 1\nhit 2" }]), { expanded: true, isPartial: false }, dimTheme, dimFx.context({}, { expanded: true })).render(120).join("\n");
+	assert.ok(dimMcp.includes("<dim>hit 1</dim>") && dimMcp.includes("<dim>hit 2</dim>"), "expanded MCP lines stay dimmed");
+	const dimCm = dimFx.select("codemode").renderResult!(result([{ type: "text", text: "Script completed\nWall time 0.5 seconds\nOutput:\n" }, { type: "text", text: "cm line 1\ncm line 2" }], { calls: [] }),
+		{ expanded: true, isPartial: false }, dimTheme, dimFx.context({}, { expanded: true })).render(120).join("\n");
+	assert.ok(dimCm.includes("<dim>cm line 1</dim>") && dimCm.includes("<dim>cm line 2</dim>"), "expanded codemode output lines stay dimmed");
 
 	const cmRenderer = f.select("codemode");
 	const cmState: Record<string, unknown> = {};
@@ -179,7 +193,7 @@ test("the seven built-in names return display renderers through Pi's official To
 	const cmCollapsed = trimLines(cmRenderer.renderResult!(cmPayload, { expanded: false, isPartial: false }, f.theme, f.context({}, { outputPad: 1, expanded: false, state: cmState })));
 	assert.match(cmCollapsed, /├ ● read src\/index\.ts 12ms/);
 	assert.match(cmCollapsed, /├ ● bash git status 48ms$/m);
-	assert.match(cmCollapsed, /└ 2 lines output \(ctrl\+o to toggle\)$/);
+	assert.match(cmCollapsed, /└ 2 lines output \(ctrl\+o to expand\)$/);
 	assert.doesNotMatch(cmCollapsed, /hidden output line|Script completed/, "collapsed codemode lists only executed calls and output line count");
 	const cmHeaderWithStats = cmRenderer.renderCall!({ code: "await tools.read({ path: 'a.ts' });", displaySummary: "批量读取并检索配置" }, f.theme, f.context({ code: "await tools.read({ path: 'a.ts' });", displaySummary: "批量读取并检索配置" }, { outputPad: 1, expanded: false, state: cmState }));
 	assert.match(trimLines(cmHeaderWithStats), /^ ● Codemode 批量读取并检索配置 \(2 calls · 1\.2s\)$/);

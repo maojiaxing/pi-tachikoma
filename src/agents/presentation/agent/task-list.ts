@@ -26,7 +26,7 @@ export class TaskList {
 	render(width: number): string[] {
 		const snapshot = this.options.snapshot();
 		const task = snapshot.tasks?.[this.selected];
-		const body = this.expanded && task ? [`#${task.id} ${task.subject}`, ...wrapText(task.description, Math.max(1, width - 2))] : taskLines(snapshot, Math.max(1, width - 2), task?.id);
+		const body = this.expanded && task ? [`#${task.id} ${task.subject}`, ...wrapText(task.description, Math.max(1, width - 2)).map((line) => this.options.theme.fg("dim", line))] : taskLines(snapshot, Math.max(1, width - 2), task?.id);
 		return [this.options.theme.fg("accent", "Shared tasks"), ...body, this.options.theme.fg("dim", "↑↓ select · ⏎ details · esc back")].map((line) => truncateToWidth(line, width));
 	}
 }

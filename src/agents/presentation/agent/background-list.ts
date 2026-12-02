@@ -58,7 +58,11 @@ export function renderBackgroundList(snapshot: SuiteSnapshot, selectedId: string
 			lines.push(`${cursor}${stateGlyph(agent.state, frame, theme)} ${padToWidth(agent.name, NAME_COLUMN_WIDTH)} ${badge}${badge ? " · " : ""}${theme.fg("dim", `${describe(agent)} · ${metrics}`)}`);
 		} else {
 			const run = item.workflow;
-			lines.push(`${cursor}${theme.fg(run.state === "failed" ? "error" : "accent", "▸")} ${padToWidth(run.name, NAME_COLUMN_WIDTH)} ${theme.fg("dim", `workflow · ${run.state} · ${run.counts.done}/${run.counts.total} agents · ${formatCompactTokens(run.tokenCount)} tokens · ${formatWorkflowDuration(run.timing.activeMs ?? run.timing.elapsedMs)}`)}`);
+			const workflowState = run.state === "running" || run.state === "stopping" ? "running"
+				: run.state === "paused" ? "interrupted"
+					: run.state === "completed" ? "completed"
+						: run.state === "failed" ? "failed" : "stopped";
+			lines.push(`${cursor}${stateGlyph(workflowState, frame, theme)} ${padToWidth(run.name, NAME_COLUMN_WIDTH)} ${theme.fg("dim", `workflow · ${run.state} · ${run.counts.done}/${run.counts.total} agents · ${formatCompactTokens(run.tokenCount)} tokens · ${formatWorkflowDuration(run.timing.activeMs ?? run.timing.elapsedMs)}`)}`);
 		}
 	}
 	const selected = entries.find((item) => item.id === selectedId);

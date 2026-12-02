@@ -13,7 +13,7 @@ import { initialWorkflowDialogState } from "./workflow/dialog-state.ts";
 import { showWorkflowDialog } from "./workflow/navigation.ts";
 
 const PANEL_WIDGET_KEY = "pi-cockpit:agent-panel";
-const CLOCK_INTERVAL_MS = 1000;
+const CLOCK_INTERVAL_MS = 500;
 const VIEW_REFRESH_INTERVAL_MS = 300;
 const FINISHED_STATES = ["completed", "failed", "stopped"];
 

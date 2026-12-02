@@ -33,14 +33,19 @@ test("inline phase tree shows counts, stats and raw-state glyphs, not dialog fil
 		agent(9, { state: "running", startedAt: 51000, toolCount: 3, tokenCount: 8200, phase: "Verify" }),
 		agent(12, { state: "stopped", stopReason: "skipped" }),
 		agent(18, { state: "failed", blockedReason: "dependency was denied" }),
+		agent(21, { state: "queued", phase: "Report" }),
 	]), 73000);
 	const text = plain(view, { width: 180 }).join("\n");
-	assert.match(text, /1\/4 agents.*1m12s.*running/);
+	assert.match(text, /1\/5 agents.*1m12s.*running/);
 	assert.match(text, /╭─ Review/);
 	assert.match(text, /├─ Verify/);
 	assert.match(text, /╰─ Report/);
 	assert.match(text, /✔ agent-7.*Explore.*model: provider\/haiku.*18\.4k tokens.*12 tool calls.*42s/);
-	assert.match(text, /⟳ agent-9.*Running/);
+	const styled = cards.styleWorkflowCardLines(cards.layoutWorkflowCard(view, { width: 180 }), theme).join("\n");
+	assert.ok(styled.includes("\x1b[38;2;255;255;255m●\x1b[39m"));
+	assert.match(text, /● agent-9.*Running/);
+	assert.match(plain(view, { width: 180, frame: 1 }).join("\n"), /└─   agent-9.*Running/);
+	assert.match(text, /◌ agent-21.*Queued/);
 	assert.match(text, /✘ agent-12.*Skipped/);
 	assert.match(text, /✘ agent-18.*Blocked/);
 	assert.match(text, /dependency was denied/);
@@ -111,8 +116,11 @@ test("tree and latest multiline logs stay bounded even when expanded", () => {
 	assert.match(expanded.join("\n"), /470 more agents/);
 	assert.match(collapsed.join("\n"), /log-499/);
 	assert.doesNotMatch(collapsed.join("\n"), /log-0\b/);
-	assert.equal(collapsed.filter((line) => line.startsWith("  ⎿")).length, 4);
-	assert.equal(expanded.filter((line) => line.startsWith("  ⎿")).length, 12);
+	const collapsedLogs = collapsed.filter((line) => /^  [├└]  /.test(line));
+	assert.equal(collapsedLogs.length, 4);
+	assert.equal(expanded.filter((line) => /^  [├└]  /.test(line)).length, 12);
+	assert.ok(collapsedLogs.slice(0, -1).every((line) => line.startsWith("  ├  ")));
+	assert.ok(collapsedLogs.at(-1)!.startsWith("  └  "));
 	assert.ok(collapsed.length < expanded.length);
 	assert.ok(expanded.length < 300);
 });

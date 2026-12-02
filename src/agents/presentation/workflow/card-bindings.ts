@@ -20,11 +20,12 @@ export class WorkflowCardBindings {
 	private readonly suite: WorkflowSuite | undefined;
 	private readonly views = new Map<string, WorkflowView>();
 	/** Published only on allowed invalidation; unrelated regular-mode redraws must not change old rows. */
-	private readonly displayedViews = new Map<string, WorkflowView>();
+	private readonly displayedViews = new Map<string, { view: WorkflowView; frame: number }>();
 	private readonly active = new Set<string>();
 	private redraws: WorkflowCardRedraws;
 	private unsubscribe: (() => void) | undefined;
 	private timer: ReturnType<typeof setInterval> | undefined;
+	private frame = 0;
 	private tui: TUI | undefined;
 	private modeUi: ExtensionContext["ui"] | undefined;
 	private modeWidget: object | undefined;
@@ -45,7 +46,7 @@ export class WorkflowCardBindings {
 		api.on("session_start", (_event, context) => {
 			this.dispose(); this.disposed = false;
 			this.redraws = new WorkflowCardRedraws(() => this.isLive());
-			this.views.clear(); this.displayedViews.clear(); this.active.clear(); this.settingChanged = false; this.lastMode = undefined;
+			this.views.clear(); this.displayedViews.clear(); this.active.clear(); this.frame = 0; this.settingChanged = false; this.lastMode = undefined;
 			this.initialSetting = api.getSettings().tuiMode;
 			if (!context.hasUI || context.mode !== "tui") return;
 			this.modeUi = context.ui;
@@ -87,25 +88,26 @@ export class WorkflowCardBindings {
 	private track(view: WorkflowView | undefined, invalidate: () => void): void {
 		if (!view || this.disposed || !this.modeUi || isWorkflowFinished(view.state) || !this.suite?.find(view.id)) return;
 		this.redraws.track(view.id, () => {
-			this.displayedViews.set(view.id, this.views.get(view.id) ?? view);
+			this.displayedViews.set(view.id, { view: this.views.get(view.id) ?? view, frame: this.frame });
 			invalidate();
 		}); this.active.add(view.id);
 		if (!this.timer) {
-			this.timer = setInterval(() => this.refresh(), WORKFLOW_TICK_MS);
+			this.timer = setInterval(() => { this.frame++; this.refresh(); }, WORKFLOW_TICK_MS);
 			this.timer.unref?.();
 		}
 	}
 	private component(initial: WorkflowView | undefined, theme: Theme, expanded: boolean, standalone: boolean, outputPad = 0): Component | undefined {
 		if (!initial) return undefined;
 		// A rebuild is explicit (opening/expanding/history navigation), so it takes a fresh frame.
-		this.displayedViews.set(initial.id, initial);
+		this.displayedViews.set(initial.id, { view: initial, frame: 0 });
 		const pad = Number.isFinite(outputPad) ? Math.max(0, Math.floor(outputPad)) : 0;
 		return {
 			render: (width) => {
-				const view = this.displayedViews.get(initial.id) ?? initial;
+				const displayed = this.displayedViews.get(initial.id) ?? { view: initial, frame: 0 };
 				const effectivePad = pad > 0 && width > pad ? pad : 0;
 				const innerWidth = Math.max(1, width - effectivePad);
-				const lines = (standalone ? renderWorkflowEntryCard(view, theme, { expanded, width: innerWidth }) : renderWorkflowCard(view, theme, { expanded, width: innerWidth }))?.render(innerWidth) ?? [];
+				const lines = (standalone ? renderWorkflowEntryCard(displayed.view, theme, { expanded, width: innerWidth, frame: displayed.frame })
+					: renderWorkflowCard(displayed.view, theme, { expanded, width: innerWidth, frame: displayed.frame }))?.render(innerWidth) ?? [];
 				return effectivePad ? lines.map((line) => `${" ".repeat(effectivePad)}${line}`) : lines;
 			},
 			invalidate() {},

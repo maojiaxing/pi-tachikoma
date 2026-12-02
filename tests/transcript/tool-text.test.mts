@@ -297,9 +297,13 @@ test("status helpers keep single-cell filled dots, breathing frames and no rende
 	assert.equal(blinkDot(ctx, theme, blink), " ");
 	assert.equal(scheduler.created, 0);
 	blink.setup(ctx);
-	assert.equal(stripAnsi(toolStatusDot(ctx, theme, blink)), "● ");
+	const pendingDot = toolStatusDot(ctx, theme, blink);
+	assert.equal(stripAnsi(pendingDot), "● ");
+	assert.ok(pendingDot.includes("\x1b[38;2;255;255;255m"));
 	scheduler.tick();
 	assert.equal(toolStatusDot(ctx, theme, blink), "  ");
+	ctx.state!._toolStatus = "idle";
+	assert.equal(stripAnsi(toolStatusDot(ctx, theme, blink)), "◌ ");
 	ctx.state!._toolStatus = "success";
 	assert.equal(stripAnsi(toolStatusDot(ctx, theme, blink)), "● ");
 	assert.equal(stripAnsi(themeStatusDot(theme, "error")), "●");
@@ -338,10 +342,10 @@ test("stableCallSummary waits for arguments and freezes the completed row's summ
 });
 
 test("detail hints have no nested parentheses and honor injected keys/detail expansion", () => {
-	assert.equal(toolOutputDetailHint(undefined, false, true), " (ctrl+o to toggle)");
-	assert.equal(toolOutputDetailHint(theme, true, true), " (ctrl+o to collapse • ctrl+shift+o more detail)");
-	assert.equal(inlineDetailHint(true, true, { extraToolOutputExpanded: true }), " • ctrl+o to collapse • ctrl+shift+o less detail");
-	assert.equal(inlineDetailHint(false, false, { expandKey: "alt+o" }), " • alt+o to toggle");
+	assert.equal(toolOutputDetailHint(undefined, false, true), " (ctrl+o to expand)");
+	assert.equal(toolOutputDetailHint(theme, true, true), " (ctrl+o to collapse · ctrl+shift+o more detail)");
+	assert.equal(inlineDetailHint(true, true, { extraToolOutputExpanded: true }), " · ctrl+o to collapse · ctrl+shift+o less detail");
+	assert.equal(inlineDetailHint(false, false, { expandKey: "alt+o" }), " · alt+o to expand");
 });
 
 test("preview truncation styles only shown rows and accepts readonly inputs", () => {
@@ -349,7 +353,7 @@ test("preview truncation styles only shown rows and accepts readonly inputs", ()
 	let styled = 0;
 	const preview = buildPreviewText(lines, false, theme, 3, lines.length, (line) => { styled++; return `[${line}]`; });
 	assert.equal(styled, 3);
-	assert.match(preview, /^\[line 0\]\n\[line 1\]\n\[line 2\]\n\.\.\. \(37 more lines • ctrl\+o to toggle\)$/);
+	assert.match(preview, /^\[line 0\]\n\[line 1\]\n\[line 2\]\n\.\.\. \(37 more lines · ctrl\+o to expand\)$/);
 	assert.equal(lines.length, 40);
 	assert.equal(buildPreviewText([], false, theme), "(no output)");
 });
@@ -359,7 +363,7 @@ test("expanded previews are capped independently from the collapsed limit and di
 	const preview = buildPreviewText(lines, true, theme, 1, 5, undefined, { expandedPreviewMaxLines: 2 });
 	assert.match(preview, /^a\nb\n/);
 	assert.match(preview, /3 more lines/);
-	assert.match(preview, /display capped at 2 lines • ctrl\+shift\+o more detail/);
+	assert.match(preview, /display capped at 2 lines · ctrl\+shift\+o more detail/);
 	const extra = buildPreviewText(lines, true, theme, 1, 5, undefined, { expandedPreviewMaxLines: 2, extraExpandedPreviewMaxLines: 4, extraToolOutputExpanded: true });
 	assert.match(extra, /^a\nb\nc\nd\n/);
 	assert.match(extra, /less detail/);

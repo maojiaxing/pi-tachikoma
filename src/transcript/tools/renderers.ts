@@ -4,7 +4,7 @@ import { getCapabilities, getImageDimensions, imageFallback, type Component } fr
 import { buildBashCommandPresentation, buildBashPreview } from "../bash/command.ts";
 import { scrubMagicContextForDisplay, stripTransientMagicContextTags } from "../messages/math.ts";
 import { branchGlyph, copySkip, dirIcon, fileIcon, RESET, shortPath, withBranch, WRAP_MARK } from "../render/text.ts";
-import { buildPreviewText, collectNonEmptyLines, formatElapsedSeconds, getTextContent, liveLineCountTrailing, makeText, paintStatusDot, runningPreviewBlock, toolHeader, toolOutputDetailHint, toolStatusDot } from "../render/tool-text.ts";
+import { buildPreviewText, collectNonEmptyLines, formatElapsedSeconds, getTextContent, liveLineCountTrailing, makeText, paintStatusDot, runningPreviewBlock, STATUS_RUNNING_ANSI, toolHeader, toolOutputDetailHint, toolStatusDot } from "../render/tool-text.ts";
 import { arg, callLabel, fields } from "./call-label.ts";
 import { DiffRow, diffSections } from "./diff-row.ts";
 import type { ToolRenderEnvironment } from "./environment.ts";
@@ -82,7 +82,8 @@ function renderCodemodeResult(result: ToolResult, isPartial: boolean, theme: The
 	const contOf = (continued: boolean) => `${contPrefix(continued)}${WRAP_MARK}`;
 	const formatCall = (call: CodemodeCall): { dot: string; head: string; errorLines: string[] } => {
 		const color = call.status === "error" ? env.palette.statusError
-			: call.status === "cancelled" ? env.palette.fgSafeMuted : env.palette.statusSuccess;
+			: call.status === "running" ? STATUS_RUNNING_ANSI
+				: call.status === "cancelled" ? env.palette.fgSafeMuted : env.palette.statusSuccess;
 		const dot = paintStatusDot(color);
 		const callArgs = typeof call.args === "string" && call.args.trim()
 			? expanded ? call.args.trim() : clipText(call.args, CODEMODE_COLLAPSED_ARGS_CHARS) : "";
@@ -150,7 +151,7 @@ function renderCodemodeResult(result: ToolResult, isPartial: boolean, theme: The
 	});
 	if (hasOutput) {
 		const preview = buildPreviewText(outputLines, true, theme, env.preferences.previewLines, outputLines.length,
-			ctx.isError ? (line) => `${env.palette.statusError}${line}\x1b[39m` : undefined, hints);
+			ctx.isError ? (line) => `${env.palette.statusError}${line}\x1b[39m` : (line) => theme.fg("dim", line || " "), hints);
 		const previewLines = preview.split("\n");
 		const hasPathAfter = !!fullOutputPath;
 		rows.push(`${branchOf(!hasPathAfter)}${previewLines[0] ?? ""}`);
@@ -166,17 +167,19 @@ function textResult(name: string, result: ToolResult, theme: Theme, ctx: RowCont
 	const prefs = env.preferences, hints = previewOptions(env, ctx), expanded = ctx.expanded;
 	const text = scrubMagicContextForDisplay(stripTransientMagicContextTags(getTextContent(result))).replace(/\r\n/g, "\n");
 	const raw = text.trimEnd();
+	const dimLine = (line: string) => theme.fg("dim", line || " ");
 	const hint = () => toolOutputDetailHint(theme, expanded, false, hints);
-	const more = (lines: string[], count?: number) => buildPreviewText(lines, expanded, theme, prefs.previewLines, count ?? lines.length, undefined, hints);
+	const more = (lines: string[], count?: number) => buildPreviewText(lines, expanded, theme, prefs.previewLines, count ?? lines.length, dimLine, hints);
 	const detail = fields(result.details);
 	const truncated = fields(detail.truncation).truncated ? theme.fg("warning", " (truncated)") : "";
 	if (name === "bash") {
 		const exit = ctx.isError && /\s*Command exited with code (\d+)\s*$/.exec(raw);
 		const lines = collectNonEmptyLines(exit ? raw.slice(0, exit.index) : raw).lines;
 		const status = `${ctx.isError ? env.palette.statusError : env.palette.statusSuccess}${exit ? `Exit ${exit[1]}` : ctx.isError ? "Failed" : "Done"}\x1b[39m`;
-		const head = `${status} (${lines.length} lines)${truncated}`;
+		const head = `${status}${theme.fg("dim", ` (${lines.length} lines)`)}${truncated}`;
 		const rewrite = expanded && env.rtkRewrite(ctx.toolCallId);
-		const annotation = rewrite ? `\nRTK rewrite\noriginal : ${rewrite.original}\nrewritten: ${rewrite.rewritten}` : "";
+		const annotation = rewrite ? ["", "RTK rewrite", `original : ${rewrite.original}`, `rewritten: ${rewrite.rewritten}`]
+			.map((entry) => entry ? theme.fg("dim", entry) : "").join("\n") : "";
 		if (prefs.bashOutputMode === "summary") return head + annotation;
 		if (!expanded) {
 			if (!lines.length) return `${status}${truncated}`;
@@ -188,7 +191,7 @@ function textResult(name: string, result: ToolResult, theme: Theme, ctx: RowCont
 			if (truncated) shown[0] = `${shown[0]}${truncated}`;
 			return shown.join("\n");
 		}
-		return head + annotation + (lines.length ? `\n${buildPreviewText(lines, expanded, theme, prefs.bashCollapsedLines, lines.length, undefined, { ...hints, previewLines: prefs.bashCollapsedLines })}` : "");
+		return head + annotation + (lines.length ? `\n${buildPreviewText(lines, expanded, theme, prefs.bashCollapsedLines, lines.length, dimLine, { ...hints, previewLines: prefs.bashCollapsedLines })}` : "");
 	}
 	if (ctx.isError) return `${env.palette.statusError}${(expanded ? raw : raw.split("\n")[0]) || "Failed"}\x1b[39m`;
 	if (name === "read") {
@@ -201,7 +204,7 @@ function textResult(name: string, result: ToolResult, theme: Theme, ctx: RowCont
 				let size; try { size = getImageDimensions(image.data, image.mimeType) ?? undefined; } catch { /* unavailable dimensions */ }
 				notes.push(imageFallback(image.mimeType, size, arg(fields(ctx.args), "path")));
 			}
-			return [title, ...notes].join("\n");
+			return [title, ...notes.map((line) => theme.fg("dim", line))].join("\n");
 		}
 		if (prefs.readOutputMode === "hidden") return "";
 		if (!result.content.some(block => block.type === "text")) return theme.fg("error", "No text content");
@@ -221,7 +224,7 @@ function textResult(name: string, result: ToolResult, theme: Theme, ctx: RowCont
 		if (prefs.searchOutputMode === "count" || !expanded) return title + (prefs.searchOutputMode === "preview" ? hint() : "");
 		if (name === "grep") return `${title}\n${buildPreviewText(lines, false, theme, prefs.previewLines, lines.length, line => theme.fg("dim", line), hints)}`;
 		const limit = Math.min(lines.length, prefs.previewLines);
-		const tree = (last: boolean) => `${env.palette.fgRule}${last ? "└──" : "├──"}${RESET} `;
+		const tree = (last: boolean) => `${env.palette.branchAnsi}${last ? "└──" : "├──"}${RESET} `;
 		const rows = lines.slice(0, limit).map((path, i) => {
 			const directory = name === "ls" && path.endsWith("/");
 			const prefix = (name === "ls" ? tree(i === lines.length - 1) : "  ") + (directory ? dirIcon() : fileIcon(path));
@@ -290,7 +293,7 @@ export function createToolRendererResolver(environment: (theme: Theme) => ToolRe
 					if (code) line += `\n${code.split("\n").map((entry) => `${pad}  ${WRAP_MARK}${theme.fg("dim", entry)}`).join("\n")}`;
 				}
 				if (name === "bash" && ready && (ctx.expanded || ctx.isPartial || ctx.isError) && env.preferences.bashCommandPreviewLines) {
-					line += `\n${buildBashPreview(buildBashCommandPresentation(command).sourceLines, env.preferences.bashCommandPreviewLines).map((entry) => `${pad}  ${WRAP_MARK}${entry}`).join("\n")}`;
+					line += `\n${buildBashPreview(buildBashCommandPresentation(command).sourceLines, env.preferences.bashCommandPreviewLines).map((entry) => `${pad}  ${WRAP_MARK}${theme.fg("dim", entry)}`).join("\n")}`;
 				}
 				if ((name === "edit" || name === "apply_patch") && ready && ctx.isPartial) {
 					const component = diffView("call", name, {}, `${copySkip(`${pad || " "}● `)}${WRAP_MARK}${label} ${shortPath(ctx.cwd, detail)}`, row, env, ctx);

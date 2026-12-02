@@ -16,8 +16,9 @@ import { AGENT_RESULT_MESSAGE_TYPE, type AgentResultDetails } from "../core/noti
 import { agentCallFields, type AgentCallFields } from "../tools/agent.ts";
 import { usageSummary } from "./agent/glyphs.ts";
 
-const BRANCH_GLYPH = "⎿";
+const BRANCH_GLYPH = "└";
 const INDENT = "    ";
+const STATUS_RUNNING_ANSI = "\x1b[38;2;255;255;255m"; // #FFFFFF
 const STATUS_SUCCESS_ANSI = "\x1b[38;2;22;163;74m"; // #16A34A
 const STATUS_ERROR_ANSI = "\x1b[38;2;255;107;128m"; // #FF6B80
 const TEAMMATE_IDLE_MESSAGE_TYPE = "pi-cockpit:teammate-idle";
@@ -26,7 +27,7 @@ const WORKFLOW_RESULT_MESSAGE_TYPE = "pi-cockpit:workflow-result";
 export type CardStatus = "idle" | "running" | "success" | "error";
 
 /** The part of a row's state that the renderers need: whether it is expanded and how to name the key that expands it. */
-export interface CardView { expanded: boolean; expandHint?: string; isError?: boolean; status?: CardStatus; }
+export interface CardView { expanded: boolean; expandHint?: string; isError?: boolean; status?: CardStatus; blinkOn?: boolean; }
 
 /** `details` of an Agent result: a live update, a background launch, or the outcome the caller waited for. */
 interface AgentCardDetails {
@@ -53,13 +54,14 @@ function firstLine(text: string): string {
 	return text.trim().split("\n")[0] ?? "";
 }
 
-function indented(text: string): string {
-	return text.trim().split("\n").map((line) => `${INDENT}${line}`).join("\n");
+function indentedDim(text: string, theme: Theme): string {
+	return text.trim().split("\n").map((line) => `${INDENT}${line ? theme.fg("dim", line) : ""}`).join("\n");
 }
 
 function hint(view: CardView, theme: Theme): string {
 	if (view.expanded || !view.expandHint) return "";
-	return theme.fg("dim", ` · ${view.expandHint.replace(/\x1b\[[0-9;]*m/g, "")}`);
+	const clean = view.expandHint.replace(/\x1b\[[0-9;]*m/g, "").trim();
+	return clean ? ` ${theme.fg("dim", `(${clean})`)}` : "";
 }
 
 function callStatus(context: { isError?: boolean; isPartial?: boolean; executionStarted?: boolean }): CardStatus {
@@ -74,18 +76,20 @@ function paintStatus(ansi: string, text: string): string {
 	return `${ansi}${text}\x1b[39m`;
 }
 
-function statusDot(view: { status?: CardStatus; isError?: boolean } | undefined, theme: Theme): string {
+function statusDot(view: { status?: CardStatus; isError?: boolean; blinkOn?: boolean } | undefined, theme: Theme): string {
 	const status = view?.status ?? (view?.isError ? "error" : "success");
 	if (status === "error") return `${paintStatus(STATUS_ERROR_ANSI, theme.bold("●"))} `;
-	if (status === "idle") return `${theme.fg("dim", theme.bold("●"))} `;
+	if (status === "idle") return `${theme.fg("dim", "◌")} `;
+	if (status === "running") return view?.blinkOn === false ? "  " : `${paintStatus(STATUS_RUNNING_ANSI, theme.bold("●"))} `;
 	return `${paintStatus(STATUS_SUCCESS_ANSI, theme.bold("●"))} `;
 }
 
-/** `● Explore(find the auth checks) @scout`, and the prompt when expanded. Arguments may still be arriving. */
+/** `● Explore find the auth checks @scout`, and the prompt when expanded. Arguments may still be arriving. */
 export function agentCallText(args: AgentCallFields, theme: Theme, view: CardView): string {
-	const title = `${statusDot(view, theme)}${theme.fg("toolTitle", theme.bold(args.definitionName || "Agent"))}(${args.description ?? ""})`;
+	const head = `${statusDot(view, theme)}${theme.fg("toolTitle", theme.bold(args.definitionName || "Agent"))}`;
+	const desc = args.description ? ` ${theme.fg("accent", args.description)}` : "";
 	const name = args.name ? theme.fg("dim", ` @${args.name}`) : "";
-	return view.expanded && args.prompt ? `${title}${name}\n${theme.fg("dim", indented(args.prompt))}` : `${title}${name}`;
+	return view.expanded && args.prompt ? `${head}${desc}${name}\n${indentedDim(args.prompt, theme)}` : `${head}${desc}${name}`;
 }
 
 function worktreeView(value: WorktreeRecord | AgentWorktreeView | WorktreeView | undefined): WorktreeView | undefined {
@@ -132,8 +136,8 @@ function agentResultBody(result: { content: unknown; details?: unknown }, theme:
 	// A call that was refused or threw has no outcome to summarize.
 	if (!details.status) return `${branch(theme)}${view.isError ? paintStatus(STATUS_ERROR_ANSI, firstLine(body) || "(no output)") : theme.fg("muted", firstLine(body) || "(no output)")}`;
 	const label = details.partial ? "Stopped at its turn limit" : details.status === "completed" ? "Done" : details.status === "failed" ? paintStatus(STATUS_ERROR_ANSI, "Failed") : details.status === "stopped" ? "Stopped" : details.status;
-	const summary = `${branch(theme)}${label}${usage ? ` (${usage})` : ""}`;
-	if (view.expanded) return `${summary}\n${indented(body)}`;
+	const summary = `${branch(theme)}${label}${usage ? theme.fg("dim", ` · ${usage}`) : ""}`;
+	if (view.expanded) return `${summary}\n${indentedDim(body, theme)}`;
 	// A failure says why without being opened.
 	return details.status === "failed" ? `${summary}${hint(view, theme)}\n${paintStatus(STATUS_ERROR_ANSI, `${INDENT}${firstLine(details.error ?? body)}`)}` : `${summary}${hint(view, theme)}`;
 }
@@ -168,9 +172,9 @@ export function adaptAgentRenderer(renderer: ToolRenderers): ToolRenderers {
 }
 
 /** The workflow's name is in `name`, in the script's `meta`, or in the file the script is read from. */
-export function workflowCallText(args: WorkflowCallArguments, theme: Theme, view?: Pick<CardView, "status" | "isError">): string {
+export function workflowCallText(args: WorkflowCallArguments, theme: Theme, view?: Pick<CardView, "status" | "isError" | "blinkOn">): string {
 	const name = args.name ?? args.script?.match(/\bname\s*:\s*(["'`])(.+?)\1/)?.[2] ?? (args.scriptPath ? basename(args.scriptPath) : "script");
-	return `${statusDot(view, theme)}${theme.fg("toolTitle", theme.bold("Workflow"))}(${name})`;
+	return `${statusDot(view, theme)}${theme.fg("toolTitle", theme.bold("Workflow"))} ${theme.fg("accent", name)}`;
 }
 
 export function workflowResultText(result: { content: unknown; details?: unknown }, theme: Theme, view: CardView): string {
@@ -181,42 +185,42 @@ export function workflowResultText(result: { content: unknown; details?: unknown
 	return lines.join("\n");
 }
 
-/** A background agent's result, aligned with tool cards: `● Agent "reviewer" completed` and a `⎿` branch below. */
+/** A background agent's result, aligned with tool cards: `● Agent reviewer · completed` and a `└` branch below. */
 export function agentNoticeText(content: unknown, details: AgentResultDetails, theme: Theme, view: CardView): string {
 	const usage = usageSummary({ toolCount: details.toolCount, tokenCount: details.tokenCount, durationMs: details.durationMs });
 	const stateText = details.partial ? "stopped at its turn limit" : details.status;
-	const title = `${statusDot({ status: noticeStatus(details.status) }, theme)}Agent "${theme.bold(details.name)}" ${stateText}`;
+	const title = `${statusDot({ status: noticeStatus(details.status) }, theme)}${theme.fg("toolTitle", theme.bold("Agent"))} ${theme.fg("accent", details.name)}${theme.fg("dim", ` · ${stateText}`)}`;
 	const summary = `${branch(theme)}${usage ? theme.fg("dim", usage) : theme.fg("dim", stateText)}`;
 	const workspace = workspaceCardText(worktreeView(details.worktree), theme);
 	if (!view.expanded) return `${title}\n${summary}${hint(view, theme)}${workspace}`;
 	const body = stripOutcomePreamble(textOf(content)).trim();
 	const lines = [title, summary];
-	if (body) lines.push(indented(body));
-	if (details.outputFile) lines.push(theme.fg("dim", `${INDENT}${details.outputFile}`));
+	if (body) lines.push(indentedDim(body, theme));
+	if (details.outputFile) lines.push(`${INDENT}${theme.fg("dim", details.outputFile)}`);
 	return lines.join("\n") + workspace;
 }
 
 export function workflowNoticeText(content: unknown, details: WorkflowResultDetails, theme: Theme, view: CardView): string {
 	const state = details.state === "completed" || details.state === "failed" ? details.state : "stopped";
 	const counts = [details.agentCount === undefined ? "" : `${details.agentCount} agent${details.agentCount === 1 ? "" : "s"}`, usageSummary({ durationMs: details.durationMs })].filter(Boolean).join(" · ");
-	const title = `${statusDot({ status: noticeStatus(state) }, theme)}Workflow "${theme.bold(details.workflowName ?? "workflow")}" ${details.state ?? "finished"}`;
+	const title = `${statusDot({ status: noticeStatus(state) }, theme)}${theme.fg("toolTitle", theme.bold("Workflow"))} ${theme.fg("accent", details.workflowName ?? "workflow")}${theme.fg("dim", ` · ${details.state ?? "finished"}`)}`;
 	const summary = `${branch(theme)}${counts ? theme.fg("dim", counts) : theme.fg("dim", details.state ?? "finished")}`;
 	if (!view.expanded) return `${title}\n${summary}${hint(view, theme)}`;
 	const body = textOf(content).trim();
-	return body ? `${title}\n${summary}\n${indented(body)}` : `${title}\n${summary}`;
+	return body ? `${title}\n${summary}\n${indentedDim(body, theme)}` : `${title}\n${summary}`;
 }
 
 /** A message from another agent: a dim one-line preview, as Claude Code shows it. The wrapper written for the model is left out. */
 export function agentMessageText(content: unknown, details: { from?: string; summary?: string } | undefined, theme: Theme, view: CardView): string {
 	const text = textOf(content).replace(/^\[Message from [^\]]*\]\s*/, "");
 	const title = theme.fg("dim", `› From @${details?.from ?? "agent"}: ${details?.summary || firstLine(text)}`);
-	return view.expanded ? `${title}\n${indented(text)}` : `${title}${hint(view, theme)}`;
+	return view.expanded ? `${title}\n${indentedDim(text, theme)}` : `${title}${hint(view, theme)}`;
 }
 
 export function teammateIdleText(content: unknown, theme: Theme, view: CardView): string {
 	const [title, ...rest] = textOf(content).split("\n");
 	const line = `${theme.fg("muted", "◌")} ${title}`;
-	return view.expanded ? `${line}\n${indented(rest.join("\n"))}` : `${line}${hint(view, theme)}`;
+	return view.expanded ? `${line}\n${indentedDim(rest.join("\n"), theme)}` : `${line}${hint(view, theme)}`;
 }
 
 const ANSI_SGR_RE = /\x1b\[([0-9;]*)m/g;
@@ -272,7 +276,7 @@ function splitAtColumn(line: string, targetColumns: number): { prefix: string; r
 
 function hangingIndentColumns(line: string): number {
 	const plain = stripTerminalSequences(line);
-	const branchMatch = /^(\s*)(?:⎿|└|├)\s+/.exec(plain);
+	const branchMatch = /^(\s*)(?:└|├|│)\s+/.exec(plain);
 	if (branchMatch) return visibleWidth(branchMatch[0]);
 	const glyphMatch = /^(?:●|›|◌)\s+/.exec(plain);
 	if (glyphMatch) return visibleWidth(glyphMatch[0]);
@@ -333,16 +337,74 @@ export function worktreeResultText(toolName: "EnterWorktree" | "ExitWorktree", r
 	const state = details.commandRequired ? "No session or cwd switch was performed" : details.cancelled ? "Session switch cancelled · cwd unchanged"
 		: details.cwdSwitched ? "Session switched" : "No session or cwd switch was performed";
 	const lines = [title, `${branch(theme)}${state}`];
-	if (details.commandRequired && details.command) lines.push(`${INDENT}Use ${details.command} in the terminal.`);
-	if (details.cwd) lines.push(`${INDENT}Current workspace: ${details.cwd}`);
-	if (details.sessionFile) lines.push(`${INDENT}${details.cwdSwitched ? "Session" : "Requested session"}: ${details.sessionFile}`);
-	lines.push(...renderWorkspaceDetails(workspace).map((line) => INDENT + line));
-	if (workspace && workspace.recordState !== "active") lines.push(...renderWorktreeCompletionNotice(workspace).map((line) => INDENT + line));
+	if (details.commandRequired && details.command) lines.push(`${INDENT}${theme.fg("dim", `Use ${details.command} in the terminal.`)}`);
+	if (details.cwd) lines.push(`${INDENT}${theme.fg("dim", `Current workspace: ${details.cwd}`)}`);
+	if (details.sessionFile) lines.push(`${INDENT}${theme.fg("dim", `${details.cwdSwitched ? "Session" : "Requested session"}: ${details.sessionFile}`)}`);
+	lines.push(...renderWorkspaceDetails(workspace).map((line) => `${INDENT}${theme.fg("dim", line)}`));
+	if (workspace && workspace.recordState !== "active") lines.push(...renderWorktreeCompletionNotice(workspace).map((line) => `${INDENT}${theme.fg("dim", line)}`));
 	return lines.join("\n");
+}
+
+const CARD_BLINK_INTERVAL_MS = 500;
+
+class CardBlink {
+	private readonly entries = new Map<object, () => void>();
+	private readonly active = new WeakSet<object>();
+	private timer: ReturnType<typeof setInterval> | undefined;
+	private phase = 0;
+	private disposed = false;
+
+	isOn(): boolean { return this.phase % 2 === 0; }
+
+	track(key: object, invalidate: (() => void) | undefined): void {
+		if (this.disposed || typeof invalidate !== "function") return;
+		this.active.add(key);
+		queueMicrotask(() => {
+			if (this.disposed || !this.active.has(key)) return;
+			this.entries.set(key, invalidate);
+			if (!this.timer) {
+				this.timer = setInterval(() => {
+					if (this.disposed || !this.entries.size) { this.stop(); return; }
+					this.phase = (this.phase + 1) % 2;
+					for (const callback of [...this.entries.values()]) {
+						try { callback(); } catch { /* detached row */ }
+					}
+				}, CARD_BLINK_INTERVAL_MS);
+				this.timer.unref?.();
+			}
+		});
+	}
+
+	clear(key: object): void {
+		this.active.delete(key);
+		this.entries.delete(key);
+		if (!this.entries.size) this.stop();
+	}
+
+	reset(): void {
+		this.disposed = false;
+		this.entries.clear();
+		this.phase = 0;
+		this.stop();
+	}
+
+	dispose(): void {
+		this.disposed = true;
+		this.entries.clear();
+		this.stop();
+	}
+
+	private stop(): void {
+		if (this.timer) clearInterval(this.timer);
+		this.timer = undefined;
+	}
 }
 
 export function registerConversationCards(extensionApi: ExtensionAPI, workflows?: WorkflowSuite): void {
 	const workflowCards = new WorkflowCardBindings(extensionApi, workflows);
+	const cardBlink = new CardBlink();
+	extensionApi.on("session_start", () => cardBlink.reset());
+	extensionApi.on("session_shutdown", () => cardBlink.dispose());
 	extensionApi.registerToolRenderer((toolName, next) => {
 		if (toolName === "Agent") {
 			const delegated = next();
@@ -351,19 +413,37 @@ export function registerConversationCards(extensionApi: ExtensionAPI, workflows?
 			if (delegated && (delegated.renderCall || delegated.renderResult)) return adaptAgentRenderer(delegated);
 			return {
 				renderShell: "self",
-				renderCall: (args, theme, context) => new AlignedCardText(agentCallText(agentCallFields(args), theme,
-					{ expanded: context.expanded, isError: context.isError, status: callStatus(context) }), context.outputPad ?? 0),
-				renderResult: (result, _options, theme, context) => new AlignedCardText(agentResultText(result, theme,
-					{ expanded: context.expanded, isError: context.isError, expandHint: context.keyHint("app.tools.expand", "to expand") }), context.outputPad ?? 0),
+				renderCall: (args, theme, context) => {
+					const status = callStatus(context);
+					const key = (context.state as object | undefined) ?? context;
+					if (status === "running") cardBlink.track(key, context.invalidate);
+					else cardBlink.clear(key);
+					return new AlignedCardText(agentCallText(agentCallFields(args), theme,
+						{ expanded: context.expanded, isError: context.isError, status, blinkOn: status === "running" ? cardBlink.isOn() : true }), context.outputPad ?? 0);
+				},
+				renderResult: (result, options, theme, context) => {
+					if (!options?.isPartial) cardBlink.clear((context.state as object | undefined) ?? context);
+					return new AlignedCardText(agentResultText(result, theme,
+						{ expanded: context.expanded, isError: context.isError, expandHint: context.keyHint("app.tools.expand", "to expand") }), context.outputPad ?? 0);
+				},
 			};
 		}
 		if (toolName === "Workflow") {
 			return {
 				renderShell: "self",
-				renderCall: (args, theme, context) => new AlignedCardText(workflowCallText(fields<WorkflowCallArguments>(args), theme,
-					{ isError: context.isError, status: callStatus(context) }), context.outputPad ?? 0),
-				renderResult: (result, _options, theme, context) => workflowCards.toolResult(result.details, theme, context.expanded, context.invalidate, context.outputPad ?? 0)
-					?? new AlignedCardText(workflowResultText(result, theme, { expanded: context.expanded, isError: context.isError }), context.outputPad ?? 0),
+				renderCall: (args, theme, context) => {
+					const status = callStatus(context);
+					const key = (context.state as object | undefined) ?? context;
+					if (status === "running") cardBlink.track(key, context.invalidate);
+					else cardBlink.clear(key);
+					return new AlignedCardText(workflowCallText(fields<WorkflowCallArguments>(args), theme,
+						{ isError: context.isError, status, blinkOn: status === "running" ? cardBlink.isOn() : true }), context.outputPad ?? 0);
+				},
+				renderResult: (result, options, theme, context) => {
+					if (!options?.isPartial) cardBlink.clear((context.state as object | undefined) ?? context);
+					return workflowCards.toolResult(result.details, theme, context.expanded, context.invalidate, context.outputPad ?? 0)
+						?? new AlignedCardText(workflowResultText(result, theme, { expanded: context.expanded, isError: context.isError }), context.outputPad ?? 0);
+				},
 			};
 		}
 		if (toolName === "EnterWorktree" || toolName === "ExitWorktree") {

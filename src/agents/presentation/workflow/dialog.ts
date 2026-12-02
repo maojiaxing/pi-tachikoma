@@ -90,7 +90,13 @@ export class WorkflowDialog implements Component {
 		const live = this.view !== EMPTY_VIEW && !isWorkflowFinished(this.view.state) && !!this.options.suite.find(this.view.id);
 		if (!live && this.timer) { clearInterval(this.timer); this.timer = undefined; }
 		if (live && !this.timer && !this.disposed) {
-			this.timer = setInterval(() => { this.frame++; this.refresh(); }, this.options.refreshMs ?? 1000);
+			const refreshMs = this.options.refreshMs ?? 1000;
+			const tickMs = Math.max(100, Math.floor(refreshMs / 2));
+			this.timer = setInterval(() => {
+				this.frame++;
+				if (this.frame % 2 === 0) this.refresh();
+				else this.options.requestRender?.();
+			}, tickMs);
 			this.timer.unref?.();
 		}
 	}

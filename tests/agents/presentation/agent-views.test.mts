@@ -40,12 +40,15 @@ test("the panel shows in-process agents as a tree, with activity, counts and ela
 		agent({ id: "a3", name: "worker", backend: "herdr", definitionName: "general-purpose" }),
 	] };
 	const lines = panel.renderAgentPanel({ snapshot, now: NOW, frame: 0, focused: false }, plainTheme, 100);
-	assert.deepEqual(lines, [
+	assert.deepEqual(lines.map((line) => line.replace(/\x1b\[[0-9;]*m/g, "")), [
 		"  ● main",
-		"  ⠋ reviewer       code-reviewer · read src/auth/token.ts · 12 tool uses · 18.4k tokens · 42s",
-		"  ⠋ └ verify-1     Explore · grep verify · 3 tool uses · 9s",
+		"  ● reviewer       code-reviewer · read src/auth/token.ts · 12 tool calls · 18.4k tokens · 42s",
+		"  ● └ verify-1     Explore · grep verify · 3 tool calls · 9s",
 		"  ↓ select",
 	]);
+	assert.ok(lines[1].includes("\x1b[38;2;255;255;255m●\x1b[39m"));
+	const offFrame = panel.renderAgentPanel({ snapshot, now: NOW, frame: 1, focused: false }, plainTheme, 100);
+	assert.equal(offFrame[1].replace(/\x1b\[[0-9;]*m/g, ""), "    reviewer       code-reviewer · read src/auth/token.ts · 12 tool calls · 18.4k tokens · 42s");
 });
 
 test("the panel is empty without in-process agents, drops completed ones at once and keeps failed ones for a while", async (testContext) => {
@@ -82,8 +85,11 @@ test("the background list groups running and finished entries of both backends",
 	const lines = list.renderBackgroundList(snapshot, "run", 0, plainTheme, 100);
 	assert.equal(lines[0], "Background tasks");
 	assert.equal(lines[1], "  Running");
-	assert.match(lines[2], /^❯ ⠋ reviewer         subagent · code-reviewer · read a\.ts · \ds$/);
-	assert.match(lines[3], /^  ⠋ worker-3         subagent · general-purpose \(legacy\) · \ds$/);
+	assert.match(lines[2].replace(/\x1b\[[0-9;]*m/g, ""), /^❯ ● reviewer         subagent · code-reviewer · read a\.ts · \ds$/);
+	assert.ok(lines[2].includes("\x1b[38;2;255;255;255m●\x1b[39m"));
+	assert.match(lines[3].replace(/\x1b\[[0-9;]*m/g, ""), /^  ● worker-3         subagent · general-purpose \(legacy\) · \ds$/);
+	const offLines = list.renderBackgroundList(snapshot, "run", 1, plainTheme, 100);
+	assert.match(offLines[2].replace(/\x1b\[[0-9;]*m/g, ""), /^❯   reviewer         subagent · code-reviewer · read a\.ts · \ds$/);
 	assert.equal(lines[4], "  Finished");
 	assert.match(lines[5].replace(/\x1b\[[0-9;]*m/g, ""), /^  ✔ explore-1        subagent · Explore · completed · 9\.0k tokens · 1\ds$/);
 	assert.ok(lines[5].includes("\x1b[38;2;22;163;74m✔\x1b[39m"));
@@ -99,7 +105,7 @@ test("the transcript shows the task, the agent's text, its tool calls and failur
 		{ role: "toolResult", toolName: "read", isError: true, content: [{ type: "text", text: "ENOENT" }] },
 		{ role: "assistant", content: [], stopReason: "error", errorMessage: "provider unavailable" },
 	], plainTheme, 60);
-	assert.deepEqual(lines, ["▸ 审查 src/auth 下的鉴权逻辑", "● 先看 token 的校验入口。", "  ⎿ read src/auth/token.ts", "  ✗ read failed", "✗ provider unavailable"]);
+	assert.deepEqual(lines, ["▸ 审查 src/auth 下的鉴权逻辑", "● 先看 token 的校验入口。", "  └ read src/auth/token.ts", "  ✗ read failed", "✗ provider unavailable"]);
 	const wrapped = viewer.transcriptLines([{ role: "assistant", content: [{ type: "text", text: "一二三四五六七八九十" }] }], plainTheme, 12);
 	assert.deepEqual(wrapped, ["● 一二三四五", "  六七八九十"]);
 });

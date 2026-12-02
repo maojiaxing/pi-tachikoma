@@ -5,7 +5,7 @@ import {
 	alignTrailingMarkedLine, branchGlyph, brightenAnsi, clampLineWidth, CLIP_MARK, copySkip, isBlankLine,
 	shortPath, stripAnsi, TRAILING_MARK, TRANSPARENT_RESET, truncateToWidth, visibleWidth, WRAP_MARK, type BranchPalette,
 } from "../render/text.ts";
-import { formatElapsedSeconds, paintStatusDot, STATUS_ERROR_ANSI, STATUS_SUCCESS_ANSI, toolOutputDetailHint, type DetailHintOptions, type ToolRenderState } from "../render/tool-text.ts";
+import { formatElapsedSeconds, paintStatusDot, STATUS_ERROR_ANSI, STATUS_RUNNING_ANSI, STATUS_SUCCESS_ANSI, toolOutputDetailHint, type DetailHintOptions, type ToolRenderState } from "../render/tool-text.ts";
 import type { ToolBackgroundMode } from "../preferences.ts";
 
 export const TOOL_GROUP_MARKER = Symbol.for("pi.cockpit.toolGroup");
@@ -109,7 +109,7 @@ export function formatToolGroupCounts(tools: readonly GroupTool[], snapshot: Gro
 		const color = status === "success" ? palette.successAnsi : status === "error" ? palette.errorAnsi : status === "pending" ? palette.pendingAnsi : palette.dimAnsi;
 		parts.push(`${color ?? ""}${count}${TRANSPARENT_RESET} ${status === "success" ? "done" : status === "error" ? "failed" : status === "pending" ? "running" : "cancelled"}`);
 	}
-	return parts.join(`${TRANSPARENT_RESET} • `);
+	return parts.join(`${TRANSPARENT_RESET} · `);
 }
 function groupedName(tools: readonly GroupTool[]): string | undefined {
 	return tools.length && tools.every((tool) => nameOf(tool) === nameOf(tools[0])) ? nameOf(tools[0]) : undefined;
@@ -152,7 +152,7 @@ function trimAnsiLeft(text: string, count = Infinity): string {
 	return current;
 }
 function stripLeadingToolStatus(line: string): string {
-	return line.replace(/^((?:\x1b\[[0-9;]*m|[ \t]|[├└│─])*)(?:\x1b\[[0-9;]*m)*(?:[●○✗■⬤•·]| )(?:\x1b\[[0-9;]*m)*\s+/, "$1");
+	return line.replace(/^((?:\x1b\[[0-9;]*m|[ \t]|[├└│─])*)(?:\x1b\[[0-9;]*m)*(?:[●○◌✗■⬤•·]| )(?:\x1b\[[0-9;]*m)*\s+/, "$1");
 }
 function removeGroupedToolPrefix(line: string, label?: string): string {
 	let content = trimAnsiLeft(stripLeadingToolStatus(line));
@@ -195,7 +195,7 @@ export function getCollapsedToolEntryLine(entry: CollapsedToolEntry, width: numb
 	if (entry.tools.length === 1) return getCompactToolLine(entry.tools[0], width, label, true, snapshot);
 	const counts = countToolStatuses(entry.tools, snapshot);
 	const palette = snapshot.palette ?? DEFAULT_PALETTE;
-	const attention = counts.pending || counts.error || counts.cancelled ? ` • ${formatToolGroupCounts(entry.tools, snapshot)}` : "";
+	const attention = counts.pending || counts.error || counts.cancelled ? ` · ${formatToolGroupCounts(entry.tools, snapshot)}` : "";
 	const suffix = ` ${palette.dimAnsi ?? ""}×${entry.tools.length}${TRANSPARENT_RESET}${attention}`;
 	const first = getCompactToolLine(entry.tools[0], Math.max(0, widthOf(width) - visibleWidth(suffix)), label, false, snapshot);
 	const shared = entry.name === "read" ? first.replace(/\s+(?:\x1b\[[0-9;]*m)*\((?:offset|limit)=\d+(?:,\s*(?:offset|limit)=\d+)*\)(?=(?:\x1b\[[0-9;]*m)*$)/, "") : first;
@@ -216,9 +216,9 @@ function statusLight(status: ToolStatus, snapshot: GroupRenderSnapshot, breathe 
 			const glyphs = ["●", "•", "·", " ", "·", "•"];
 			const index = snapshot.blinkPhaseIndex ?? 0;
 			const glyph = glyphs[((Math.floor(index) % glyphs.length) + glyphs.length) % glyphs.length];
-			return glyph === " " ? " " : `${palette.successAnsi ?? ""}${glyph === "●" ? "\x1b[1m" : ""}${glyph}${TRANSPARENT_RESET}`;
+			return glyph === " " ? " " : `${STATUS_RUNNING_ANSI}${glyph === "●" ? "\x1b[1m" : ""}${glyph}${TRANSPARENT_RESET}`;
 		}
-		return snapshot.blinkOn === false ? " " : paintStatusDot(palette.successAnsi ?? STATUS_SUCCESS_ANSI);
+		return snapshot.blinkOn === false ? " " : paintStatusDot(STATUS_RUNNING_ANSI);
 	}
 	return paintStatusDot(status === "error" ? palette.errorAnsi ?? STATUS_ERROR_ANSI : status === "cancelled" ? palette.dimAnsi ?? "\x1b[90m" : palette.successAnsi ?? STATUS_SUCCESS_ANSI);
 }

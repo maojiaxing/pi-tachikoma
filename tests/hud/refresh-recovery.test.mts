@@ -226,7 +226,7 @@ test("top border appends model name and thinking level right of context usage an
 
 	const full = editor.renderTopBorder(80, 0);
 	assert.equal(visibleWidth(full), 80);
-	assert.match(full, /^─+ 296k \(59%\) • deepseek-v4-pro • high ──$/);
+	assert.match(full, /^─+ deepseek-v4-pro \(high\) • 296k \(59%\) ──$/);
 
 	// Narrow width falls back to usage-only instead of dropping the entire meter.
 	const narrow = editor.renderTopBorder(30, 0);
@@ -238,17 +238,17 @@ test("top border appends model name and thinking level right of context usage an
 	thinkingLevel = "off";
 	timers.tick();
 	assert.ok(paints > beforePaints);
-	assert.match(editor.renderTopBorder(80, 0), /^─+ 296k \(59%\) • deepseek-v4-pro • thinking off ──$/);
+	assert.match(editor.renderTopBorder(80, 0), /^─+ deepseek-v4-pro \(thinking off\) • 296k \(59%\) ──$/);
 
 	// Non-reasoning model omits thinking level.
 	model = { id: "gpt-4o", reasoning: false };
 	handlers.get("model_select")!({}, ctx);
-	assert.match(editor.renderTopBorder(80, 0), /^─+ 296k \(59%\) • gpt-4o ──$/);
+	assert.match(editor.renderTopBorder(80, 0), /^─+ gpt-4o • 296k \(59%\) ──$/);
 
-	// Unknown/zero usage still displays the active model cleanly without a leading separator.
+	// Unknown/zero usage still displays the active model cleanly without a trailing separator.
 	usage = { tokens: 0, contextWindow: 500000, percent: 0 };
 	model = { id: "deepseek-v4-pro", reasoning: true };
-	thinkingLevel = "high";
+	thinkingLevel = "max";
 	timers.tick();
-	assert.match(editor.renderTopBorder(80, 0), /^─+ deepseek-v4-pro • high ──$/);
+	assert.match(editor.renderTopBorder(80, 0), /^─+ deepseek-v4-pro \(max\) ──$/);
 });
