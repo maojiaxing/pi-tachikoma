@@ -27,6 +27,7 @@ export interface ActivityIndicator {
 export interface ActivityIndicatorOptions {
 	readonly scheduler?: ActivityScheduler;
 	readonly onDetached?: () => void;
+	readonly onTui?: (tui: TUI) => void;
 }
 const WIDGET_KEY = "cockpit-activity";
 
@@ -114,12 +115,16 @@ export function createActivityIndicator(options: ActivityIndicatorOptions = {}):
 			if (!widget) {
 				ui.setWidget(WIDGET_KEY, (host) => {
 					tui = host;
+					options.onTui?.(host);
 					const row: ActivityWidget = {
 						render(width) {
 							if (widget !== row || width <= 0) return [];
 							const glyph = frames[frame];
-							const line = glyph ? `${glyph} ${message}` : message;
-							return [truncateToWidth(width > 1 ? ` ${line}` : line, width)];
+							const lines = message.split("\n");
+							return lines.map((entry, index) => {
+								const line = index === 0 && glyph ? `${glyph} ${entry}` : entry;
+								return truncateToWidth(width > 1 ? ` ${line}` : line, width);
+							});
 						},
 						invalidate() {},
 						dispose() {

@@ -84,17 +84,23 @@ function statusDot(view: { status?: CardStatus; isError?: boolean; blinkOn?: boo
 	return `${paintStatus(STATUS_SUCCESS_ANSI, theme.bold("●"))} `;
 }
 
-function agentCallTitle(definitionName: string | undefined): string {
-	const type = definitionName?.trim();
-	return type && type !== "Agent" ? `Agent(${type})` : "Agent";
+function agentTag(definitionName: string | undefined, name: string | undefined, bareNameFallback = false): string {
+	const rawType = definitionName?.trim();
+	const type = rawType && rawType !== "Agent" ? rawType : "";
+	const cleanName = name?.trim() ?? "";
+	if (type && cleanName) return type === cleanName ? type : `${type}@${cleanName}`;
+	if (type) return type;
+	if (cleanName) return bareNameFallback ? cleanName : `@${cleanName}`;
+	return "";
 }
 
-/** `● Agent(Explore) find the auth checks @scout`, and the prompt when expanded. Arguments may still be arriving. */
+/** `● Agent find the auth checks Explore@scout`, and the prompt when expanded. Arguments may still be arriving. */
 export function agentCallText(args: AgentCallFields, theme: Theme, view: CardView): string {
-	const head = `${statusDot(view, theme)}${theme.fg("toolTitle", theme.bold(agentCallTitle(args.definitionName)))}`;
+	const head = `${statusDot(view, theme)}${theme.fg("toolTitle", theme.bold("Agent"))}`;
 	const desc = args.description ? ` ${theme.fg("accent", args.description)}` : "";
-	const name = args.name ? theme.fg("dim", ` @${args.name}`) : "";
-	return view.expanded && args.prompt ? `${head}${desc}${name}\n${indentedDim(args.prompt, theme)}` : `${head}${desc}${name}`;
+	const tag = agentTag(args.definitionName, args.name);
+	const suffix = tag ? theme.fg("dim", ` ${tag}`) : "";
+	return view.expanded && args.prompt ? `${head}${desc}${suffix}\n${indentedDim(args.prompt, theme)}` : `${head}${desc}${suffix}`;
 }
 
 function worktreeView(value: WorktreeRecord | AgentWorktreeView | WorktreeView | undefined): WorktreeView | undefined {
@@ -190,11 +196,12 @@ export function workflowResultText(result: { content: unknown; details?: unknown
 	return lines.join("\n");
 }
 
-/** A background agent's result, aligned with tool cards: `● Agent reviewer · completed` and a `└` branch below. */
+/** A background agent's result, aligned with tool cards: `● Agent Explore@reviewer · completed` and a `└` branch below. */
 export function agentNoticeText(content: unknown, details: AgentResultDetails, theme: Theme, view: CardView): string {
 	const usage = usageSummary({ toolCount: details.toolCount, tokenCount: details.tokenCount, durationMs: details.durationMs });
 	const stateText = details.partial ? "stopped at its turn limit" : details.status;
-	const title = `${statusDot({ status: noticeStatus(details.status) }, theme)}${theme.fg("toolTitle", theme.bold("Agent"))} ${theme.fg("accent", details.name)}${theme.fg("dim", ` · ${stateText}`)}`;
+	const label = agentTag(details.definitionName, details.name, true);
+	const title = `${statusDot({ status: noticeStatus(details.status) }, theme)}${theme.fg("toolTitle", theme.bold("Agent"))}${label ? ` ${theme.fg("accent", label)}` : ""}${theme.fg("dim", ` · ${stateText}`)}`;
 	const summary = `${branch(theme)}${usage ? theme.fg("dim", usage) : theme.fg("dim", stateText)}`;
 	const workspace = workspaceCardText(worktreeView(details.worktree), theme);
 	if (!view.expanded) return `${title}\n${summary}${hint(view, theme)}${workspace}`;

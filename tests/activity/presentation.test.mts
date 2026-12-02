@@ -7,7 +7,8 @@ import { test } from "node:test";
 import { CustomEditor, InteractiveMode } from "@earendil-works/pi-coding-agent";
 import { Container, visibleWidth } from "@earendil-works/pi-tui";
 import { createActivityIndicator } from "../../src/activity/indicator.ts";
-import { describeToolActivity, DEFAULT_STATUS_COLOR, DEFAULT_VERB_COLOR, formatActivityMessage, resolveActivityPalette } from "../../src/activity/presentation.ts";
+import { describeToolActivity, DEFAULT_STATUS_COLOR, DEFAULT_VERB_COLOR, extractThinkingHeading, formatActivityMessage, resolveActivityPalette } from "../../src/activity/presentation.ts";
+import { registerActivitySpinner } from "../../src/activity/register.ts";
 import { createSpinnerSettingsLoader, SPINNER_SETTINGS_REVISION_KEY, type SpinnerSettings } from "../../src/activity/settings.ts";
 import { createActivityState, reduceActivityState } from "../../src/activity/state.ts";
 import { getSpinnerFrames, pickSpinnerVerb } from "../../src/activity/verbs.ts";
@@ -85,14 +86,19 @@ test("activity describes the latest parallel tool and formats thinking/tokens/re
 	assert.match(plain(formatActivityMessage(state, { now: 2_000, palette, effort: "high" })!), /^Cooking… \(thinking with high effort · ↓ 1,000 tokens · 2s\)$/);
 	state = reduceActivityState(state, { type: "tool-start", now: 2_001, toolCallId: "a", name: "read", args: { path: "C:\\项目\\数据.ts" } });
 	state = reduceActivityState(state, { type: "tool-start", now: 2_002, toolCallId: "b", name: "bash", args: { command: "npm test" } });
-	assert.match(plain(formatActivityMessage(state, { now: 3_000, palette })!), /^Running npm test \(\+1 more\)…/);
+	assert.match(plain(formatActivityMessage(state, { now: 3_000, palette })!), /^Cooking… \(thought for 2s · ↓ 1,000 tokens · 3s\)$/);
 	state = reduceActivityState(state, { type: "tool-end", now: 3_001, toolCallId: "b" });
-	assert.match(plain(formatActivityMessage(state, { now: 3_001, palette })!), /^Reading 数据.ts…/);
+	assert.match(plain(formatActivityMessage(state, { now: 3_001, palette })!), /^Cooking… \(thought for 2s · ↓ 1,000 tokens · 3s\)$/);
+	assert.equal(describeToolActivity("bash", { command: "npm test", displaySummary: "运行单元测试" }), "运行单元测试");
+	assert.equal(describeToolActivity("codemode", { code: "// 批量检查配置\nawait tools.read({ path: 'a.ts' });" }), "批量检查配置");
+	assert.equal(describeToolActivity("codemode", { code: "await tools.read({ path: 'a.ts' });", displaySummary: "读取核心配置" }), "读取核心配置");
 	assert.equal(describeToolActivity("mcp__database__queryTable", {}), "Running Query Table");
 	const command = describeToolActivity("bash", { command: `echo ${"中文".repeat(80)}\nsecret` });
 	assert.ok(visibleWidth(command) <= 58);
 	assert.doesNotMatch(command, /…|secret/);
 	assert.equal(describeToolActivity("Agent", { description: "Checking auth" }), "Waiting for agent: Checking auth");
+	assert.equal(extractThinkingHeading("we must **not** match inline\n**检查重试逻辑**\n详细分析\n**融合 spinner 渲染**\n继续"), "融合 spinner 渲染");
+	assert.equal(extractThinkingHeading("**尚未流完的标题"), undefined);
 });
 
 test("Pi renders the activity above the prompt border and keeps the HUD meter on the border", (t) => {
@@ -149,6 +155,122 @@ test("Pi renders the activity above the prompt border and keeps the HUD meter on
 		assert.equal(host.extensionWidgetsAbove.size, 0);
 		assert.match(editor.render(80)[0], new RegExp(kind));
 	}
+});
+
+test("request retries fuse into the above-editor spinner instead of rendering on the prompt border", (t) => {
+	const timers = installFakeTimers();
+	const hudHandlers = new Map<string, (event: unknown, ctx: unknown) => void>();
+	const spinnerHandlers = new Map<string, Set<(event: Record<string, unknown>, ctx: unknown) => void>>();
+	const theme = { style: (text: string) => text, fg: (_key: string, text: string) => text, getFgAnsi: () => "" };
+	const tui = { stopped: false, requestRender() {}, terminal: { rows: 24 }, getClearOnShrink: () => false };
+	const defaultEditor = new CustomEditor(tui as never, { borderColor: (text: string) => text } as never, { matches: () => false } as never, { embedWorkingStatus: true });
+	const customEditor = new CustomEditor(tui as never, { borderColor: (text: string) => text } as never, { matches: () => false } as never, { embedWorkingStatus: true });
+	const host = Object.assign(Object.create(InteractiveMode.prototype), {
+		ui: tui, editor: customEditor, defaultEditor, statusContainer: new Container(),
+		widgetContainerAbove: new Container(), widgetContainerBelow: new Container(),
+		extensionWidgetsAbove: new Map(), extensionWidgetsBelow: new Map(),
+		options: { tuiMode: "regular" }, workingVisible: true,
+	});
+	Object.defineProperty(host, "session", { value: { isStreaming: true } });
+	const ui = { ...host.createExtensionUIContext(), theme };
+	const ctx = {
+		hasUI: true, mode: "tui", cwd: process.cwd(), ui,
+		sessionManager: { getSessionId: () => "retry-ui-test", getSessionFile: () => "/tmp/retry-ui-test.jsonl" },
+		isIdle: () => true,
+		getContextUsage: () => ({ tokens: 296340, contextWindow: 500000, percent: 59.268 }),
+	};
+	const spinnerPi = {
+		on(name: string, handler: (event: Record<string, unknown>, ctx: unknown) => void) {
+			const set = spinnerHandlers.get(name) ?? new Set();
+			set.add(handler);
+			spinnerHandlers.set(name, set);
+			return () => { set.delete(handler); };
+		},
+		getThinkingLevel: () => "off",
+	};
+	const registration = registerActivitySpinner(spinnerPi as never, {
+		frames: ["✻"], random: () => 0,
+		settings: { read: () => settings, invalidate() {} },
+		createReporter: () => ({ start() {}, working() {}, settled() {}, async flush() {}, dispose() {} }),
+	});
+	t.after(() => {
+		host.session.isStreaming = false;
+		registration.dispose();
+		hudHandlers.get("session_shutdown")?.({}, ctx);
+		timers.restore();
+	});
+	registerContextMeter({ on(name: string, handler: (event: unknown, ctx: unknown) => void) { hudHandlers.set(name, handler); }, appendEntry() {} } as never);
+	hudHandlers.get("session_start")!({}, ctx);
+	const emit = (name: string, event: Record<string, unknown> = {}) => {
+		for (const handler of [...spinnerHandlers.get(name) ?? []]) handler(event, ctx);
+	};
+	emit("session_start");
+	emit("agent_start");
+	emit("turn_start", { turnIndex: 0 });
+	emit("turn_end", { turnIndex: 0 });
+	emit("agent_end");
+
+	let stopped = 0;
+	const retryIndicator = {
+		kind: "retry",
+		message: "Retrying (1/3) in 4s... (esc to cancel)",
+		stop() { stopped++; },
+		dispose() { this.stop(); },
+		setMessage(next: string) { this.message = next; },
+		renderInBorder() { return `⠋ ${this.message}`; },
+		renderSpinnerInBorder() { return "⠋"; },
+	};
+	host.showStatusIndicator(retryIndicator);
+	assert.equal(stopped, 1, "redundant native retry frame loop is stopped");
+	assert.doesNotMatch(plain(customEditor.render(80)[0]), /Retrying|⠋/, "prompt top border must not show retry spinner");
+	assert.match(plain(customEditor.render(80)[0]), /296k \(59%\) ──$/, "HUD context meter remains intact on prompt border");
+	assert.equal(plain(host.widgetContainerAbove.render(80).join("")).trim(), "✻ Retrying (1/3)… (in 4s · esc to cancel)");
+
+	retryIndicator.setMessage("Retrying (1/3) in 3s... (esc to cancel)");
+	assert.equal(plain(host.widgetContainerAbove.render(80).join("")).trim(), "✻ Retrying (1/3)… (in 3s · esc to cancel)");
+	assert.doesNotMatch(plain(customEditor.render(80)[0]), /Retrying/);
+
+	// Starting the retried turn transitions smoothly back to normal working verb while keeping border clean.
+	emit("agent_start");
+	emit("turn_start", { turnIndex: 0 });
+	assert.match(plain(host.widgetContainerAbove.render(80).join("")).trim(), /^✻ Accomplishing…/);
+	assert.doesNotMatch(plain(customEditor.render(80)[0]), /Retrying/);
+
+	// Second retry then user abort (clearStatusIndicator) clears spinner cleanly.
+	emit("turn_end", { turnIndex: 0 });
+	emit("agent_end");
+	const retry2 = { ...retryIndicator, message: "Retrying (2/3) in 8s... (esc to cancel)" };
+	host.showStatusIndicator(retry2);
+	assert.equal(plain(host.widgetContainerAbove.render(80).join("")).trim(), "✻ Retrying (2/3)… (in 8s · esc to cancel)");
+	host.clearStatusIndicator("retry");
+	assert.equal(host.extensionWidgetsAbove.size, 0, "aborted retry removes the above-editor spinner");
+	assert.doesNotMatch(plain(customEditor.render(80)[0]), /Retrying/);
+
+	// Compaction and branchSummary also fuse into the above-editor spinner, keeping the prompt border clean.
+	host.showStatusIndicator({ kind: "compaction", message: "Auto-compacting... (esc to cancel)", stop() {}, dispose() {}, renderInBorder: () => "⠋ Auto-compacting... (esc to cancel)", renderSpinnerInBorder: () => "⠋" });
+	assert.doesNotMatch(plain(customEditor.render(80)[0]), /Auto-compacting|⠋/, "prompt top border must not show compaction spinner");
+	assert.match(plain(customEditor.render(80)[0]), /296k \(59%\) ──$/);
+	assert.equal(plain(host.widgetContainerAbove.render(80).join("")).trim(), "✻ Auto-compacting… (esc to cancel)");
+	host.clearStatusIndicator("compaction");
+	assert.equal(host.extensionWidgetsAbove.size, 0);
+
+	host.showStatusIndicator({ kind: "branchSummary", message: "Summarizing branch... (esc to cancel)", stop() {}, dispose() {}, renderInBorder: () => "⠋ Summarizing branch... (esc to cancel)", renderSpinnerInBorder: () => "⠋" });
+	assert.doesNotMatch(plain(customEditor.render(80)[0]), /Summarizing branch|⠋/, "prompt top border must not show branch summary spinner");
+	assert.equal(plain(host.widgetContainerAbove.render(80).join("")).trim(), "✻ Summarizing branch… (esc to cancel)");
+	host.clearStatusIndicator("branchSummary");
+	assert.equal(host.extensionWidgetsAbove.size, 0);
+
+	// Other extensions calling ctx.ui.setWorkingMessage feed the above-editor spinner.
+	emit("agent_start");
+	emit("turn_start", { turnIndex: 0 });
+	ui.setWorkingMessage("Indexing repository symbols");
+	assert.equal(plain(host.widgetContainerAbove.render(80).join("")).trim(), "✻ Indexing repository symbols…");
+	ui.setWorkingMessage("Working");
+	assert.match(plain(host.widgetContainerAbove.render(80).join("")).trim(), /^✻ Accomplishing…/);
+	ui.setWorkingMessage("Syncing cache");
+	assert.equal(plain(host.widgetContainerAbove.render(80).join("")).trim(), "✻ Syncing cache…");
+	ui.setWorkingMessage(undefined);
+	assert.match(plain(host.widgetContainerAbove.render(80).join("")).trim(), /^✻ Accomplishing…/);
 });
 
 test("frame data retains upstream platform differences and verb selection is deterministic", () => {

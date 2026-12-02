@@ -4,9 +4,10 @@ import { activeBackgroundWorkCount, BACKGROUND_ACTIVITY_EVENT } from "../shared/
 import { isChildSessionContext } from "../shared/child-session-context.ts";
 import { createHerdrStateReporter, type HerdrStateReporter, type HerdrStateReporterOptions } from "./herdr-state.ts";
 import { canUseActivityUI, createActivityIndicator, createActivityScheduler, type ActivityIndicator, type ActivityScheduler } from "./indicator.ts";
-import { colorSpinnerFrames, formatActivityMessage, resolveActivityPalette, type ActivityTheme } from "./presentation.ts";
+import { colorSpinnerFrames, extractThinkingHeading, formatActivityMessage, resolveActivityPalette, type ActivityTheme } from "./presentation.ts";
+import { acquireHostStatusBridge, attachWorkingMessageBridge, type HostStatusBridgeHandle } from "./host-status-bridge.ts";
 import { createSpinnerSettingsLoader, type SpinnerSettingsLoader } from "./settings.ts";
-import { createActivityState, isActivityWorking, nextActivityDelay, reduceActivityState, type ActivityEvent, type ActivityState } from "./state.ts";
+import { createActivityState, isActivityWorking, nextActivityDelay, reduceActivityState, type ActivityEvent, type ActivityState, type HostActivityStatus } from "./state.ts";
 import { getSpinnerFrames, pickSpinnerVerb } from "./verbs.ts";
 import type { TokenStreamEvent } from "./tokens.ts";
 
@@ -28,8 +29,31 @@ export interface ActivitySpinnerRegistration {
 type ActivityHandler = (event: Record<string, unknown>, ctx: ExtensionContext) => void;
 const REGISTRATION_KEY = Symbol.for("pi.cockpit.activityRegistration");
 
+const THINKING_BUFFER_MAX_CHARS = 4_096;
 function record(value: unknown): Record<string, unknown> | undefined {
 	return value !== null && typeof value === "object" ? value as Record<string, unknown> : undefined;
+}
+function stringField(source: Record<string, unknown> | undefined, ...keys: string[]): string | undefined {
+	for (const key of keys) {
+		if (typeof source?.[key] === "string" && source[key].trim()) return source[key].trim();
+	}
+	return undefined;
+}
+function todoSnapshot(args: unknown): { activeLabel?: string; nextPendingLabel?: string } {
+	const todos = record(args)?.todos;
+	if (!Array.isArray(todos)) return {};
+	let activeLabel: string | undefined;
+	let nextPendingLabel: string | undefined;
+	for (const item of todos) {
+		const entry = record(item);
+		if (!entry) continue;
+		if (entry.status === "in_progress" && !activeLabel) {
+			activeLabel = stringField(entry, "activeForm", "content", "subject");
+		} else if (entry.status === "pending" && !nextPendingLabel) {
+			nextPendingLabel = stringField(entry, "content", "subject", "activeForm");
+		}
+	}
+	return { activeLabel, nextPendingLabel };
 }
 function turnId(event: Record<string, unknown>): number | undefined {
 	return typeof event.turnIndex === "number" && Number.isInteger(event.turnIndex) ? event.turnIndex : undefined;
@@ -57,18 +81,20 @@ export function registerActivitySpinner(pi: ExtensionAPI, options: ActivitySpinn
 	let retiredContexts = new WeakSet<object>();
 	let ownerKey: string | object | undefined;
 	let indicator: ActivityIndicator | undefined;
+	let hostStatusBridge: HostStatusBridgeHandle | undefined;
+	let detachWorkingMessage: (() => void) | undefined;
 	let reporter: HerdrStateReporter | undefined;
 	let cancelTimer: (() => void) | undefined;
 	let timerDue: number | undefined;
 	let timerGeneration = 0;
 	let lastTickAt = now();
-	let hostStatus = false;
 	let messageSerial = 0;
 	let currentMessageId: string | undefined;
 	let messageObjects = new WeakMap<object, string>();
 	let messageKeys = new Map<string, string>();
 	let messageTurns = new Map<string, number | undefined>();
 	let ignoredMessageKeys = new Set<string>();
+	let thinkingBuffer = "";
 	let sessionOpen = false;
 	let rootWorking = false;
 	let backgroundWorking = false;
@@ -82,6 +108,12 @@ export function registerActivitySpinner(pi: ExtensionAPI, options: ActivitySpinn
 	function clearSession(): void {
 		stopTimer();
 		state = createActivityState(state.generation + 1);
+		const previousHostBridge = hostStatusBridge;
+		hostStatusBridge = undefined;
+		try { previousHostBridge?.dispose(); } catch { /* Continue releasing the remaining session resources. */ }
+		const previousWorkingDetach = detachWorkingMessage;
+		detachWorkingMessage = undefined;
+		try { previousWorkingDetach?.(); } catch { /* Continue releasing the remaining session resources. */ }
 		const previousIndicator = indicator;
 		indicator = undefined;
 		try { previousIndicator?.dispose(); } catch { /* Continue releasing the remaining session resources. */ }
@@ -91,7 +123,6 @@ export function registerActivitySpinner(pi: ExtensionAPI, options: ActivitySpinn
 		activeContext = undefined;
 		ownerKey = undefined;
 		resetMessageAccounting();
-		hostStatus = false;
 		sessionOpen = false;
 		rootWorking = false;
 		backgroundWorking = false;
@@ -127,8 +158,41 @@ export function registerActivitySpinner(pi: ExtensionAPI, options: ActivitySpinn
 			if (replace) { clearSession(); retiredContexts.delete(ctx); }
 			ownerKey = key;
 			activeContext = ctx;
-			if (!indicator) indicator = options.createIndicator?.(clearSession) ?? createActivityIndicator({ scheduler, onDetached: clearSession });
+			if (!indicator) indicator = options.createIndicator?.(clearSession) ?? createActivityIndicator({
+				scheduler,
+				onDetached: clearSession,
+				onTui: (tui) => hostStatusBridge?.attachTui(tui),
+			});
 			if (!indicator.bind(ctx)) { clearSession(); return false; }
+			if (!hostStatusBridge) {
+				hostStatusBridge = acquireHostStatusBridge({
+					onStart(status) {
+						if (disposed || !activeContext) return;
+						rootWorking = true;
+						lastTickAt = now();
+						dispatch({ type: "host-status-start", now: lastTickAt, status });
+						reportAggregatedState(activeContext);
+					},
+					onUpdate(status) {
+						if (disposed || !activeContext) return;
+						lastTickAt = now();
+						dispatch({ type: "host-status-update", now: lastTickAt, status });
+					},
+					onEnd(kind) {
+						if (disposed || !activeContext) return;
+						dispatch({ type: "host-status-end", now: now(), kind });
+					},
+				});
+			}
+			if (!detachWorkingMessage) {
+				detachWorkingMessage = attachWorkingMessageBridge(
+					ctx.ui as unknown as { setWorkingMessage?: (message?: string) => void },
+					(message) => {
+						if (disposed || !activeContext) return;
+						dispatch({ type: "working-message", now: now(), message });
+					},
+				);
+			}
 			if (!reporter) reporter = options.createReporter?.() ?? createHerdrStateReporter({ ...options.herdr, nextSequence: nextReportSequence });
 			if (!sessionOpen) {
 				sessionOpen = true;
@@ -160,6 +224,7 @@ export function registerActivitySpinner(pi: ExtensionAPI, options: ActivitySpinn
 		messageKeys = new Map();
 		currentMessageId = undefined;
 		messageTurns = new Map();
+		thinkingBuffer = "";
 	}
 	function messageId(message: unknown, start = false): string {
 		const value = record(message);
@@ -192,7 +257,6 @@ export function registerActivitySpinner(pi: ExtensionAPI, options: ActivitySpinn
 			try { effort = pi.getThinkingLevel(); } catch { /* Older hosts may not expose effort. */ }
 			const message = formatActivityMessage(state, { now: now(), palette, effort });
 			if (generation !== state.generation) return false;
-			if (hostStatus) return indicator.clear(); // Native retry/compaction indicators own their text/frames.
 			if (isActivityWorking(state) && message) return indicator.working(message, colorSpinnerFrames(frames, palette));
 			if (message) return indicator.completion(message);
 			return indicator.clear();
@@ -202,7 +266,7 @@ export function registerActivitySpinner(pi: ExtensionAPI, options: ActivitySpinn
 		if (!activeContext || !indicator || disposed) return;
 		const at = now();
 		const delay = nextActivityDelay(state, at);
-		if (delay === undefined || hostStatus) { stopTimer(); return; }
+		if (delay === undefined) { stopTimer(); return; }
 		const due = at + delay;
 		if (cancelTimer && timerDue !== undefined && timerDue <= due) return;
 		stopTimer();
@@ -263,7 +327,6 @@ export function registerActivitySpinner(pi: ExtensionAPI, options: ActivitySpinn
 	});
 	const requestStart: ActivityHandler = (_event, ctx) => {
 		if (!acceptContext(ctx)) return;
-		hostStatus = false;
 		rootWorking = true;
 		if (!state.requestActive) resetMessageAccounting();
 		lastTickAt = now();
@@ -276,10 +339,10 @@ export function registerActivitySpinner(pi: ExtensionAPI, options: ActivitySpinn
 		if (!acceptContext(ctx)) return;
 		const id = turnId(event);
 		if (id !== undefined && (state.completedTurns.has(id) || (state.turnActive && id === state.turnId) || (state.turnId !== undefined && id < state.turnId))) return;
-		hostStatus = false;
 		rootWorking = true;
 		if (!state.requestActive) resetMessageAccounting();
 		currentMessageId = undefined;
+		thinkingBuffer = "";
 		const at = now(); lastTickAt = at;
 		dispatch({ type: "turn-start", now: at, turnId: id, verb: pickSpinnerVerb(options.random) });
 		reportAggregatedState(ctx);
@@ -288,6 +351,7 @@ export function registerActivitySpinner(pi: ExtensionAPI, options: ActivitySpinn
 		if (record(event.message)?.role !== "assistant" || !acceptContext(ctx)) return;
 		if (!messageBelongsHere(event.message)) return;
 		currentMessageId = messageId(event.message, true);
+		thinkingBuffer = "";
 		dispatch({ type: "message-start", now: now(), messageId: currentMessageId });
 	});
 	on("message_update", (event, ctx) => {
@@ -297,7 +361,18 @@ export function registerActivitySpinner(pi: ExtensionAPI, options: ActivitySpinn
 		const message = event.message ?? stream.partial ?? stream.message ?? stream.error;
 		if (!messageBelongsHere(message)) return;
 		currentMessageId = messageId(message, stream.type === "start");
-		dispatch({ type: "message-update", now: now(), messageId: currentMessageId, event: stream as unknown as TokenStreamEvent });
+		const at = now();
+		dispatch({ type: "message-update", now: at, messageId: currentMessageId, event: stream as unknown as TokenStreamEvent });
+		if (stream.type === "thinking_delta" && typeof stream.delta === "string" && stream.delta) {
+			thinkingBuffer += stream.delta;
+			if (thinkingBuffer.length > THINKING_BUFFER_MAX_CHARS) {
+				thinkingBuffer = thinkingBuffer.slice(-THINKING_BUFFER_MAX_CHARS);
+			}
+			const heading = extractThinkingHeading(thinkingBuffer);
+			if (heading && heading !== state.thinkingHeading) {
+				dispatch({ type: "thinking-heading", now: at, heading });
+			}
+		}
 	});
 	on("message_end", (event, ctx) => {
 		if (record(event.message)?.role !== "assistant" || !acceptContext(ctx)) return;
@@ -307,11 +382,34 @@ export function registerActivitySpinner(pi: ExtensionAPI, options: ActivitySpinn
 	});
 	on("tool_execution_start", (event, ctx) => {
 		if (typeof event.toolCallId !== "string" || !acceptContext(ctx)) return;
-		dispatch({ type: "tool-start", now: now(), toolCallId: event.toolCallId, name: typeof event.toolName === "string" ? event.toolName : "", args: event.args });
+		const toolName = typeof event.toolName === "string" ? event.toolName : "";
+		const at = now();
+		dispatch({ type: "tool-start", now: at, toolCallId: event.toolCallId, name: toolName, args: event.args });
+		if (toolName === "TodoWrite" || toolName === "todo_write") {
+			const snap = todoSnapshot(event.args);
+			dispatch({ type: "task-sync", now: at, activeLabel: snap.activeLabel, nextPendingLabel: snap.nextPendingLabel });
+		} else if (toolName === "TaskUpdate") {
+			const args = record(event.args);
+			const taskId = stringField(args, "taskId", "task_id");
+			const status = stringField(args, "status");
+			const subject = stringField(args, "subject");
+			const activeForm = stringField(args, "activeForm");
+			if (taskId && (status || subject || activeForm)) dispatch({ type: "task-update", now: at, taskId, status, subject, activeForm });
+		}
 	});
 	on("tool_execution_end", (event, ctx) => {
 		if (typeof event.toolCallId !== "string" || !acceptContext(ctx)) return;
-		dispatch({ type: "tool-end", now: now(), toolCallId: event.toolCallId });
+		const at = now();
+		const toolName = typeof event.toolName === "string" ? event.toolName : "";
+		if (event.isError !== true && (toolName === "TaskCreate" || toolName === "TaskUpdate")) {
+			const details = record(record(event.result)?.details);
+			const taskId = stringField(details, "id", "taskId");
+			const status = stringField(details, "status");
+			const subject = stringField(details, "subject");
+			const activeForm = stringField(details, "activeForm");
+			if (taskId && (status || subject || activeForm)) dispatch({ type: "task-update", now: at, taskId, status, subject, activeForm });
+		}
+		dispatch({ type: "tool-end", now: at, toolCallId: event.toolCallId });
 	});
 	on("turn_end", (event, ctx) => {
 		if (!acceptContext(ctx)) return;
@@ -324,21 +422,42 @@ export function registerActivitySpinner(pi: ExtensionAPI, options: ActivitySpinn
 	on("agent_settled", (_event, ctx) => {
 		if (!acceptContext(ctx)) return;
 		try { if (ctx.isIdle() !== true) return; } catch { clearSession(); return; }
-		hostStatus = false;
 		rootWorking = false;
 		syncBackgroundState(ctx);
 		dispatch({ type: "settled", now: now() });
 		reportAggregatedState(ctx);
 	});
-	for (const eventName of ["auto_retry_start", "compaction_start"]) on(eventName, (_event, ctx) => {
+	on("auto_retry_start", (event, ctx) => {
 		if (!acceptContext(ctx)) return;
-		hostStatus = true;
 		rootWorking = true;
-		state = reduceActivityState(state, { type: "request-start", now: now() });
-		state = { ...state, completion: undefined };
-		stopTimer(); indicator?.clear(); reportAggregatedState(ctx);
+		const at = now();
+		lastTickAt = at;
+		const attempt = typeof event.attempt === "number" && Number.isFinite(event.attempt) ? event.attempt : undefined;
+		const maxAttempts = typeof event.maxAttempts === "number" && Number.isFinite(event.maxAttempts) ? event.maxAttempts : undefined;
+		const delayMs = typeof event.delayMs === "number" && Number.isFinite(event.delayMs) && event.delayMs > 0 ? event.delayMs : undefined;
+		const status: HostActivityStatus = { kind: "retry", attempt, maxAttempts, retryAt: delayMs !== undefined ? at + delayMs : undefined };
+		dispatch({ type: "host-status-start", now: at, status });
+		reportAggregatedState(ctx);
 	});
-	for (const eventName of ["auto_retry_end", "compaction_end", "model_select", "session_compact"]) on(eventName, (_event, ctx) => {
+	on("auto_retry_end", (_event, ctx) => {
+		if (!acceptContext(ctx)) return;
+		dispatch({ type: "host-status-end", now: now(), kind: "retry" });
+	});
+	on("compaction_start", (event, ctx) => {
+		if (!acceptContext(ctx)) return;
+		rootWorking = true;
+		const at = now();
+		lastTickAt = at;
+		const reason = typeof event.reason === "string" ? event.reason : undefined;
+		const message = reason === "manual" ? "Compacting context" : reason === "overflow" ? "Context overflow detected, Auto-compacting" : "Auto-compacting";
+		dispatch({ type: "host-status-start", now: at, status: { kind: "compaction", message, cancelHint: "esc to cancel" } });
+		reportAggregatedState(ctx);
+	});
+	on("compaction_end", (_event, ctx) => {
+		if (!acceptContext(ctx)) return;
+		dispatch({ type: "host-status-end", now: now(), kind: "compaction" });
+	});
+	for (const eventName of ["model_select", "session_compact"]) on(eventName, (_event, ctx) => {
 		if (!acceptContext(ctx)) return;
 		if (render()) scheduleTick();
 	});

@@ -136,11 +136,12 @@ function formatToolHeader(name: string, toolArguments: unknown): { title: string
 	}
 	if (name === "apply_patch") return { title: "Apply Patch", summary: path || "patch" };
 	if (name === "Agent") {
-		const type = strArg(args, "subagent_type").trim();
-		const title = type && type !== "Agent" ? `Agent(${type})` : "Agent";
+		const rawType = strArg(args, "subagent_type").trim();
+		const type = rawType && rawType !== "Agent" ? rawType : "";
 		const desc = clipOneLine(strArg(args, "description"));
-		const agentName = strArg(args, "name");
-		return { title, summary: desc, suffix: agentName ? `@${agentName}` : undefined };
+		const agentName = strArg(args, "name").trim();
+		const suffix = type && agentName ? (type === agentName ? type : `${type}@${agentName}`) : type || (agentName ? `@${agentName}` : undefined);
+		return { title: "Agent", summary: desc, suffix };
 	}
 	if (name === "Workflow") return { title: "Workflow", summary: clipOneLine(strArg(args, "name") || strArg(args, "scriptPath") || "script") };
 	const direct = /^mcp__(.+?)__(.+)$/.exec(name);

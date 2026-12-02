@@ -116,7 +116,7 @@ function widgetHost() {
 		},
 	};
 	return { tui, ui, visibility, widget: () => widget, placement: () => placement, writes: () => writes, renders: () => renders,
-		text: () => widget?.render(120).join("").trim() ?? "" };
+		text: () => widget?.render(120).join("\n").trim() ?? "" };
 }
 function hostFixture() {
 	const clock = fakeClock();
@@ -260,21 +260,26 @@ test("late message objects cannot contaminate the next request or a switched ses
 	assert.equal(f.registration.snapshot().tokens.actual, 40);
 });
 
-test("working refresh follows same-object theme changes; retries/compaction retain native indicator authority", (t) => {
+test("working refresh follows same-object theme changes; retry and compaction fuse into spinner cleanly", (t) => {
 	const f = hostFixture(); t.after(() => f.registration.dispose());
 	const root = f.context("root"); f.emit("session_start", root.ctx); f.emit("turn_start", root.ctx, { turnIndex: 0 });
 	assert.match(root.raw(), /^\x1b\[31m/);
 	root.theme("\x1b[32m"); f.clock.tick(1_000);
 	assert.match(root.raw(), /^\x1b\[32m/);
 	f.emit("turn_end", root.ctx, { turnIndex: 0 }); f.emit("agent_end", root.ctx);
-	f.emit("auto_retry_start", root.ctx);
+	f.emit("auto_retry_start", root.ctx, { attempt: 1, maxAttempts: 3, delayMs: 4_000 });
+	assert.equal(root.text(), "✻ Retrying (1/3)… (in 4s · esc to cancel)");
+	f.clock.tick(1_000);
+	assert.equal(root.text(), "✻ Retrying (1/3)… (in 3s · esc to cancel)");
+	f.emit("auto_retry_end", root.ctx, { success: false, attempt: 1 });
 	assert.equal(root.text(), "");
-	assert.equal(f.clock.tasks.size, 0, "native countdown owns retry timers");
-	f.emit("auto_retry_end", root.ctx); f.clock.tick(5_000);
-	assert.equal(root.text(), "");
+	assert.equal(f.clock.tasks.size, 0, "cancelled/ended retry leaves zero timers");
 	f.emit("agent_start", root.ctx); f.emit("turn_start", root.ctx, { turnIndex: 0 });
 	assert.match(root.text(), /^✻ Accomplishing…/);
-	f.emit("compaction_start", root.ctx);
+	f.emit("turn_end", root.ctx, { turnIndex: 0 }); f.emit("agent_end", root.ctx);
+	f.emit("compaction_start", root.ctx, { reason: "manual" });
+	assert.equal(root.text(), "✻ Compacting context… (esc to cancel)");
+	f.emit("compaction_end", root.ctx);
 	assert.equal(root.text(), "");
 	assert.equal(f.clock.tasks.size, 0);
 });
@@ -495,4 +500,54 @@ test("parent Herdr reporter aggregates active background agents and workflows un
 	f.emit("session_start", reloaded.ctx);
 	await flushMicrotasks();
 	assert.equal(states().at(-1), "working");
+});
+
+test("spinner renders Claude Code style: activeForm headline, └ Next / └ thinking heading without tool descriptions", (t) => {
+	const f = hostFixture(); t.after(() => f.registration.dispose());
+	const root = f.context("root");
+	const lines = () => root.text().split("\n");
+	f.emit("session_start", root.ctx);
+	f.emit("before_agent_start", root.ctx, { messageType: "user", prompt: "排查登录重试边框显示问题" });
+	f.emit("agent_start", root.ctx);
+	f.emit("turn_start", root.ctx, { turnIndex: 0 });
+	assert.equal(root.text(), "✻ Accomplishing…");
+
+	// Completed thinking heading appears as a Claude Code subline under the whimsical verb.
+	const message = { role: "assistant", timestamp: 1, content: [] };
+	f.emit("message_start", root.ctx, { message });
+	f.emit("message_update", root.ctx, { message, assistantMessageEvent: { type: "thinking_start", contentIndex: 0 } });
+	f.emit("message_update", root.ctx, { message, assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: "**定位" } });
+	assert.equal(lines().length, 1);
+	f.emit("message_update", root.ctx, { message, assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: "重试钩子**\n先检查 register.ts" } });
+	assert.match(root.text(), /^✻ Accomplishing… \(thinking/);
+	assert.match(root.text(), /└ 定位重试钩子$/);
+
+	// Running a tool does not replace the verb or add a tool description to the spinner.
+	f.emit("tool_execution_start", root.ctx, { toolCallId: "t1", toolName: "bash", args: { command: "npm test", displaySummary: "运行活动状态测试" } });
+	assert.match(root.text(), /^✻ Accomplishing…/);
+	assert.doesNotMatch(root.text(), /运行活动状态测试|npm test/);
+	f.emit("tool_execution_end", root.ctx, { toolCallId: "t1", toolName: "bash", isError: false });
+
+	// Active Task replaces the verb with activeForm, and a pending task renders as "└ Next: ...".
+	f.emit("tool_execution_start", root.ctx, { toolCallId: "t2", toolName: "TaskCreate", args: { subject: "融合重试显示", activeForm: "融合重试状态到 spinner" } });
+	f.emit("tool_execution_end", root.ctx, { toolCallId: "t2", toolName: "TaskCreate", isError: false, result: { details: { id: "1", subject: "融合重试显示", activeForm: "融合重试状态到 spinner", status: "pending" } } });
+	f.emit("tool_execution_start", root.ctx, { toolCallId: "t3", toolName: "TaskCreate", args: { subject: "更新活动状态测试" } });
+	f.emit("tool_execution_end", root.ctx, { toolCallId: "t3", toolName: "TaskCreate", isError: false, result: { details: { id: "2", subject: "更新活动状态测试", status: "pending" } } });
+	f.emit("tool_execution_start", root.ctx, { toolCallId: "t4", toolName: "TaskUpdate", args: { taskId: "1", status: "in_progress" } });
+	f.emit("tool_execution_end", root.ctx, { toolCallId: "t4", toolName: "TaskUpdate", isError: false, result: { details: { id: "1", subject: "融合重试显示", activeForm: "融合重试状态到 spinner", status: "in_progress" } } });
+	assert.match(root.text(), /^✻ 融合重试状态到 spinner…/);
+	assert.match(root.text(), /└ Next: 更新活动状态测试$/);
+
+	// Running a tool while a task is active keeps the task headline and Next subline intact.
+	f.emit("tool_execution_start", root.ctx, { toolCallId: "t5", toolName: "read", args: { path: "src/activity/register.ts" } });
+	assert.match(root.text(), /^✻ 融合重试状态到 spinner…/);
+	assert.match(root.text(), /└ Next: 更新活动状态测试$/);
+	assert.doesNotMatch(root.text(), /Reading register\.ts/);
+	f.emit("tool_execution_end", root.ctx, { toolCallId: "t5", toolName: "read", isError: false });
+
+	// Completing the task returns to the whimsical verb with the remaining Next task.
+	f.emit("tool_execution_start", root.ctx, { toolCallId: "t6", toolName: "TaskUpdate", args: { taskId: "1", status: "completed" } });
+	f.emit("tool_execution_end", root.ctx, { toolCallId: "t6", toolName: "TaskUpdate", isError: false, result: { details: { id: "1", status: "completed" } } });
+	assert.match(root.text(), /^✻ Accomplishing…/);
+	assert.match(root.text(), /└ Next: 更新活动状态测试$/);
 });

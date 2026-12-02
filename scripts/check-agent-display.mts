@@ -137,7 +137,7 @@ try {
 		await shows(/PARENT_FOREGROUND_DONE/, "the answer after the waited-for agent");
 		assert.equal(jobs.get("fg"), 2, "one child turn before read and one after its result");
 		let text = await screen("an agent the model waited for");
-		assert.match(text, /Agent\(Explore\) Inspect notes/);
+		assert.match(text, /Agent Inspect notes Explore/);
 		assert.match(text, /└ Done · 1 tool call · [\d.]+[kM]? tokens · \d+s/);
 		assert.doesNotMatch(text, /run_in_background|FIXTURE_JOB:fg/, "the call is a card, not its JSON arguments");
 		passed.push("a waited-for Agent call is one card: type description, then Done with its counts");
@@ -150,10 +150,10 @@ try {
 		assert.match(text, /Agent Survey code @surveyor/);
 		assert.match(text, /surveyor general-purpose · Survey code/, "a separate agent row, not the call heading, names the running agent");
 		gates.get("bg")!.release();
-		await shows(/Agent surveyor · completed/, "the result notice");
+		await shows(/Agent general-purpose@surveyor · completed/, "the result notice");
 		await waitUntil(() => parentRequests >= beforeBackground + 3, "the parent's turn for the result");
 		text = await screen("a background agent's result");
-		assert.match(text, /● Agent surveyor · completed[\s\S]*└ [\d.]+[kM]? tokens · \d+s/);
+		assert.match(text, /● Agent general-purpose@surveyor · completed[\s\S]*└ [\d.]+[kM]? tokens · \d+s/);
 		assert.doesNotMatch(text, /To continue its work, send it a message/, "the collapsed notice holds no result text");
 		passed.push("a background Agent call says where it runs, and its result arrives as a one-line notice that wakes the parent");
 

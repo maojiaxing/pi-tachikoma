@@ -153,9 +153,9 @@ test("the transcript matches main-agent message formatting: user prompt, thinkin
 	assert.deepEqual(wrapped.map(strip), [" ● 一二三四五", "   六七八九十"]);
 
 	const agentCall = viewer.transcriptLines([
-		{ role: "assistant", content: [{ type: "toolCall", id: "a1", name: "Agent", arguments: { subagent_type: "general-purpose", description: "审查历史提交生命周期", name: "f601aaf-lifecycle" } }] },
+		{ role: "assistant", content: [{ type: "toolCall", id: "a1", name: "Agent", arguments: { subagent_type: "Explore", description: "定位理论应收明细", name: "locate-policy-receivable" } }] },
 	], plainTheme, 100, { active: false });
-	assert.equal(strip(agentCall[0]), " ◌ Agent(general-purpose) 审查历史提交生命周期 @f601aaf-lifecycle");
+	assert.equal(strip(agentCall[0]), " ◌ Agent 定位理论应收明细 Explore@locate-policy-receivable");
 });
 
 test("three idle teammates fold together and disappear after thirty idle seconds", async (t) => {
