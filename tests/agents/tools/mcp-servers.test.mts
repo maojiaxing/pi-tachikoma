@@ -221,8 +221,16 @@ test("a failed MCP initialization closes the transport and never invokes its too
 	const fixture = await createSuiteFixture(testContext, { flags: { agents: JSON.stringify({ reader: { description: "Has a failing server", prompt: "", mcpServers: [{ echo: echo.config }] } }) } });
 	fixture.setAgentResponder(inSequence([{ name: "mcp__echo__echo", parameters: { text: "unavailable" } }]));
 	await fixture.call(agentCall("reader"));
-	await waitFor(() => echo.log().some((line) => line.startsWith("stopped")), "failed initialization transport to close");
-	assert.deepEqual(echo.log().map((line) => line.split(" ")[0]), ["started", "stopped"]);
+	await waitFor(() => {
+		const events = echo.log().map((line) => line.split(" ")[0]);
+		const started = events.filter((event) => event === "started").length;
+		return started > 0 && events.filter((event) => event === "stopped").length === started;
+	}, "failed initialization transport to close");
+	const events = echo.log().map((line) => line.split(" "));
+	const started = events.filter(([event]) => event === "started").map(([, pid]) => pid);
+	const stopped = events.filter(([event]) => event === "stopped").map(([, pid]) => pid);
+	assert.ok(started.length >= 1);
+	assert.deepEqual(stopped.sort(), started.sort());
 	assert.ok(fixture.agentRequests.every((request) => !request.tools.includes("mcp__echo__echo")));
 });
 

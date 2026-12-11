@@ -14,10 +14,14 @@ export const DELEGATION_PACKAGES = {
 	subagents: { packageName: "@tintinweb/pi-subagents" },
 } as const;
 
-function delegationPackageForName(packageName: unknown): DelegationPackage | undefined {
+const NON_DELEGATION_OWN_ENTRY = /(?:^|[\\/])extensions[\\/]transcript\.[cm]?[jt]s$/i;
+
+function delegationPackageForName(packageName: unknown, sourcePath?: string): DelegationPackage | undefined {
 	// Existing sessions and saved resource metadata can still carry the former package names.
 	if (typeof packageName !== "string") return undefined;
-	if (packageName === DELEGATION_PACKAGES.cockpit.packageName || FORMER_PACKAGE_NAMES.includes(packageName)) return "cockpit";
+	if (packageName === DELEGATION_PACKAGES.cockpit.packageName || FORMER_PACKAGE_NAMES.includes(packageName)) {
+		return sourcePath && NON_DELEGATION_OWN_ENTRY.test(sourcePath) ? undefined : "cockpit";
+	}
 	if (packageName === DELEGATION_PACKAGES.herdr.packageName || FORMER_COMPAT_PACKAGE_NAMES.includes(packageName)) return "herdr";
 	if (packageName === DELEGATION_PACKAGES.subagents.packageName) return "subagents";
 	return undefined;
@@ -27,7 +31,7 @@ export function delegationPackageForSource(source: ToolInfo["sourceInfo"]): Dele
 	if (source.source.startsWith("npm:")) {
 		const specification = source.source.slice(4);
 		const versionIndex = specification.lastIndexOf("@");
-		return delegationPackageForName(versionIndex > 0 ? specification.slice(0, versionIndex) : specification);
+		return delegationPackageForName(versionIndex > 0 ? specification.slice(0, versionIndex) : specification, source.path);
 	}
 	if (source.source === "builtin" || source.source === "sdk" || source.path.startsWith("<")) return undefined;
 	// Git and local installs use the nearest manifest. Stop even if it names
@@ -36,7 +40,7 @@ export function delegationPackageForSource(source: ToolInfo["sourceInfo"]): Dele
 	for (;;) {
 		try {
 			const manifest: unknown = JSON.parse(readFileSync(join(directory, "package.json"), "utf8"));
-			return manifest !== null && typeof manifest === "object" && "name" in manifest ? delegationPackageForName(manifest.name) : undefined;
+			return manifest !== null && typeof manifest === "object" && "name" in manifest ? delegationPackageForName(manifest.name, source.path) : undefined;
 		} catch (error) {
 			if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT") return undefined;
 		}

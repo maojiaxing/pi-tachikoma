@@ -152,6 +152,10 @@ Enable Teams with `PI_COCKPIT_AGENT_TEAMS=1` or `cockpit.agents.teams: true`. Na
 
 For development from a checkout, install runtime dependencies with `npm ci --omit=peer --ignore-scripts`. `acorn` and `ajv` are loaded only when script parsing/schema validation is needed.
 
+## ACP integration proposal
+
+The [ACP server design](docs/acp-server-design.md) describes how an editor such as Zed could start a Tachikoma session, edit open buffers, and run commands in client-managed terminals. It links to the session protocol, Pi Operations bridge, and acceptance cases.
+
 ## Tests
 
 Validation includes the Node test suite, two independent HUD checks, strict TypeScript checks, package inspection and opt-in Pi/Core runs. See the [UI regression record](docs/ui-migration-terminal-verification.md), the [CLI/PTY results and limits](docs/ui-migration-pty.md), and the [Agent Suite implementation plan](docs/agent-suite-implementation-plan.md).

@@ -1,9 +1,9 @@
 /** Settings behavior extracted from pi-claude-code-ui's settings-path.ts and index.ts. */
-import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { writeFileAtomic } from "../shared/atomic-file.ts";
 import { normalizeBashIntentMode, type BashIntentMode } from "./bash/intent.ts";
 
 export type ToolBackgroundMode = "default" | "transparent" | "outlines";
@@ -236,16 +236,11 @@ function writePersistedKey<K extends PersistedSettingsKey>(path: string, key: K,
 	}
 	if (value === undefined) delete settings[key];
 	else settings[key] = value;
-	const temporary = join(dirname(path), `.${basename(path)}.${process.pid}.${randomUUID()}.tmp`);
 	try {
-		mkdirSync(dirname(path), { recursive: true });
-		writeFileSync(temporary, `${JSON.stringify(settings, null, 2)}\n`, { encoding: "utf8", flag: "wx", mode: 0o600 });
-		renameSync(temporary, path);
+		writeFileAtomic(path, `${JSON.stringify(settings, null, 2)}\n`);
 		return true;
 	} catch {
 		return false;
-	} finally {
-		try { unlinkSync(temporary); } catch { /* renamed, or never created */ }
 	}
 }
 

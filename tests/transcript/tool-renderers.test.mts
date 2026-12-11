@@ -454,3 +454,64 @@ test("the selected SDK's public resolver declaration is exactly the integration 
 	assert.equal(typeof callType, "function");
 	assert.equal(typeof resultType, "function");
 });
+
+test("reading SKILL.md delegates to Pi's native read renderer while ordinary reads keep custom presentation", async (t) => {
+	const f = await fixture(t);
+	const { ToolExecutionComponent, createReadToolDefinition } = f.sdk;
+	const screen = { children: [], requestRender() {} } as unknown as TUI;
+	const nativeRead = createReadToolDefinition(f.harness.directory);
+	const resolved = f.select("read", () => nativeRead);
+	const skillArgs = { path: join(f.harness.directory, "skills", "ponytail-audit", "SKILL.md") };
+	const skillResult = { content: [{ type: "text", text: "# Ponytail Audit\nCheck everything." }], isError: false };
+
+	const nativeRow = new ToolExecutionComponent("read", "skill-native", skillArgs, { outputPad: 1 }, nativeRead, screen, f.harness.directory);
+	const resolvedRow = new ToolExecutionComponent("read", "skill-resolved", skillArgs, { outputPad: 1 }, resolved, screen, f.harness.directory);
+	for (const row of [nativeRow, resolvedRow]) {
+		row.setArgsComplete();
+		row.markExecutionStarted();
+		row.updateResult(skillResult, false);
+	}
+	assert.deepEqual(resolvedRow.render(100), nativeRow.render(100), "collapsed SKILL.md matches Pi's native read box exactly");
+	const collapsedPlain = stripAnsi(resolvedRow.render(100).join("\n"));
+	assert.match(collapsedPlain, /\[skill\] ponytail-audit/);
+	assert.doesNotMatch(collapsedPlain, /●|lines loaded/);
+
+	nativeRow.setExpanded(true);
+	resolvedRow.setExpanded(true);
+	assert.deepEqual(resolvedRow.render(100), nativeRow.render(100), "expanded SKILL.md matches Pi's native read box exactly");
+
+	const errorResult = { content: [{ type: "text", text: "ENOENT: no such file" }], isError: true };
+	nativeRow.setExpanded(false);
+	resolvedRow.setExpanded(false);
+	nativeRow.updateResult(errorResult, false);
+	resolvedRow.updateResult(errorResult, false);
+	assert.deepEqual(resolvedRow.render(100), nativeRow.render(100), "errored SKILL.md matches Pi's native read box exactly");
+
+	const normalRow = new ToolExecutionComponent("read", "normal-read", { path: "notes.ts" }, { outputPad: 1 }, resolved, screen, f.harness.directory);
+	normalRow.setArgsComplete();
+	normalRow.markExecutionStarted();
+	normalRow.updateResult({ content: [{ type: "text", text: "const x = 1;\nconst y = 2;" }], isError: false }, false);
+	const normalPlain = stripAnsi(normalRow.render(100).join("\n"));
+	assert.match(normalPlain, /● Read notes\.ts/);
+	assert.match(normalPlain, /2 lines loaded/);
+});
+
+test("edit results omit the branch summary row and align the diff block with Edit's first letter", async (t) => {
+	const f = await fixture(t);
+	for (const outputPad of [0, 1]) {
+		const args = { path: "src/app.ts", oldText: "const a = 1;", newText: "const a = 2;" };
+		const ctx = f.context(args, { outputPad, expanded: true });
+		const header = stripAnsi(f.select("edit").renderCall!(args, f.theme, ctx).render(100)[0] ?? "");
+		const editColumn = header.indexOf("Edit");
+		assert.equal(editColumn, outputPad + 2);
+		const diffComponent = f.renderResult("edit", result([{ type: "text", text: "Updated" }], {
+			_type: "editInfo", added: 1, removed: 1, editLine: 14,
+			preview: [{ oldLine: 14, newLine: 14, oldText: "const a = 1;" }],
+		}), ctx, { expanded: true, isPartial: false });
+		const lines = (await completeDiff(diffComponent, 100)).split("\n").filter(Boolean);
+		assert.ok(lines.length >= 2);
+		assert.ok(lines.every((line) => !line.includes("└") && !line.includes("+1 -1") && !line.trim().startsWith("line 14")));
+		const diffIndent = lines[0].match(/^ */)?.[0].length ?? 0;
+		assert.equal(diffIndent, editColumn, `diff block should start at column ${editColumn} (aligned with Edit)`);
+	}
+});

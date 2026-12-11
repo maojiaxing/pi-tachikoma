@@ -6,6 +6,7 @@
  */
 import { execFile } from "node:child_process";
 import { createConnection, type Socket } from "node:net";
+import { StringDecoder } from "node:string_decoder";
 import { promisify } from "node:util";
 
 const executeFile = promisify(execFile);
@@ -105,6 +106,7 @@ interface PendingRpc {
 class HerdrJsonRpcConnection {
 	private socket: HerdrSocketLike | undefined;
 	private buffer = "";
+	private decoder = new StringDecoder("utf8");
 	private nextId = 0;
 	private readyPromise: Promise<void> | undefined;
 	private readonly pending = new Map<number, PendingRpc>();
@@ -190,7 +192,7 @@ class HerdrJsonRpcConnection {
 	}
 
 	private onData(chunk: Buffer | string): void {
-		this.buffer += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+		this.buffer += typeof chunk === "string" ? chunk : this.decoder.write(chunk);
 		let newline = this.buffer.indexOf("\n");
 		while (newline !== -1) {
 			const line = this.buffer.slice(0, newline).trim();
@@ -222,6 +224,7 @@ class HerdrJsonRpcConnection {
 		this.socket = undefined;
 		this.readyPromise = undefined;
 		this.buffer = "";
+		this.decoder = new StringDecoder("utf8");
 		if (socket) {
 			try { socket.removeAllListeners?.(); } catch { /* ignore */ }
 			try { socket.destroy(); } catch { /* ignore */ }
@@ -330,6 +333,7 @@ export function createHerdrTransport(options: HerdrTransportOptions = {}): Herdr
 				if (!active || disposed) return;
 				cleanupSocket();
 				let buffer = "";
+				const decoder = new StringDecoder("utf8");
 				let current: HerdrSocketLike;
 				try { current = connectSocket(socketPath); }
 				catch { scheduleReconnect(); return; }
@@ -379,7 +383,7 @@ export function createHerdrTransport(options: HerdrTransportOptions = {}): Herdr
 					}
 				});
 				current.on("data", (chunk) => {
-					buffer += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+					buffer += typeof chunk === "string" ? chunk : decoder.write(chunk);
 					let newline = buffer.indexOf("\n");
 					while (newline !== -1) {
 						const line = buffer.slice(0, newline).trim();

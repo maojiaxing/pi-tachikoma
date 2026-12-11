@@ -68,6 +68,7 @@ export class AgentSuite implements SuiteActions {
 	private updateTimer: ReturnType<typeof setTimeout> | undefined;
 	private readonly extensionApi: ExtensionAPI;
 	private pendingLaunches = 0;
+	private readonly launchingNames = new Set<string>();
 	private sessionMcp: McpAccess | undefined;
 	private sessionMcpRestricted = false;
 	/** --agent keeps its MCP boundary even when indirect/deferred tools later become active. */
@@ -197,8 +198,14 @@ export class AgentSuite implements SuiteActions {
 		}
 		this.pendingLaunches++;
 		let preparing = true;
+		let reservedName: string | undefined;
 		try {
-			if (request.name) registry.assertNameFree(request.name);
+			if (request.name) {
+				registry.assertNameFree(request.name);
+				if (this.launchingNames.has(request.name)) throw new Error(`An agent named "${request.name}" is already starting. Choose another name.`);
+				this.launchingNames.add(request.name);
+				reservedName = request.name;
+			}
 			const cwd = resolve(context.cwd, definition.cwd ?? ".");
 			if (!existsSync(cwd) || !statSync(cwd).isDirectory()) throw new Error(`Agent working directory does not exist: ${cwd}`);
 			const teamMember = !caller && this.settings.teams && context.mode === "tui" && Boolean(request.name) && !(request.isolation ?? definition.isolation) && (request.kind ?? "subagent") === "subagent";
@@ -242,6 +249,7 @@ export class AgentSuite implements SuiteActions {
 			// Without a UI the session ends with its turn, so nothing could receive a later result.
 			const foreground = request.workflow ? true : teamMember || definition.background === true ? false : request.background === false || !context.hasUI;
 			const record = registry.create(spec, backend, foreground);
+			if (reservedName) { this.launchingNames.delete(reservedName); reservedName = undefined; }
 			this.pendingLaunches--;
 			preparing = false;
 			let handle;
@@ -281,7 +289,10 @@ export class AgentSuite implements SuiteActions {
 				return { launched: false, record, outcome };
 			}
 			finally { signal?.removeEventListener("abort", stopOnAbort); detachProgress?.(); detachCallerProgress?.(); }
-		} finally { if (preparing) this.pendingLaunches--; }
+		} finally {
+			if (reservedName) this.launchingNames.delete(reservedName);
+			if (preparing) this.pendingLaunches--;
+		}
 	}
 
 	/** A running agent is steered. A finished one starts a new background run with its earlier conversation. */
@@ -340,7 +351,8 @@ export class AgentSuite implements SuiteActions {
 		this.worktreeFinalizers.delete(record.id);
 		const previous = { state: record.state, endedAt: record.endedAt, foreground: record.foreground, delivered: record.delivered, error: record.error, tools: record.tools, stoppedByUser: record.stoppedByUser };
 		registry.update(record, { tools: resumedTools, state: "starting", endedAt: undefined, foreground: false, delivered: false, error: undefined, stoppedByUser: undefined });
-		try { registry.attach(record, await this.runtime.executor.resume(record, message, context)); }
+		const childBinding = resumedTools.includes("Agent") ? this.childBindingFor(record) : undefined;
+		try { registry.attach(record, await this.runtime.executor.resume(record, message, context, childBinding)); }
 		catch (error) {
 			registry.update(record, previous);
 			throw error;

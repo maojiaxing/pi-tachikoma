@@ -288,6 +288,6 @@ export class WorkflowEngine {
 				else { this.record.error = text; if (this.record.state !== "stopped") this.record.state = "failed"; }
 			}
 		};
-		if (immediate) publish(); else this.persistTimer = setTimeout(publish, 40);
+		if (immediate) publish(); else this.persistTimer = setTimeout(publish, 250);
 	}
 }

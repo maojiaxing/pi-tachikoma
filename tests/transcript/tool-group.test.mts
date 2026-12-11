@@ -137,6 +137,8 @@ test("consecutive rows join a group with stable object identity and injected hov
 test("visible assistant boundaries and explicit exclusions prevent grouping", () => {
 	const manager = new GroupManager({}, { excludedTools: new Set(["Agent", "special_card"]) });
 	for (const name of ["bash", "codemode", "Workflow", "edit", "write", "apply_patch", "Agent", "special_card"]) assert.equal(manager.isGroupableTool(new ToolRow(name)), false, name);
+	assert.equal(manager.isGroupableTool(new ToolRow("read", { path: "/skills/ponytail-audit/SKILL.md" })), false, "SKILL.md read stays standalone");
+	assert.equal(manager.isGroupableTool(new ToolRow("read", { path: "src/app.ts" })), true, "ordinary read remains groupable");
 	assert.equal(manager.isGroupableTool(new ToolRow("grep")), true);
 	assert.equal(manager.isGroupableTool({ toolName: "grep", render: () => [] }), false);
 	const a = new ToolRow("read");

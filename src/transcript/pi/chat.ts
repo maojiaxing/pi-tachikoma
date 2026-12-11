@@ -6,6 +6,7 @@ import type { PreferencesSnapshot } from "../preferences.ts";
 import type { PaletteSnapshot } from "../theme/palette.ts";
 import { ThinkingController, type ThinkingEvent } from "../thinking/state.ts";
 import type { ToolRendererRowLifecycle } from "../tools/renderers.ts";
+import { isSkillReadArgs } from "../tools/call-label.ts";
 import type { ChatContainer } from "./chat-root.ts";
 import { bindGroupedImageSettings } from "./grouped-image-settings.ts";
 import { aroundInstanceMethod, replaceInstanceMember } from "./instance-method.ts";
@@ -108,7 +109,11 @@ export function bindChat(chat: ChatContainer, options: ChatOptions): ChatBinding
 				resumed = options.rendererRows.mountRow(rendererState);
 			}
 			if (row.toolName === "read" && !options.owns(row.toolName)) {
-				remove = bindReadImages(row);
+				const unbindImages = bindReadImages(row);
+				const ejectSkill = () => { if (active && isSkillReadArgs(row.args)) groups.ejectToolFromGroup(row); };
+				const unbindArgs = aroundInstanceMethod<[unknown], void>(row, "updateArgs", (next, args) => { next(args); ejectSkill(); });
+				const unbindComplete = aroundInstanceMethod<[], void>(row, "setArgsComplete", (next) => { next(); ejectSkill(); });
+				remove = () => { unbindComplete?.(); unbindArgs?.(); unbindImages?.(); };
 			}
 		} else if (assistant(row)) {
 			// The SDK inserts an empty assistant, then streams into that same object. A settled

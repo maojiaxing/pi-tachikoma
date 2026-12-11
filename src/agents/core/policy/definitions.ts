@@ -68,10 +68,12 @@ export function discoverDefinitions(context: ExtensionContext): AgentDefinition[
 	for (const [directory, source] of directories) {
 		if (!existsSync(directory)) continue;
 		for (const filename of readdirSync(directory).filter((name) => name.endsWith(".md"))) {
-			const { frontmatter, body } = parseFrontmatter(readFileSync(join(directory, filename), "utf8"));
-			const name = typeof frontmatter.name === "string" ? frontmatter.name : filename.slice(0, -3);
-			if (!NAME.test(name)) continue;
-			definitions.set(name, definitionFrom(name, frontmatter, body, source));
+			try {
+				const { frontmatter, body } = parseFrontmatter(readFileSync(join(directory, filename), "utf8"));
+				const name = typeof frontmatter.name === "string" ? frontmatter.name : filename.slice(0, -3);
+				if (!NAME.test(name)) continue;
+				definitions.set(name, definitionFrom(name, frontmatter, body, source));
+			} catch { /* One unreadable or malformed file must not break agent discovery. */ }
 		}
 	}
 	return [...definitions.values()];

@@ -1,6 +1,7 @@
 /** Tool grouping, sentence rendering and chat reordering; all ownership is explicit. */
 import type { Component, TuiMouseEvent, TuiMouseEventResult } from "@earendil-works/pi-tui";
 import { buildBashCommandPresentation } from "../bash/command.ts";
+import { isSkillReadArgs } from "../tools/call-label.ts";
 import {
 	alignTrailingMarkedLine, branchGlyph, brightenAnsi, clampLineWidth, CLIP_MARK, copySkip, isBlankLine,
 	shortPath, stripAnsi, TRAILING_MARK, TRANSPARENT_RESET, truncateToWidth, visibleWidth, WRAP_MARK, type BranchPalette,
@@ -490,6 +491,7 @@ export class GroupManager {
 		if (this.disposed || !record(component) || isToolGroupComponent(component) || typeof component.toolName !== "string"
 			|| typeof component.toolCallId !== "string" || typeof component.render !== "function" || typeof component.invalidate !== "function") return false;
 		const tool = component as unknown as GroupTool;
+		if (nameOf(tool) === "read" && isSkillReadArgs(tool.args)) return false;
 		return !["bash", "codemode", "Workflow", "edit", "write", "apply_patch"].includes(nameOf(tool)) && !excludedTools.has(nameOf(tool))
 			&& !this.options.ownsCard?.(nameOf(tool));
 	}

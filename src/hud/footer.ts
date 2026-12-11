@@ -136,6 +136,7 @@ export function registerFooter(pi: ExtensionAPI): void {
 					tui.requestRender();
 				}
 			}, REFRESH_MS);
+			timer.unref?.();
 
 			return {
 				invalidate() {

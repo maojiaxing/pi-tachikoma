@@ -1,17 +1,24 @@
 /** Trusted project and user workflow files, with safe writes and one source resolver. */
 import { existsSync, lstatSync, readFileSync, readdirSync, mkdirSync } from "node:fs";
-import { dirname, isAbsolute, join, parse, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { getAgentDir, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { writeFileAtomic } from "../../../shared/atomic-file.ts";
 import { parseWorkflowScript, type WorkflowScript } from "./script-meta.ts";
 
 export interface SavedWorkflow { name: string; path: string; source: "user" | "project"; script: WorkflowScript; }
 function userDirectory(): string { return join(getAgentDir(), "workflows"); }
-function refuseSymlinks(path: string): void {
-	const absolute = resolve(path);
-	const root = parse(absolute).root;
-	let current = root;
-	for (const segment of absolute.slice(root.length).split(/[\\/]/).filter(Boolean)) {
+/** Reject symlinks inside a trusted root without failing on symlinked OS ancestors like macOS /tmp. */
+function refuseSymlinks(path: string, base: string): void {
+	const absoluteBase = resolve(base);
+	const absoluteTarget = resolve(path);
+	const rel = relative(absoluteBase, absoluteTarget);
+	if (rel.startsWith("..") || isAbsolute(rel)) {
+		try { if (lstatSync(absoluteTarget).isSymbolicLink()) throw new Error("Workflow paths cannot traverse symbolic links: " + absoluteTarget); }
+		catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+		return;
+	}
+	let current = absoluteBase;
+	for (const segment of rel.split(/[\\/]/).filter(Boolean)) {
 		current = join(current, segment);
 		try { if (lstatSync(current).isSymbolicLink()) throw new Error("Workflow paths cannot traverse symbolic links: " + current); }
 		catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
@@ -19,13 +26,13 @@ function refuseSymlinks(path: string): void {
 }
 export function discoverSavedWorkflows(context: ExtensionContext): SavedWorkflow[] {
 	const found = new Map<string, SavedWorkflow>();
-	const directories: Array<[string, SavedWorkflow["source"]]> = [[userDirectory(), "user"]];
-	if (context.isProjectTrusted()) directories.push([join(context.cwd, ".pi", "workflows"), "project"]);
-	for (const [directory, source] of directories) {
+	const directories: Array<[string, string, SavedWorkflow["source"]]> = [[getAgentDir(), userDirectory(), "user"]];
+	if (context.isProjectTrusted()) directories.push([context.cwd, join(context.cwd, ".pi", "workflows"), "project"]);
+	for (const [base, directory, source] of directories) {
 		if (!existsSync(directory)) continue;
 		for (const filename of readdirSync(directory).filter((file) => file.endsWith(".js"))) {
 			const path = join(directory, filename);
-			try { refuseSymlinks(path); const script = parseWorkflowScript(readFileSync(path, "utf8")); found.set(script.meta.name, { name: script.meta.name, path, source, script }); }
+			try { refuseSymlinks(path, base); const script = parseWorkflowScript(readFileSync(path, "utf8")); found.set(script.meta.name, { name: script.meta.name, path, source, script }); }
 			catch { /* One invalid saved workflow must not prevent Pi startup. */ }
 		}
 	}
@@ -35,7 +42,7 @@ export function resolveWorkflowSource(input: { script?: string; scriptPath?: str
 	if (input.scriptPath) {
 		if (!activeTools.some((tool) => tool.toLowerCase() === "read")) throw new Error("Workflow scriptPath requires the current session's read tool.");
 		const path = isAbsolute(input.scriptPath) ? input.scriptPath : resolve(context.cwd, input.scriptPath);
-		refuseSymlinks(path);
+		refuseSymlinks(path, context.cwd);
 		return parseWorkflowScript(readFileSync(path, "utf8"));
 	}
 	if (input.script !== undefined) return parseWorkflowScript(input.script);
@@ -49,11 +56,12 @@ export function resolveWorkflowSource(input: { script?: string; scriptPath?: str
 export function saveWorkflow(script: string, context: ExtensionContext, source: SavedWorkflow["source"]): SavedWorkflow {
 	const parsed = parseWorkflowScript(script);
 	if (source === "project" && !context.isProjectTrusted()) throw new Error("Pi has not trusted this project; save the workflow at user level instead.");
+	const base = source === "project" ? context.cwd : getAgentDir();
 	const directory = source === "project" ? join(context.cwd, ".pi", "workflows") : userDirectory();
 	const path = join(directory, parsed.meta.name + ".js");
-	refuseSymlinks(path);
+	refuseSymlinks(path, base);
 	mkdirSync(dirname(path), { recursive: true });
-	refuseSymlinks(path);
+	refuseSymlinks(path, base);
 	writeFileAtomic(path, script);
 	return { name: parsed.meta.name, path, source, script: parsed };
 }

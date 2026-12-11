@@ -36,3 +36,16 @@ test("restoring a parent does not follow a directory link to another parent's me
 	symlinkSync(other, join(root, "subagents", "parent"), process.platform === "win32" ? "junction" : "dir");
 	assert.deepEqual(readAgentRecords(root, "parent"), []);
 });
+
+test("restoring a parent still works when the session directory sits under a symlinked ancestor", (t) => {
+	const root = mkdtempSync(join(tmpdir(), "cockpit-recovery-"));
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	const realBase = join(root, "real");
+	const linkedBase = join(root, "linked");
+	const directory = join(realBase, "subagents", "parent");
+	mkdirSync(directory, { recursive: true });
+	symlinkSync(realBase, linkedBase, process.platform === "win32" ? "junction" : "dir");
+	const logicalDirectory = join(linkedBase, "subagents", "parent");
+	writeFileSync(join(directory, "agent-00000001.meta.json"), JSON.stringify(record(logicalDirectory, "00000001")));
+	assert.deepEqual(readAgentRecords(linkedBase, "parent").map((r) => r.id), ["00000001"]);
+});

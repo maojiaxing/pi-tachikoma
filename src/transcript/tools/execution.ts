@@ -1,6 +1,5 @@
 /** Wrap SDK definitions, not getAllTools metadata. Spreading the definition keeps prompt, exposure, prepareArguments and native result fields. */
-import { createBashToolDefinition, createCodemodeExtension, createEditToolDefinition, createFindToolDefinition, createGrepToolDefinition, createLsToolDefinition,
-	createReadToolDefinition, createWriteToolDefinition, type ExtensionAPI, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { createBashToolDefinition, createCodemodeExtension, createEditToolDefinition, createWriteToolDefinition, type ExtensionAPI, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { BashIntentMode } from "../bash/intent.ts";
 import { detectBashFileEdit } from "../bash/file-edit.ts";
@@ -10,13 +9,20 @@ import { finishBashSnapshots, readPreviewFile, snapshotBashFiles, toolFilePath }
 
 const PURPOSE = "Concise user-facing purpose for this command, in the user's current language. Do not include credentials, secrets, or command output.";
 const CODEMODE_PURPOSE = "Concise user-facing purpose for this script, in the user's current language. Do not include credentials, secrets, or script output.";
+const codemodeUnsubscribers = new WeakMap<ExtensionAPI, Array<() => void>>();
+
+function resetCodemodeListeners(pi: ExtensionAPI): void {
+	const previous = codemodeUnsubscribers.get(pi);
+	if (!previous) return;
+	codemodeUnsubscribers.delete(pi);
+	for (const unsubscribe of previous) {
+		try { unsubscribe(); } catch { /* extension already inactive */ }
+	}
+}
+
 export function registerToolExecutors(pi: ExtensionAPI, options: { bashIntent: BashIntentMode; allow?: (name: string) => boolean; cwd?: string }): void {
 	const cwd = options.cwd ?? process.cwd(), allows = options.allow ?? (() => true);
 	const settings = pi.getSettings();
-	if (allows("read")) pi.registerTool(createReadToolDefinition(cwd, { autoResizeImages: settings.images?.autoResize }));
-	if (allows("ls")) pi.registerTool(createLsToolDefinition(cwd));
-	if (allows("grep")) pi.registerTool(createGrepToolDefinition(cwd));
-	if (allows("find")) pi.registerTool(createFindToolDefinition(cwd));
 
 	if (allows("bash")) {
 		const native = createBashToolDefinition(cwd, { commandPrefix: settings.shellCommandPrefix, shellPath: settings.shellPath });
@@ -37,13 +43,27 @@ export function registerToolExecutors(pi: ExtensionAPI, options: { bashIntent: B
 		});
 	}
 	if (allows("codemode") && options.bashIntent === "model") {
+		resetCodemodeListeners(pi);
 		let native: ToolDefinition | undefined;
-		const captureApi = {
-			appendEntry: (customType: string, data?: unknown) => pi.appendEntry(customType, data),
-			getAllTools: () => pi.getAllTools(),
-			getSettings: () => pi.getSettings(),
-			registerTool: (definition: ToolDefinition) => { native = definition; },
-		} as unknown as ExtensionAPI;
+		const unsubscribers: Array<() => void> = [];
+		const captureApi = new Proxy(pi, {
+			get(target, prop) {
+				if (prop === "registerTool") return (definition: ToolDefinition) => { native = definition; };
+				if (prop === "on") {
+					return (...args: unknown[]) => {
+						if (typeof target.on !== "function") return () => {};
+						const unsubscribe = Reflect.apply(target.on, target, args) as (() => void) | void;
+						if (typeof unsubscribe === "function") {
+							unsubscribers.push(unsubscribe);
+							codemodeUnsubscribers.set(pi, unsubscribers);
+						}
+						return unsubscribe;
+					};
+				}
+				const value = Reflect.get(target, prop, target);
+				return typeof value === "function" ? value.bind(target) : value;
+			},
+		});
 		createCodemodeExtension()(captureApi);
 		if (native) {
 			const original = native;
@@ -61,6 +81,8 @@ export function registerToolExecutors(pi: ExtensionAPI, options: { bashIntent: B
 					return original.execute(id, args as never, signal, update, ctx);
 				},
 			});
+		} else {
+			resetCodemodeListeners(pi);
 		}
 	}
 	if (allows("write")) {

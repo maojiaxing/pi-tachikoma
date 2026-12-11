@@ -4,6 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, release } from "node:os";
 import { join } from "node:path";
+import { writeFileAtomic } from "../../shared/atomic-file.ts";
 
 export type BashIntentMode = "off" | "model" | "local";
 export const BASH_INTENT_MODES: readonly BashIntentMode[] = ["off", "model", "local"];
@@ -187,14 +188,8 @@ export function createLocalIntents(options: LocalIntentOptions = {}): LocalInten
 		if (saveTimer) clearTimeout(saveTimer);
 		saveTimer = undefined;
 		if (!cacheLoaded) return;
-		const file = join(directory, "bash-intents.json");
-		const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`;
-		try {
-			mkdirSync(directory, { recursive: true });
-			writeFileSync(temporary, JSON.stringify({ version: 1, labels: Object.fromEntries(labels) }), { flag: "wx", mode: 0o600 });
-			renameSync(temporary, file);
-		} catch { /* cache is an optimization */ }
-		finally { try { unlinkSync(temporary); } catch { /* renamed, or not created */ } }
+		try { writeFileAtomic(join(directory, "bash-intents.json"), JSON.stringify({ version: 1, labels: Object.fromEntries(labels) })); }
+		catch { /* cache is an optimization */ }
 	};
 	const loadCache = (): void => {
 		if (cacheLoaded) return;

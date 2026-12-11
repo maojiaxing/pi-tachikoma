@@ -26,8 +26,11 @@ export function diffSections(name: string, raw: unknown, details: Record<string,
 		const operations = getEditOperations(args);
 		const localized = Object.hasOwn(details, "preview") ? restoreLocalizedEditDiffs(details.preview, operations)
 			: typeof details.patch === "string" ? computeLocalizedEditDiffs(undefined, operations, details.patch) : null;
-		return operations.map((op, i) => ({ path, title: [operations.length > 1 ? `Edit ${i + 1}/${operations.length}` : "", localized?.[i].line ? `line ${localized[i].line}` : ""].filter(Boolean).join(" · "),
-			diff: localized?.[i].diff ?? parseDiff(op.oldText, op.newText) }));
+		return operations.map((op, i) => ({
+			path,
+			title: operations.length > 1 ? [`Edit ${i + 1}/${operations.length}`, localized?.[i].line ? `line ${localized[i].line}` : ""].filter(Boolean).join(" · ") : "",
+			diff: localized?.[i].diff ?? parseDiff(op.oldText, op.newText),
+		}));
 	}
 	if (name === "apply_patch") return parseApplyPatchPreview(arg(args, "patchText", "patch_text", "patch", "input")).changes.map((change) => ({ path: change.path, title: `${change.kind} ${change.displayPath}`, diff: change.diff }));
 	return [];
@@ -57,9 +60,14 @@ export class DiffRow implements Component {
 		if (marker === -1) return 2;
 		return Math.max(0, visibleWidth(this.summary.slice(0, marker)));
 	}
+	private hasSummary(): boolean {
+		const marker = this.summary.indexOf(WRAP_MARK);
+		return marker === -1 ? this.summary.length > 0 : this.summary.slice(marker + WRAP_MARK.length).length > 0;
+	}
 	render(width: number): readonly string[] {
 		const env = this.env;
 		if (!env || env.signal.aborted || width <= 0) return [];
+		const showSummary = this.hasSummary();
 		if (width !== this.width) {
 			this.width = width; this.lines = undefined;
 			const generation = ++this.generation;
@@ -81,10 +89,10 @@ export class DiffRow implements Component {
 					remaining -= Math.max(1, section.diff.lines.length);
 				}
 				if (!alive()) return;
-				this.lines = [...wrapMarkedLine(this.summary, width, env.palette), ...body];
+				this.lines = showSummary ? [...wrapMarkedLine(this.summary, width, env.palette), ...body] : body;
 				this.redraw?.();
 			}).catch(() => { /* Plain summary survives an unavailable highlighter or a stopped host. */ });
 		}
-		return this.lines ?? wrapMarkedLine(this.summary, width, env.palette);
+		return this.lines ?? (showSummary ? wrapMarkedLine(this.summary, width, env.palette) : []);
 	}
 }

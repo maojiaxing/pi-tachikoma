@@ -174,9 +174,9 @@ export class AgentSessionHandle implements AgentHandle {
 }
 
 export function createAgentExecutor(): AgentExecutor {
-	const open = (source: AgentSpec | AgentRecord, context: ExtensionContext): Promise<ChildSession> => createChildSession({
+	const open = (source: AgentSpec | AgentRecord, context: ExtensionContext, childBinding?: AgentSpec["childBinding"]): Promise<ChildSession> => createChildSession({
 		context, cwd: source.cwd, model: resolveModel(context, source.model, {}), thinkingLevel: source.thinkingLevel, tools: source.tools, instructions: source.instructions,
-		childBinding: "childBinding" in source ? source.childBinding : undefined,
+		childBinding: childBinding ?? ("childBinding" in source ? source.childBinding : undefined),
 		outputSchema: "outputSchema" in source ? source.outputSchema : undefined,
 		maxTurns: source.maxTurns, projectTrusted: currentChildProjectTrust(source.projectTrusted, context.isProjectTrusted(), context.cwd, source.cwd), directory: source.directory,
 		omitContextFiles: source.omitContextFiles, skills: source.skills, mcp: source.mcp,
@@ -192,10 +192,10 @@ export function createAgentExecutor(): AgentExecutor {
 			await handle.begin(() => open(spec, context), spec.prompt);
 			return handle;
 		},
-		async resume(record, message, context) {
+		async resume(record, message, context, childBinding) {
 			if (!record.sessionFile) throw new Error(`Agent ${record.id} has no saved conversation to resume.`);
 			const handle = new AgentSessionHandle(record.id, record.kind === "teammate");
-			await handle.begin(() => open(record, context), formatAgentMessage(message));
+			await handle.begin(() => open(record, context, childBinding), formatAgentMessage(message));
 			return handle;
 		},
 	};

@@ -1,11 +1,11 @@
 /** Official renderers: a tool's executor and its registered source are never consulted here. */
 import type { Theme, ToolRenderers, ToolRendererResolver } from "@earendil-works/pi-coding-agent";
-import { getCapabilities, getImageDimensions, imageFallback, type Component } from "@earendil-works/pi-tui";
+import { Box, getCapabilities, getImageDimensions, imageFallback, type Component } from "@earendil-works/pi-tui";
 import { buildBashCommandPresentation, buildBashPreview } from "../bash/command.ts";
 import { scrubMagicContextForDisplay, stripTransientMagicContextTags } from "../messages/math.ts";
 import { branchGlyph, copySkip, dirIcon, fileIcon, RESET, shortPath, withBranch, WRAP_MARK } from "../render/text.ts";
 import { buildPreviewText, collectNonEmptyLines, formatElapsedSeconds, getTextContent, liveLineCountTrailing, makeText, paintStatusDot, runningPreviewBlock, STATUS_RUNNING_ANSI, toolHeader, toolOutputDetailHint, toolStatusDot } from "../render/tool-text.ts";
-import { arg, callLabel, fields, formatCodemodeCallArgs } from "./call-label.ts";
+import { arg, callLabel, fields, formatCodemodeCallArgs, isSkillReadArgs } from "./call-label.ts";
 import { DiffRow, diffSections } from "./diff-row.ts";
 import type { ToolRenderEnvironment } from "./environment.ts";
 
@@ -15,8 +15,22 @@ interface CachedDiff { key: string; row: DiffRow; signal: AbortSignal; }
 interface RowState {
 	call?: CachedDiff; result?: CachedDiff; clearWatch?: () => void; watching?: string;
 	blinkRequested?: boolean; clearBlink?: () => void; startedAt?: number;
+	nativeBox?: Box; nativeCall?: Component; nativeResult?: Component;
 }
 function forgetDiff(state: RowState, slot: "call" | "result"): void { state[slot]?.row.dispose(); delete state[slot]; }
+function forgetNative(state: RowState): void {
+	state.nativeBox?.clear();
+	delete state.nativeBox;
+	delete state.nativeCall;
+	delete state.nativeResult;
+}
+function nativeToolBg(theme: Theme, isPartial: boolean, isError: boolean): (text: string) => string {
+	return isPartial
+		? (text) => theme.bg("toolPendingBg", text)
+		: isError
+			? (text) => theme.bg("toolErrorBg", text)
+			: (text) => theme.bg("toolSuccessBg", text);
+}
 function diffView(slot: "call" | "result", name: string, details: Record<string, unknown>, title: string, state: RowState, env: ToolRenderEnvironment, ctx: RowContext): Component | undefined {
 	// Only the edit/patch/file results using diff rows pay fingerprinting cost. Source strings are
 	// part of the key because Pi (and streaming extensions) can mutate an existing args/result object.
@@ -266,6 +280,23 @@ export function createToolRendererResolver(environment: (theme: Theme) => ToolRe
 				const env = environment(theme);
 				if (env.signal.aborted) return detachedComponent;
 				const row = state(ctx);
+				if (name === "read" && isSkillReadArgs(args)) {
+					const native = next();
+					if (native?.renderCall) {
+						row.blinkRequested = false; row.clearBlink?.(); row.clearBlink = undefined;
+						forgetDiff(row, "call");
+						const padX = Math.max(0, ctx.outputPad ?? 1);
+						const box = row.nativeBox ?? (row.nativeBox = new Box(padX, 1));
+						box.setPaddingX(padX);
+						box.setBgFn(nativeToolBg(theme, ctx.isPartial, ctx.isError));
+						box.clear();
+						const callComponent = native.renderCall(args, theme, { ...ctx, lastComponent: row.nativeCall });
+						row.nativeCall = callComponent;
+						box.addChild(callComponent);
+						return box;
+					}
+				}
+				forgetNative(row);
 				ctx.state._toolStatus = ctx.isError ? "error" : !ctx.isPartial ? "success" : ctx.executionStarted ? "pending" : "idle";
 				if (ctx.executionStarted && ctx.isPartial && !row.blinkRequested) {
 					row.blinkRequested = true; row.startedAt = Date.now();
@@ -307,6 +338,28 @@ export function createToolRendererResolver(environment: (theme: Theme) => ToolRe
 				const env = environment(theme);
 				if (env.signal.aborted) return detachedComponent;
 				const row = state(ctx);
+				if (name === "read" && isSkillReadArgs(ctx.args)) {
+					const native = next();
+					if (native?.renderResult) {
+						if (!options.isPartial) {
+							row.blinkRequested = false; env.blink.clear(ctx); row.clearBlink = undefined;
+						}
+						forgetDiff(row, "result");
+						const padX = Math.max(0, ctx.outputPad ?? 1);
+						const bgFn = nativeToolBg(theme, options.isPartial, ctx.isError);
+						const resultComponent = native.renderResult(result, options, theme, { ...ctx, lastComponent: row.nativeResult });
+						row.nativeResult = resultComponent;
+						if (row.nativeBox) {
+							row.nativeBox.setPaddingX(padX);
+							row.nativeBox.setBgFn(bgFn);
+							row.nativeBox.addChild(resultComponent);
+							return detachedComponent;
+						}
+						const box = new Box(padX, 1, bgFn);
+						box.addChild(resultComponent);
+						return box;
+					}
+				}
 				const pad = " ".repeat(Math.max(0, ctx.outputPad ?? 0));
 				if (name === "codemode") {
 					if (!options.isPartial) {
@@ -327,7 +380,10 @@ export function createToolRendererResolver(environment: (theme: Theme) => ToolRe
 					const changes = name === "edit" || name === "apply_patch" || name === "write" || (name === "bash" && Array.isArray(details.fileEdits) && details.fileEdits.length > 0);
 					if (changes && !ctx.isError) {
 						body = resultTitle(name, details);
-						const component = diffView("result", name, details, `${copySkip(`${pad || " "}  ${branchGlyph("└", env.palette)} `)}${WRAP_MARK}${body}`, row, env, ctx);
+						const summary = name === "edit"
+							? `${pad}  ${WRAP_MARK}`
+							: `${copySkip(`${pad || " "}  ${branchGlyph("└", env.palette)} `)}${WRAP_MARK}${body}`;
+						const component = diffView("result", name, details, summary, row, env, ctx);
 						if (component) return component;
 					} else body = textResult(name, result, theme, ctx, env);
 					body = withBranch(body, env.palette, ctx.isError, false, false);
@@ -345,7 +401,7 @@ export function createToolRendererResolver(environment: (theme: Theme) => ToolRe
 			const row = states.get(key);
 			if (!row) return;
 			states.delete(key); row.blinkRequested = false;
-			forgetDiff(row, "call"); forgetDiff(row, "result");
+			forgetDiff(row, "call"); forgetDiff(row, "result"); forgetNative(row);
 			try { row.clearWatch?.(); } finally { row.clearBlink?.(); }
 		},
 	});

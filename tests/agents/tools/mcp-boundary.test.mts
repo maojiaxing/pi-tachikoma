@@ -74,12 +74,24 @@ test("resume refuses a saved configured direct tool after the parent removes it 
 	assert.equal(fixture.agentRequests.length, before, "revoked authorization never invokes another child turn");
 });
 test("resume refuses a configured codemode grant after the parent's active reach is removed", async (context) => {
-	const fixture = await createSuiteFixture(context, { builtins: true, prepare: prepare({ A: { ...server, exposure: "codemode" } }), flags: agents({ configured: define(["A"]) }) });
+	let revokeCodemode = false;
+	const fixture = await createSuiteFixture(context, {
+		builtins: true,
+		prepare: prepare({ A: { ...server, exposure: "codemode" } }),
+		flags: agents({ configured: define(["A"]) }),
+		otherExtension(api) {
+			// Pi 1.9+ codemode re-enables itself on before_agent_start when deferred tools exist.
+			api.on("before_agent_start", () => {
+				if (revokeCodemode) api.setActiveTools(api.getActiveTools().filter((tool) => tool !== "codemode"));
+			});
+		},
+	});
 	await waitFor(() => fixture.session.getAllTools().some((tool) => tool.name === "mcp__A__echo") && fixture.activeTools().includes("codemode"), "configured codemode tool and reach ready");
 	fixture.setAgentResponder(() => "FIRST_DONE");
 	await fixture.call({ ...call("configured"), parameters: { ...call("configured").parameters, name: "saved-code" } });
 	assert.equal(fixture.toolResults("Agent")[0].isError, false, textOf(fixture.toolResults("Agent")[0].content));
 	const before = fixture.agentRequests.length;
+	revokeCodemode = true;
 	fixture.session.setActiveToolsByName(fixture.activeTools().filter((tool) => tool !== "codemode"));
 	await fixture.call({ name: "SendMessage", parameters: { to: "saved-code", message: "continue" } });
 	assert.equal(fixture.toolResults("SendMessage")[0].isError, true);

@@ -221,7 +221,7 @@ export interface AgentHandle {
 export interface AgentExecutor {
 	start(spec: AgentSpec, context: ExtensionContext): Promise<AgentHandle>;
 	/** Starts a new run of a settled agent with its earlier conversation, under the same id. */
-	resume(record: AgentRecord, message: AgentMessage, context: ExtensionContext): Promise<AgentHandle>;
+	resume(record: AgentRecord, message: AgentMessage, context: ExtensionContext, childBinding?: ChildAgentBinding): Promise<AgentHandle>;
 	/** Resolves once the sessions of the agents that have ended are closed, with what they started. */
 	closed?(): Promise<void>;
 }

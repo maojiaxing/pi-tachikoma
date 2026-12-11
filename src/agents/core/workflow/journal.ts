@@ -2,7 +2,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { writeFileAtomic } from "../../../shared/atomic-file.ts";
-import { withFileLock } from "../../../shared/file-lock.ts";
 import { isWorkflowFinished, type WorkflowAgentOptions, type WorkflowAgentRecord, type WorkflowRecord } from "./run-record.ts";
 
 function canonical(value: unknown): string {
@@ -14,8 +13,7 @@ export function sameWorkflowCall(record: WorkflowAgentRecord, prompt: string, op
 	return record.prompt === prompt && canonical(record.options) === canonical(options);
 }
 export function saveWorkflowRecord(record: WorkflowRecord): void {
-	const path = join(record.directory, "run.json");
-	withFileLock(path, () => writeFileAtomic(path, JSON.stringify(record, undefined, 2)));
+	writeFileAtomic(join(record.directory, "run.json"), JSON.stringify(record, undefined, 2));
 }
 export function readWorkflowRecord(directory: string, sessionId: string): WorkflowRecord {
 	const path = join(directory, "run.json");

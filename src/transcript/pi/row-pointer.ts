@@ -2,6 +2,7 @@
 import type { Component, TuiMouseEvent, TuiMouseEventResult } from "@earendil-works/pi-tui";
 import type { GroupTool } from "../groups/tool-group.ts";
 import { brightenAnsi, stripAnsi } from "../render/text.ts";
+import { isSkillReadArgs } from "../tools/call-label.ts";
 import { aroundInstanceMethod } from "./instance-method.ts";
 
 export interface RowPointerHost {
@@ -27,7 +28,7 @@ export function bindToolPointer(row: GroupTool, host: RowPointerHost): (() => vo
 	if (!expansion) return;
 	const render = aroundInstanceMethod<[number], readonly string[]>(row, "render", (next, width) => {
 		const lines = next(width);
-		if (!hovered) return lines;
+		if (!hovered || (row.toolName === "read" && isSkillReadArgs(row.args))) return lines;
 		const i = lines.findIndex(line => { const text = stripAnsi(line).trim(); return !!text && !/^[╭╰─│\s]+$/.test(text); });
 		if (i < 0) return lines;
 		const title = lines[i].replace(/\x1b\[38;2;\d+;\d+;\d+m/g, brightenAnsi);

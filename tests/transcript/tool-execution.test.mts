@@ -58,7 +58,7 @@ function discoverPiRoots(): PiRoot[] {
 	add(resolvePiRoot());
 	const releases = join(homedir(), ".pi", "agent", "install", "releases");
 	if (existsSync(releases)) {
-		for (const version of ["1.6.1", "1.7.0"]) {
+		for (const version of ["1.6.1", "1.7.0", "1.8.0", "1.9.0"]) {
 			add(join(releases, version, "node_modules", "@earendil-works", "pi-coding-agent"));
 		}
 	}
@@ -206,6 +206,58 @@ for (const piRoot of PI_ROOTS) {
 		assert.equal(editTool.renderShell, "self");
 		assert.equal(typeof editTool.prepareArguments, "function");
 		assert.equal(typeof editTool.execute, "function");
+	});
+
+	test(`Pi ${piRoot.version}: model intent wraps codemode cleanly and forwards lifecycle hooks without leaking listeners`, async (t) => {
+		const { execution, harness } = await loadExecution(piRoot);
+		t.after(() => harness.dispose());
+		const fixture = makeFixture(t);
+		const tools: RegisteredTool[] = [];
+		const handlers = new Map<string, Array<(event: unknown) => unknown>>();
+		const api = {
+			appendEntry: () => {},
+			getActiveTools: () => ["codemode", "read"],
+			getAllTools: () => [
+				{ name: "codemode", description: "Run JS", parameters: { type: "object", properties: { code: { type: "string" } } }, exposure: "model-only" },
+				{ name: "read", description: "Read file", parameters: { type: "object", properties: { path: { type: "string" } } }, exposure: "direct" },
+				{ name: "mcp__docs__search", description: "Search docs", parameters: { type: "object", properties: { q: { type: "string" } } }, exposure: "codemode" },
+			],
+			getSettings: () => ({ images: { autoResize: false } }),
+			on: (event: string, handler: (event: unknown) => unknown) => {
+				const list = handlers.get(event) ?? [];
+				list.push(handler);
+				handlers.set(event, list);
+				return () => {
+					const current = handlers.get(event);
+					if (!current) return;
+					const index = current.indexOf(handler);
+					if (index !== -1) current.splice(index, 1);
+				};
+			},
+			registerTool: (tool: RegisteredTool) => tools.push(tool),
+		};
+
+		execution.registerToolExecutors(api as never, { cwd: fixture.registrationCwd, bashIntent: "model", allow: (name) => name === "codemode" });
+		const codemode = getTool(tools, "codemode");
+		assert.ok(codemode.parameters.properties.code);
+		assert.ok(codemode.parameters.properties.displaySummary);
+		assert.equal((codemode.parameters.properties.displaySummary as { type?: string }).type, "string");
+		assert.ok(!codemode.parameters.required?.includes("displaySummary"), "displaySummary remains optional");
+		assert.ok(codemode.promptGuidelines?.some((line) => line.includes("displaySummary")));
+
+		const beforeHandlers = handlers.get("before_agent_start") ?? [];
+		if (beforeHandlers.length > 0) {
+			assert.equal(beforeHandlers.length, 1);
+			const sections: Record<string, string> = {};
+			beforeHandlers[0]({ systemPromptOptions: { sections } });
+			assert.equal(typeof sections.codemode, "string");
+			execution.registerToolExecutors(api as never, { cwd: fixture.registrationCwd, bashIntent: "model", allow: (name) => name === "codemode" });
+			assert.equal((handlers.get("before_agent_start") ?? []).length, 1, "re-registration unsubscribes prior codemode listeners");
+		}
+
+		// Minimal ExtensionAPI mocks without pi.on must also not throw.
+		const minimalTools = register(execution, { cwd: fixture.registrationCwd, bashIntent: "model", allow: (name) => name === "codemode" });
+		assert.ok(getTool(minimalTools, "codemode").parameters.properties.displaySummary);
 	});
 
 	test(`Pi ${piRoot.version}: allow filters registration without changing host active tools`, async (t) => {

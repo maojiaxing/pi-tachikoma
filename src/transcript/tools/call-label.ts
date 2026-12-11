@@ -175,6 +175,11 @@ function leadingCommentSummary(code: string): string {
 	}
 	return "";
 }
+export function isSkillReadArgs(value: unknown): boolean {
+	const raw = arg(fields(value), "path", "file_path").trim();
+	if (!raw) return false;
+	return raw.replace(/[\\/]+$/, "").split(/[\\/]/).at(-1) === "SKILL.md";
+}
 export function callLabel(name: string, value: unknown, cwd: string, env: ToolRenderEnvironment, ready: boolean): [string, string] {
 	const args = fields(value), path = shortPath(cwd, arg(args, "path", "file_path"));
 	if (name === "read") {

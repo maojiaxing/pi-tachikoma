@@ -7,6 +7,11 @@ import { isMcpAccess } from "./mcp/access.ts";
 const STATES = ["starting", "running", "idle", "interrupted", "completed", "failed", "stopped"];
 function isRecord(value: unknown): value is Record<string, unknown> { return typeof value === "object" && value !== null && !Array.isArray(value); }
 
+function sameDirectory(left: string, right: string): boolean {
+	if (resolve(left) === resolve(right)) return true;
+	try { return realpathSync(left) === realpathSync(right); } catch { return false; }
+}
+
 function validRecord(value: unknown, directory: string, id: string): value is AgentRecord {
 	if (!isRecord(value) || value.version !== 1 || value.id !== id || !STATES.includes(String(value.state))
 		|| !["in-process", "herdr"].includes(String(value.backend)) || !["subagent", "fork", "teammate", "workflow-agent"].includes(String(value.kind))
@@ -16,21 +21,24 @@ function validRecord(value: unknown, directory: string, id: string): value is Ag
 		|| typeof value.foreground !== "boolean" || typeof value.projectTrusted !== "boolean"
 		|| (value.sessionFile !== undefined && typeof value.sessionFile !== "string")
 		|| (value.mcp !== undefined && !isMcpAccess(value.mcp))) return false;
-	return resolve(value.directory as string) === resolve(directory)
-		&& resolve(value.outputFile as string) === resolve(directory, `agent-${id}.output.md`);
+	return sameDirectory(value.directory as string, directory)
+		&& resolve(value.outputFile as string) === resolve(value.directory as string, `agent-${id}.output.md`);
 }
 
 /** Symlinks never widen the set of directories scanned for a parent's records. Corrupt metadata is skipped. */
 export function readAgentRecords(sessionDirectory: string, sessionId: string): AgentRecord[] {
 	if (!/^[\w-]+$/.test(sessionId)) return [];
+	let root: string;
+	try { root = realpathSync(sessionDirectory); }
+	catch { return []; }
 	const directories: string[] = [];
 	const add = (path: string): void => {
 		try {
 			if (existsSync(path) && lstatSync(path).isDirectory() && !lstatSync(path).isSymbolicLink() && realpathSync(path) === resolve(path)) directories.push(path);
 		} catch { /* A directory may disappear while a session is being restored. */ }
 	};
-	add(join(sessionDirectory, "subagents", sessionId));
-	const workflows = join(sessionDirectory, "workflows", sessionId);
+	add(join(root, "subagents", sessionId));
+	const workflows = join(root, "workflows", sessionId);
 	try {
 		if (existsSync(workflows) && lstatSync(workflows).isDirectory() && !lstatSync(workflows).isSymbolicLink()) {
 			for (const entry of readdirSync(workflows, { withFileTypes: true })) if (entry.isDirectory() && !entry.isSymbolicLink()) add(join(workflows, entry.name, "agents"));

@@ -1,7 +1,7 @@
 /** Nested calls share the main suite's depth, tool policy, lineage and concurrency budget. */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createSuiteFixture, textOf } from "../../support/suite-fixture.mts";
+import { createSuiteFixture, textOf, waitFor } from "../../support/suite-fixture.mts";
 
 test("ordinary agents may nest through Agent but stop receiving it at the configured depth", async (t) => {
 	const fixture = await createSuiteFixture(t, { environment: { PI_COCKPIT_MAX_SUBAGENT_DEPTH: "3" } });
@@ -31,4 +31,21 @@ test("nested launches use the main conversation's shared concurrency budget", as
 	assert.ok(fixture.agentRequests.some((r) => r.toolResultTexts.some((text) => text.includes("Concurrent subagent limit reached"))));
 	assert.equal(fixture.agentRequests.length, 2);
 	assert.match(textOf(fixture.toolResults("Agent")[0].content), /NEST_REFUSED/);
+});
+
+test("resuming a nested-capable agent via SendMessage retains its Agent tool", async (t) => {
+	const fixture = await createSuiteFixture(t, { environment: { PI_COCKPIT_MAX_SUBAGENT_DEPTH: "3" } });
+	fixture.setAgentResponder(({ userTexts, toolResultTexts, tools }) => {
+		const latest = userTexts.at(-1) ?? "";
+		if (latest.includes("DELEGATE_NOW") && !toolResultTexts.length && tools.includes("Agent")) {
+			return [{ name: "Agent", parameters: { description: "Resumed nested child", prompt: "CHILD_WORK", run_in_background: false } }];
+		}
+		if (latest === "CHILD_WORK") return "CHILD_DONE";
+		return toolResultTexts.length ? `RESUMED:${toolResultTexts.join("|")}` : "INITIAL_DONE";
+	});
+	await fixture.call({ name: "Agent", parameters: { description: "First pass", prompt: "START", name: "delegator", run_in_background: false } });
+	await fixture.call({ name: "SendMessage", parameters: { to: "delegator", message: "DELEGATE_NOW" } });
+	assert.equal(fixture.toolResults("SendMessage")[0].isError, false);
+	await waitFor(() => fixture.resultMessages().length >= 1, "resumed nested result");
+	assert.match(textOf(fixture.resultMessages()[0].content), /RESUMED:[\s\S]*CHILD_DONE/);
 });

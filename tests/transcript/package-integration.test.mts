@@ -121,3 +121,32 @@ test("reload beforeSessionStart tool rows keep renderShell: self and repaint wit
 	assert.doesNotMatch(rendered, /\$ git status|Took /);
 	assert.deepEqual(f.extensionErrors, []);
 });
+
+test("the full package wraps built-in codemode with model bash intent without extension errors", async (t) => {
+	const f = await createSuiteFixture(t, {
+		loadPackage: true, builtins: true, mode: "print", tools: ["read", "bash", "codemode"],
+		prepare({ agentDirectory }) { settingsFile(agentDirectory, "model"); },
+	});
+	assert.deepEqual(f.extensionErrors, []);
+	const codemode = f.session.getToolDefinition("codemode");
+	assert.ok(codemode);
+	assert.equal(Object.hasOwn((codemode.parameters as { properties: object }).properties, "displaySummary"), true);
+	await f.session.reload();
+	assert.deepEqual(f.extensionErrors, []);
+});
+
+test("the full package keeps built-in tools inheritable for Explore and general-purpose subagents", async (t) => {
+	const f = await createSuiteFixture(t, {
+		loadPackage: true, mode: "print",
+		prepare({ agentDirectory }) { settingsFile(agentDirectory, "model"); },
+	});
+	f.setAgentResponder(({ tools }) => `TOOLS:${[...tools].sort().join(",")}`);
+	await f.call({ name: "Agent", parameters: { description: "Explore files", prompt: "inspect", subagent_type: "Explore", run_in_background: false } });
+	assert.equal(f.toolResults("Agent")[0].isError, false, textOf(f.toolResults("Agent")[0].content));
+	assert.match(textOf(f.toolResults("Agent")[0].content), /TOOLS:.*\bread\b/);
+	await f.call({ name: "Agent", parameters: { description: "General task", prompt: "edit", run_in_background: false } });
+	const general = textOf(f.toolResults("Agent")[1].content);
+	assert.equal(f.toolResults("Agent")[1].isError, false, general);
+	for (const tool of ["read", "bash", "edit", "write"]) assert.match(general, new RegExp(`\\b${tool}\\b`));
+	assert.deepEqual(f.extensionErrors, []);
+});

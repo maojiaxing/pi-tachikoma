@@ -98,7 +98,10 @@ export class WorkflowSuite {
 		}
 		if (reason !== "reload") {
 			await Promise.all([...this.state?.runs.values() ?? []].map((run) => run.stop()));
-			if (sessionId) setBackgroundWorkflowCount(sessionId, 0, this.api.events);
+			if (sessionId) {
+				setBackgroundWorkflowCount(sessionId, 0, this.api.events);
+				sessions.delete(sessionId);
+			}
 		}
 		for (const listener of this.subscriptions) this.state?.listeners?.delete(listener);
 		this.subscriptions.clear();
