@@ -1,13 +1,13 @@
 /** A live view of one in-process agent's conversation, unified with the main transcript presentation. */
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { Input, matchesKey, truncateToWidth, visibleWidth, type Component } from "@earendil-works/pi-tui";
+import { Input, matchesKey, truncateToWidth, visibleWidth, type Component, type Focusable, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
 import type { AgentView } from "../../contracts.ts";
 import { renderWorkspaceDetails } from "../worktree/details.ts";
 import { buildWorktreeView, inspectWorktree, type WorktreeView } from "../worktree/view.ts";
 import { agentMetrics, wrapText } from "./glyphs.ts";
 
-const MINIMUM_BODY_ROWS = 5;
-/** Rows taken by the header, the rules, the input and the key hints. */
+const MINIMUM_BODY_ROWS = 1;
+/** Rows taken by the title, three rules, key hints and a single-line input. */
 const CHROME_ROWS = 6;
 const BASH_COLLAPSED_PREVIEW_LINES = 3;
 const EXPANDED_RESULT_MAX_LINES = 200;
@@ -420,11 +420,12 @@ export function transcriptLines(
 	return output;
 }
 
-export class TranscriptViewer implements Component {
+export class TranscriptViewer implements Component, Focusable {
 	private readonly options: TranscriptViewerOptions;
 	private readonly input: Input;
 	/** Lines scrolled up from the end; zero follows new output. */
 	private scrollOffset = 0;
+	private lastBodyRows = MINIMUM_BODY_ROWS;
 	private expanded = false;
 	private frame = 0;
 	private workspace: WorktreeView | undefined;
@@ -452,6 +453,9 @@ export class TranscriptViewer implements Component {
 		if (this.disposed) callback();
 		else this.externalDispose = callback;
 	}
+
+	get focused(): boolean { return this.input.focused; }
+	set focused(value: boolean) { this.input.focused = value; }
 
 	tick(): void {
 		this.frame++;
@@ -505,9 +509,16 @@ export class TranscriptViewer implements Component {
 			? [agent.name, agent.definitionName === agent.name ? "" : agent.definitionName, agent.model, agent.state, ...agentMetrics(agent, Date.now())].filter(Boolean).join(" · ")
 			: "This agent is no longer listed";
 		const workspace = agent?.worktree && JSON.stringify(agent.worktree) === this.workspaceKey ? this.workspace : undefined;
-		// Workspace paths can be very long; one row per field keeps the conversation input visible.
-		const workspaceLines = renderWorkspaceDetails(workspace).map((line) => truncateToWidth(line, width));
-		const bodyRows = Math.max(MINIMUM_BODY_ROWS, this.options.terminalRows() - CHROME_ROWS - workspaceLines.length);
+		const totalRows = Math.max(1, Math.floor(this.options.terminalRows()));
+		const inputLines = this.input.render(width);
+		// Title, top rule, input top/bottom rules, key hints, plus rendered input lines.
+		const chromeRows = 5 + inputLines.length;
+		// Workspace paths can be very long; keep every chrome line inside the viewport even on short terminals.
+		const workspaceLines = renderWorkspaceDetails(workspace)
+			.slice(0, Math.max(0, totalRows - chromeRows - MINIMUM_BODY_ROWS))
+			.map((line) => truncateToWidth(line, width));
+		const bodyRows = Math.max(MINIMUM_BODY_ROWS, totalRows - chromeRows - workspaceLines.length);
+		this.lastBodyRows = bodyRows;
 		const isActive = agent?.state === "starting" || agent?.state === "running";
 		const all = transcriptLines(this.options.messages(), theme, width, {
 			expanded: this.expanded,
@@ -522,19 +533,25 @@ export class TranscriptViewer implements Component {
 		const scrolled = this.scrollOffset ? ` · scrolled up ${this.scrollOffset} lines` : "";
 		const toggleHint = this.expanded ? "ctrl+o collapse" : "ctrl+o expand";
 		return [
-			truncateToWidth(theme.fg("accent", title), width), ...workspaceLines.map((line) => theme.fg("muted", line)), rule, ...body, rule, ...this.input.render(width),
+			truncateToWidth(theme.fg("accent", title), width), ...workspaceLines.map((line) => theme.fg("muted", line)), rule, ...body, rule, ...inputLines, rule,
 			truncateToWidth(theme.fg("dim", `⏎ send · ${toggleHint} · ctrl+c interrupt · pgup/pgdn scroll · esc back${scrolled}`), width),
 		];
 	}
 
 	handleInput(data: string): void {
 		if (this.disposed) return;
-		const page = Math.max(1, this.options.terminalRows() - CHROME_ROWS - renderWorkspaceDetails(this.workspace).length - 1);
+		const page = Math.max(1, this.lastBodyRows > MINIMUM_BODY_ROWS ? this.lastBodyRows - 1 : this.options.terminalRows() - CHROME_ROWS - renderWorkspaceDetails(this.workspace).length - 1);
 		if (matchesKey(data, "pageUp")) this.scrollOffset += page;
 		else if (matchesKey(data, "pageDown")) this.scrollOffset = Math.max(0, this.scrollOffset - page);
 		else if (matchesKey(data, "ctrl+o")) this.expanded = !this.expanded;
 		else if (matchesKey(data, "ctrl+c")) this.options.onInterrupt();
 		else this.input.handleInput(data);
+	}
+
+	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+		if (this.disposed || event.type !== "wheel" || !event.wheelDelta) return undefined;
+		this.scrollOffset = Math.max(0, this.scrollOffset - event.wheelDelta);
+		return { handled: true, render: true };
 	}
 
 	invalidate(): void {

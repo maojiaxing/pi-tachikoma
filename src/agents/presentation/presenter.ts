@@ -70,6 +70,7 @@ export function createAgentPresenter(
 	let frame = 0;
 	let viewOpen = false;
 	let activeModal: ActiveModal | undefined;
+	let onSnapshotUpdate: (() => void) | undefined;
 	let requestRender: (() => void) | undefined;
 	let removeInputHandler: (() => void) | undefined;
 	let clock: ReturnType<typeof setInterval> | undefined;
@@ -176,6 +177,7 @@ export function createAgentPresenter(
 			const sessionFile = snapshot.agents.find((agent) => agent.id === agentId)?.sessionFile;
 			if (sessionFile !== loadedSessionFile) { loadedSessionFile = sessionFile; cachedMessages = savedMessages(sessionFile); }
 		};
+		let wasCompleted = snapshot.agents.find((agent) => agent.id === agentId)?.state === "completed";
 		await trackModal(async (registerClose) => {
 			await current.ui.custom<void>((tui, theme, _keybindings, done) => {
 				// SessionManager.open() is deliberately outside the component's render path.
@@ -184,8 +186,18 @@ export function createAgentPresenter(
 				const close = (): void => {
 					if (closed) return;
 					closed = true;
+					if (onSnapshotUpdate === checkCompleted) onSnapshotUpdate = undefined;
 					done();
 				};
+				const checkCompleted = (): void => {
+					const state = snapshot.agents.find((agent) => agent.id === agentId)?.state;
+					if (state === "completed") {
+						if (!wasCompleted) close();
+					} else if (state !== undefined) {
+						wasCompleted = false;
+					}
+				};
+				onSnapshotUpdate = checkCompleted;
 				registerClose(close);
 				const viewer = new TranscriptViewer({
 					theme,
@@ -198,12 +210,12 @@ export function createAgentPresenter(
 					onClose: close,
 					onWorkspaceChange: () => tui.requestRender(),
 				});
-				const refresh = setInterval(() => { refreshMessages(); tui.requestRender(); }, VIEW_REFRESH_INTERVAL_MS);
+				const refresh = setInterval(() => { checkCompleted(); if (closed) return; refreshMessages(); tui.requestRender(); }, VIEW_REFRESH_INTERVAL_MS);
 				const blink = setInterval(() => { viewer.tick(); tui.requestRender(); }, CLOCK_INTERVAL_MS);
 				refresh.unref();
 				blink.unref();
-				return Object.assign(viewer, { dispose: () => { clearInterval(refresh); clearInterval(blink); } });
-			});
+				return Object.assign(viewer, { dispose: () => { if (onSnapshotUpdate === checkCompleted) onSnapshotUpdate = undefined; clearInterval(refresh); clearInterval(blink); } });
+			}, { overlay: true, overlayOptions: { anchor: "top-left", width: "100%", maxHeight: "100%" } });
 		});
 	};
 
@@ -302,6 +314,7 @@ export function createAgentPresenter(
 		update(next: SuiteSnapshot, current: ExtensionContext): void {
 			snapshot = next;
 			context = current;
+			onSnapshotUpdate?.();
 			if (!current.hasUI) return;
 			if (options?.hidePanel?.()) {
 				if (current.mode !== "tui") {

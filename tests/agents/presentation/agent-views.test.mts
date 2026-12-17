@@ -234,6 +234,137 @@ test("in-process presenter smoothly switches away from an already-open modal on 
 	presenter.dispose();
 });
 
+test("transcript viewer opens as a full-screen overlay, fills terminalRows without clipping hints, and scrolls on wheel", async (testContext) => {
+	const harness = createTestHarness();
+	testContext.after(() => harness.dispose());
+	harness.copyExtension("agents.ts", "agents.ts");
+	const presenterPath = join(harness.directory, "src", "agents", "presentation", "presenter.ts");
+	const viewerPath = join(harness.directory, "src", "agents", "presentation", "agent", "transcript-viewer.ts");
+	const { createAgentPresenter }: typeof import("../../../src/agents/presentation/presenter.ts") = await import(pathToFileURL(presenterPath).href);
+	const { TranscriptViewer }: typeof import("../../../src/agents/presentation/agent/transcript-viewer.ts") = await import(pathToFileURL(viewerPath).href);
+
+	const customOptions: unknown[] = [];
+	const context = {
+		hasUI: true,
+		mode: "tui",
+		sessionManager: { getSessionId: () => "sess-overlay-check" },
+		ui: {
+			setWidget() {},
+			onTerminalInput: () => () => {},
+			getEditorText: () => "",
+			notify() {},
+			custom(factory: (tui: unknown, theme: unknown, keys: unknown, done: () => void) => { dispose?(): void }, options?: unknown) {
+				customOptions.push(options);
+				return new Promise<void>((resolve) => {
+					const component = factory({ terminal: { rows: 30 }, requestRender() {} }, plainTheme, {}, () => {
+						component?.dispose?.();
+						resolve();
+					});
+					setImmediate(() => { component?.dispose?.(); resolve(); });
+				});
+			},
+		},
+	} as unknown as import("@earendil-works/pi-coding-agent").ExtensionContext;
+
+	const actions = { stop: async () => {}, interrupt: async () => {}, message: async () => {}, dismiss() {}, open: async () => true };
+	const presenter = createAgentPresenter(() => actions);
+	const snapshot: SuiteSnapshot = { agents: [agent({ id: "a1", name: "worker" })] };
+	assert.equal(await presenter.open({ agent: "a1" }, snapshot, actions, context), true);
+	assert.deepEqual(customOptions, [{ overlay: true, overlayOptions: { anchor: "top-left", width: "100%", maxHeight: "100%" } }]);
+	presenter.dispose();
+
+	const messages = Array.from({ length: 40 }, (_, i) => ({ role: "assistant", content: [{ type: "text", text: `line-${i}` }] }));
+	let rows = 30;
+	const viewer = new TranscriptViewer({
+		theme: plainTheme,
+		agent: () => agent({
+			worktree: { path: "/repo/.pi/worktrees/a", branch: "cockpit/a", repository: "/repo", baseRef: "deadbeef", recordState: "active" },
+		}),
+		messages: () => messages,
+		terminalRows: () => rows,
+		onMessage() {},
+		onInterrupt() {},
+		onClose() {},
+	});
+	testContext.after(() => viewer.dispose());
+
+	for (const height of [30, 10]) {
+		rows = height;
+		const lines = viewer.render(100);
+		assert.equal(lines.length, height, `renders exact viewport height ${height}`);
+		assert.equal(lines.at(-2), "─".repeat(100), `renders input bottom border at height ${height}`);
+		assert.match(lines.at(-1)!, /esc back/, `keeps bottom key hints visible at height ${height}`);
+	}
+
+	rows = 20;
+	viewer.render(100);
+	const wheelUp = viewer.handleMouse({
+		type: "wheel", button: "none", x: 0, y: 5, screenX: 0, screenY: 5, width: 100, height: 20, shift: false, alt: false, ctrl: false, wheelDelta: -3,
+	});
+	assert.deepEqual(wheelUp, { handled: true, render: true });
+	assert.match(viewer.render(100).at(-1)!, /scrolled up 3 lines/);
+});
+
+test("in-process presenter auto-closes transcript viewer when a running subagent completes, but keeps already-completed views open", async (testContext) => {
+	const harness = createTestHarness();
+	testContext.after(() => harness.dispose());
+	harness.copyExtension("agents.ts", "agents.ts");
+	const presenterPath = join(harness.directory, "src", "agents", "presentation", "presenter.ts");
+	const { createAgentPresenter }: typeof import("../../../src/agents/presentation/presenter.ts") = await import(pathToFileURL(presenterPath).href);
+
+	const modals: Array<{ done: () => void; closed: boolean }> = [];
+	const context = {
+		hasUI: true,
+		mode: "tui",
+		sessionManager: { getSessionId: () => "sess-auto-close" },
+		ui: {
+			setWidget() {},
+			onTerminalInput: () => () => {},
+			getEditorText: () => "",
+			notify() {},
+			custom(factory: (tui: unknown, theme: unknown, keys: unknown, done: () => void) => { dispose?(): void }) {
+				return new Promise<void>((resolve) => {
+					const entry = { done: () => {}, closed: false };
+					let component: { dispose?(): void } | undefined;
+					entry.done = () => {
+						if (entry.closed) return;
+						entry.closed = true;
+						component?.dispose?.();
+						resolve();
+					};
+					modals.push(entry);
+					component = factory({ terminal: { rows: 30 }, requestRender() {} }, plainTheme, {}, entry.done);
+				});
+			},
+		},
+	} as unknown as import("@earendil-works/pi-coding-agent").ExtensionContext;
+
+	const actions = { stop: async () => {}, interrupt: async () => {}, message: async () => {}, dismiss() {}, open: async () => true };
+	const presenter = createAgentPresenter(() => actions, undefined, { hidePanel: () => true });
+
+	const runningSnapshot: SuiteSnapshot = { agents: [agent({ id: "a1", name: "worker", state: "running" })] };
+	const runningOpen = presenter.open({ agent: "a1" }, runningSnapshot, actions, context);
+	await new Promise((resolve) => setTimeout(resolve, 10));
+	assert.equal(modals.length, 1);
+	assert.equal(modals[0].closed, false);
+
+	// Transitioning from running -> completed closes the viewer back to the main agent even when hidePanel is active.
+	presenter.update({ agents: [agent({ id: "a1", name: "worker", state: "completed" })] }, context);
+	await runningOpen;
+	assert.equal(modals[0].closed, true);
+
+	// Opening an already-completed subagent stays open for inspection until the user closes it.
+	const completedSnapshot: SuiteSnapshot = { agents: [agent({ id: "a1", name: "worker", state: "completed" })] };
+	const historyOpen = presenter.open({ agent: "a1" }, completedSnapshot, actions, context);
+	await new Promise((resolve) => setTimeout(resolve, 10));
+	presenter.update(completedSnapshot, context);
+	assert.equal(modals.length, 2);
+	assert.equal(modals[1].closed, false);
+	modals[1].done();
+	await historyOpen;
+	presenter.dispose();
+});
+
 test("in-process presenter hides the below-editor bottom panel when hidePanel is active while keeping modal open working", async (testContext) => {
 	const harness = createTestHarness();
 	testContext.after(() => harness.dispose());
