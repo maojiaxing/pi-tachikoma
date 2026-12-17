@@ -14,23 +14,29 @@
   "license": "MIT",
   "files": [
     "extensions",
+    "dist/acp/",
     "src",
     "skills",
-    "herdr-mod",
     "README.md",
     "docs",
     "!docs/eli5-pi-subagents-cc-ui.html",
     "scripts",
+    "!scripts/acp",
     "tests",
     "THIRD-PARTY-NOTICES.md",
     "tsconfig.json"
   ],
   "scripts": {
+    "build:acp-assets": "node scripts/acp/assets.mjs --write",
+    "check:acp-assets": "node scripts/acp/assets.mjs --check",
+    "prepublishOnly": "npm run check:acp-assets",
     "test": "node --experimental-strip-types tests/hud/stale-timer.standalone.mts && node --experimental-strip-types tests/hud/top-border.standalone.mts && node --experimental-strip-types --test --test-concurrency=2 --test-reporter=tap \"tests/**/*.test.mts\"",
-    "typecheck": "node --experimental-strip-types scripts/typecheck.mts"
+    "typecheck": "node --experimental-strip-types scripts/typecheck.mts",
+    "test:acp": "node --experimental-strip-types --test --test-concurrency=2 \"tests/acp/*.test.mts\""
   },
   "pi": {
     "extensions": [
+      "./extensions/acp.ts",
       "./extensions/context-meter.ts",
       "./extensions/footer.ts",
       "./extensions/agents.ts",
@@ -50,5 +56,12 @@
     "ajv": "8.17.1",
     "diff": "9.0.0",
     "shiki": "4.0.2"
+  },
+  "devDependencies": {
+    "@agentclientprotocol/sdk": "2.15.0",
+    "@types/cross-spawn": "6.0.6",
+    "cross-spawn": "7.0.6",
+    "esbuild": "0.25.x",
+    "zod": "3.25.76"
   }
 }

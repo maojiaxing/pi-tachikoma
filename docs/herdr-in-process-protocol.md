@@ -169,4 +169,3 @@ On error, `"ok": false` with `"error": "<reason>"`.
 
 ## 4. Reference Herdr Mod
 
-See [herdr-mod/tachikoma-agents/](../herdr-mod/tachikoma-agents/README.md) for a standalone lightweight MIT Herdr mod whose `protocol.js` and `client.js` can be used standalone or imported directly into a custom Paddock sidebar mod.

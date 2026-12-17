@@ -9,7 +9,7 @@ import type { TUI } from "@earendil-works/pi-tui";
 import type { WorkflowRecord } from "../../src/agents/core/workflow/run-record.ts";
 import { createSuiteFixture, waitFor } from "../support/suite-fixture.mts";
 
-const packageEntries = ["context-meter.ts", "footer.ts", "agents.ts", "command-aliases.ts", "transcript.ts", "spinner.ts"];
+const packageEntries = ["acp.ts", "context-meter.ts", "footer.ts", "agents.ts", "command-aliases.ts", "transcript.ts", "spinner.ts"];
 const header = 'export const meta={name:"package-reload",description:"Package reload lifecycle",phases:["Audit"]};';
 
 test("full package rebinds a live Workflow card through SDK reload without restarting its agent or duplicating delivery", { timeout: 120000 }, async (t) => {

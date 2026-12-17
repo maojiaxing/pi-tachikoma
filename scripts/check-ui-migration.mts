@@ -23,7 +23,7 @@ type Message = { role?: string; content?: unknown };
 const prompt = (name: Case) => `UI_CHECK_${name}`;
 const reply = (name: Case) => `OBSERVED_${name}_ANSWER`;
 const result = (name: Case) => `NATIVE_${name}_RESULT`;
-const entries = ["context-meter", "footer", "agents", "command-aliases", "transcript", "spinner"].map(s => `./extensions/${s}.ts`);
+const entries = ["acp", "context-meter", "footer", "agents", "command-aliases", "transcript", "spinner"].map(s => `./extensions/${s}.ts`);
 const json = (path: string, value: unknown) => writeFileSync(path, JSON.stringify(value, null, 2) + "\n", { flag: "wx" });
 const messageText = (m: Message): string => typeof m.content === "string" ? m.content : Array.isArray(m.content)
 	? m.content.map(v => v && typeof v === "object" && typeof v.text === "string" ? v.text : "").join("") : "";
@@ -199,7 +199,7 @@ async function interactive(term: PseudoTerminals, common: string[], workspace: s
 
 const pi = resolvePiRoot(), manifest = JSON.parse(readFileSync(join(pi, "package.json"), "utf8"));
 const cli = join(pi, manifest.bin.pi);
-const harness = createTestHarness(); // Copies the actual manifest and all six entries; links peers from PI_PKG_ROOT.
+const harness = createTestHarness(); // Copies the actual manifest and all shipped entries; links peers from PI_PKG_ROOT.
 const root = mkdtempSync(join(tmpdir(), "cockpit-pty-"));
 const agent = join(root, "agent"), workspace = join(root, "workspace"), settings = join(agent, "settings.json");
 const fixture = loopback(); let term: PseudoTerminals | undefined;

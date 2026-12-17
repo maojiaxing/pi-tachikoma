@@ -1,0 +1,42 @@
+# ACP server
+
+Install the `pi-tachikoma` package in Pi, then configure the editor to launch:
+
+```json
+{ "command": "pi", "args": ["--mode", "rpc", "--acp"] }
+```
+
+Use an absolute path if the editor cannot find Pi. Replace old `tachikoma-acp` or direct Node bundle commands with this invocation. The plugin starts the bundled service; users do not need a separate executable or build step. If another extension emits Pi RPC data before the ACP handshake, disable that extension for this invocation.
+
+## Configuration
+
+- `PI_ACP_PI_COMMAND`: Pi executable override; defaults to `pi` (`pi.cmd` on Windows).
+- `PI_CODING_AGENT_DIR`: Pi agent directory for settings, models, prompts, sessions, and ACP state (`acp/session-map.json`); defaults to `~/.pi/agent`.
+- `PI_ACP_ENABLE_EMBEDDED_CONTEXT=true`: advertise embedded-context prompt support.
+- `PI_ACP_KEEPALIVE_MS=0`: disable periodic session keepalives.
+
+Each live ACP session gets its own `pi --mode rpc` process. Pi credentials and extensions remain managed by Pi. ACP subprocesses do not inherit Herdr terminal markers or the parent process's MCP descriptor. The server does not provide interactive login over stdio; use Pi in a terminal to configure credentials.
+
+## Protocol and behavior
+
+The package pins `@agentclientprotocol/sdk` 2.15.0. v1 remains available for existing clients; v2 is the SDK's experimental draft adapter. v2 supports session lifecycle, model/thinking options, status and titles, replay from the start, request cancellation, and streamed tool/terminal updates. Pi does not implement ACP archive, rewind, per-tool cancellation, or additional workspace roots; these are not advertised.
+
+Session history hides Tachikoma subagent/workflow/worktree-clone sessions. Deleting a parent removes its ACP-owned session artifacts but does not delete the Git worktree or working files. Close other Pi instances using a session before deletion; cross-process locking is not provided.
+
+See the [migration design and verification record](acp-server-design.md) for protocol details and current limitations.
+
+## Verification
+
+```sh
+npm run typecheck
+npm run test:acp
+npm run build:acp-assets
+```
+
+The real-Pi loopback integration is opt-in:
+
+```sh
+PI_ACP_TEST_REAL_PI=1 node --experimental-strip-types --test tests/acp/loopback-session.test.mts
+```
+
+It uses a local loopback model and isolated home directory; no external provider call is required.

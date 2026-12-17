@@ -14,7 +14,7 @@ pi-tachikoma 自带 agent 运行时。所有环境使用 `Agent`、`SendMessage`
 
 功能与展示由 `AgentExecutor`、`AgentPresenter` 与 `HerdrAgentBridge` 协作完成。交互会话中，`PI_COCKPIT_AGENT_TEAMS=1` 或 `cockpit.agents.teams: true` 启用 Teams（所有 teammate 在进程内运行，通过共享任务板和收件箱协作，通过 `/tasks` 或 Herdr mod 查看与控制）。磁盘上遗留的旧 `backend: "herdr"` 记录按只读 `stopped` 状态展示，不支持恢复运行。
 
-完整的 `tachikoma.*` 协议规范见 [herdr-in-process-protocol.md](herdr-in-process-protocol.md)，参考轻量 Herdr mod 见 [herdr-mod/tachikoma-agents/](../herdr-mod/tachikoma-agents/README.md)。
+完整的 `tachikoma.*` 协议规范见 [herdr-in-process-protocol.md](herdr-in-process-protocol.md)。
 
 ## 工具与命令
 

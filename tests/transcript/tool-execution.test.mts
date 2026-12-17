@@ -217,6 +217,7 @@ for (const piRoot of PI_ROOTS) {
 		const api = {
 			appendEntry: () => {},
 			getActiveTools: () => ["codemode", "read"],
+			getPendingNamespaces: () => [],
 			getAllTools: () => [
 				{ name: "codemode", description: "Run JS", parameters: { type: "object", properties: { code: { type: "string" } } }, exposure: "model-only" },
 				{ name: "read", description: "Read file", parameters: { type: "object", properties: { path: { type: "string" } } }, exposure: "direct" },

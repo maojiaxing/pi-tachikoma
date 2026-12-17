@@ -8,9 +8,9 @@ import type { AgentSession, ToolRenderers } from "@earendil-works/pi-coding-agen
 import { createTestHarness } from "../support/harness.mts";
 import { createSuiteFixture, textOf } from "../support/suite-fixture.mts";
 
-const packageEntries = ["context-meter.ts", "footer.ts", "agents.ts", "command-aliases.ts", "transcript.ts", "spinner.ts"];
+const packageEntries = ["acp.ts", "context-meter.ts", "footer.ts", "agents.ts", "command-aliases.ts", "transcript.ts", "spinner.ts"];
 
-test("package discovery and reload register the six shipped entries and just one tool-detail shortcut", async (t) => {
+test("package discovery and reload register the seven shipped entries and just one tool-detail shortcut", async (t) => {
 	const harness = createTestHarness(); t.after(() => harness.dispose());
 	assert.ok(!existsSync(join(harness.directory, "extensions", "terminal-ui.ts")), "the retired entry must not be loadable by its old path");
 	const sdk: typeof import("@earendil-works/pi-coding-agent") = await import(harness.moduleUrl("@earendil-works/pi-coding-agent"));

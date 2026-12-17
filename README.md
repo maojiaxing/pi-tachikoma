@@ -150,11 +150,11 @@ Enable Teams with `PI_COCKPIT_AGENT_TEAMS=1` or `cockpit.agents.teams: true`. Na
 - `resumeFromRunId` reuses only the unchanged successful call prefix in this session; stop waits for live agents before resume.
 - Defaults: up to 16 concurrent agents (CPU-aware), 4096 items per fan-out, 1000 calls per run. `cockpit.workflows.concurrency` / `PI_COCKPIT_WORKFLOW_CONCURRENCY` accept 1–256. `PI_COCKPIT_DISABLE_WORKFLOWS=1` disables new runs; existing runs continue.
 
-For development from a checkout, install runtime dependencies with `npm ci --omit=peer --ignore-scripts`. `acorn` and `ajv` are loaded only when script parsing/schema validation is needed.
+For development from a checkout, install dependencies with `npm ci` (the test suite also uses the Pi peers). `acorn` and `ajv` are loaded only when script parsing/schema validation is needed.
 
-## ACP integration proposal
+## ACP server
 
-The [ACP server design](docs/acp-server-design.md) describes how an editor such as Zed could start a Tachikoma session, edit open buffers, and run commands in client-managed terminals. It links to the session protocol, Pi Operations bridge, and acceptance cases.
+With the package installed, configure your ACP client to launch `pi --mode rpc --acp`. See the [ACP guide](docs/acp.md). It negotiates ACP v1 or experimental v2; the [migration design](docs/acp-server-design.md) records protocol coverage and remaining platform checks.
 
 ## Tests
 

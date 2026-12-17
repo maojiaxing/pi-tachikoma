@@ -2,6 +2,10 @@
 
 `pi-tachikoma` includes terminal and agent UI code adapted from the following projects. These notices accompany the distributed package.
 
+## pi-acp (bundled ACP service)
+
+`src/acp` adapts [pi-acp](https://github.com/razorbackdb/pi-acp) 0.0.37 (`5d8c4b8`), MIT, copyright (c) 2025 Sergii Kozak. The full notice and bundled dependency licenses ship with the bundled server in `dist/acp/THIRD-PARTY-NOTICES.md`.
+
 ## pi-claude-code-ui
 
 - **Package**: `pi-claude-code-ui@1.0.114`

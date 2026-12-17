@@ -13,10 +13,13 @@ function sourceFiles(directory: string): string[] {
 		.map((entry) => relative(packageRoot, join(entry.parentPath, entry.name)).replaceAll("\\", "/"));
 }
 
+function importedModules(file: string): string[] {
+	return Array.from(codeOf(file).matchAll(/\b(?:from\s+|(?:import|require)\s*\(?\s*)["']([^"']+)["']/g), match => match[1]);
+}
+
 /** Relative imports of a file, as paths from the package root. */
 function relativeImports(file: string): string[] {
-	const text = readFileSync(join(packageRoot, file), "utf8");
-	return [...text.matchAll(/(?:from|import)\s*\(?\s*"(\.{1,2}\/[^"]+)"/g)].map((match) => posix.normalize(posix.join(posix.dirname(file), match[1])));
+	return importedModules(file).filter(name => /^\.{1,2}\//.test(name)).map(name => posix.normalize(posix.join(posix.dirname(file), name)));
 }
 
 /** Code with comments removed, so prose may still mention a name the code must not use. */
@@ -26,6 +29,12 @@ function codeOf(file: string): string {
 
 interface LayerRule { layer: string; matches: RegExp; mayImport: RegExp[]; }
 
+const ACP = /^src\/acp\//;
+const ACP_CORE = /^src\/acp\/core\//;
+const ACP_V1 = /^src\/acp\/adapters\/v1\//;
+const ACP_V2 = /^src\/acp\/adapters\/v2\//;
+const ACP_REQUEST = /^src\/acp\/adapters\/request\.ts$/;
+const PI_RPC = /^src\/pi-rpc\//;
 const SHARED = /^src\/shared\//;
 const CONTRACTS = /^src\/agents\/contracts\.ts$/;
 const SETTINGS = /^src\/agents\/settings\.ts$/;
@@ -42,6 +51,12 @@ const TOOLS = /^src\/agents\/tools\//;
 
 /** First matching rule wins. A file may import only what its rule lists. */
 const LAYER_RULES: LayerRule[] = [
+	{ layer: "ACP core", matches: ACP_CORE, mayImport: [ACP_CORE, PI_RPC] },
+	{ layer: "ACP v1 adapter", matches: ACP_V1, mayImport: [ACP_V1, ACP_REQUEST, ACP_CORE] },
+	{ layer: "ACP v2 adapter", matches: ACP_V2, mayImport: [ACP_V2, ACP_REQUEST, ACP_CORE] },
+	{ layer: "ACP request errors", matches: ACP_REQUEST, mayImport: [ACP_CORE] },
+	{ layer: "acp", matches: ACP, mayImport: [ACP, PI_RPC] },
+	{ layer: "pi rpc", matches: PI_RPC, mayImport: [PI_RPC] },
 	{ layer: "entry", matches: /^extensions\//, mayImport: [/^src\//] },
 	{ layer: "shared", matches: SHARED, mayImport: [SHARED] },
 	{ layer: "presentation assembly", matches: /^src\/presentation\.ts$/, mayImport: [TRANSCRIPT] },
@@ -88,6 +103,18 @@ test("temporary dependency exceptions still exist, so stale ones get deleted", (
 	for (const edge of TEMPORARY_EDGES) {
 		const [file, imported] = edge.split(" -> ");
 		assert.ok(relativeImports(file).includes(imported), `${edge} is no longer needed; remove it from TEMPORARY_EDGES`);
+	}
+});
+
+test("the standalone ACP server does not import Pi SDK packages", () => {
+	for (const file of [...sourceFiles("src/acp"), ...sourceFiles("src/pi-rpc")]) {
+		for (const name of importedModules(file)) assert.doesNotMatch(name, /^@earendil-works\/pi-(?:coding-agent|ai|tui)(?:\/|$)/, `${file} imports ${name}`);
+	}
+});
+
+test("the ACP core does not import protocol SDK types or runtime code", () => {
+	for (const file of sourceFiles("src/acp/core")) {
+		assert.doesNotMatch(codeOf(file), /["']@agentclientprotocol\/sdk(?:\/|["'])/, `${file} depends on the ACP SDK`);
 	}
 });
 
