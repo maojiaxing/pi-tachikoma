@@ -4,7 +4,8 @@ import { cpSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { registerCommandAliases } from "../../src/commands/aliases.ts";
 import { createTestHarness } from "../support/harness.mts";
 
 async function packageCommands(testContext: TestContext) {
@@ -84,6 +85,75 @@ test("/clear preserves cancellation feedback", async (testContext) => {
 		ui: { notify(text: string, level: string) { notifications.push({ text, level }); } },
 	} as unknown as ExtensionCommandContext);
 	assert.deepEqual(notifications, [{ text: "New session cancelled", level: "info" }]);
+});
+
+test("/clear preserves model and thinking level across session replacement", async () => {
+	type SessionStartHandler = (event: { type: "session_start"; reason: string }, ctx: ExtensionContext) => Promise<void> | void;
+	const makeSession = (initialModel: { provider: string; id: string }, initialThinking: string) => {
+		const commands = new Map<string, { handler: (args: string, ctx: ExtensionCommandContext) => Promise<void> }>();
+		const startHandlers: SessionStartHandler[] = [];
+		const events: string[] = [];
+		let model = initialModel;
+		let thinkingLevel = initialThinking;
+		const pi = {
+			registerCommand(name: string, def: { handler: (args: string, ctx: ExtensionCommandContext) => Promise<void> }) { commands.set(name, def); },
+			on(event: string, handler: SessionStartHandler) { if (event === "session_start") startHandlers.push(handler); },
+			getThinkingLevel: () => thinkingLevel,
+			setThinkingLevel: (level: string) => { thinkingLevel = level; events.push(`thinking:${level}`); },
+			setModel: async (next: { provider: string; id: string }) => {
+				model = next;
+				// Simulate AgentSession.setModel resetting thinkingLevel to the model default.
+				thinkingLevel = "low";
+				events.push(`model:${next.provider}/${next.id}`);
+				return true;
+			},
+		} as unknown as ExtensionAPI;
+		registerCommandAliases(pi);
+		return {
+			commands,
+			events,
+			get model() { return model; },
+			get thinkingLevel() { return thinkingLevel; },
+			async emitStart(reason: string, registryModels: Array<{ provider: string; id: string }> = []) {
+				const ctx = {
+					get model() { return model; },
+					modelRegistry: { find: (p: string, id: string) => registryModels.find((m) => m.provider === p && m.id === id) },
+				} as unknown as ExtensionContext;
+				for (const handler of startHandlers) await handler({ type: "session_start", reason }, ctx);
+			},
+		};
+	};
+
+	const prevModel = { provider: "anthropic", id: "claude-opus-4-6" };
+	const defaultModel = { provider: "openai", id: "gpt-5" };
+	const previous = makeSession(prevModel, "high");
+	const replacement = makeSession(defaultModel, "medium");
+
+	const clear = previous.commands.get("clear");
+	assert.ok(clear);
+	await clear.handler("", {
+		model: previous.model,
+		async newSession() {
+			await replacement.emitStart("new", [prevModel, defaultModel]);
+			return { cancelled: false };
+		},
+	} as unknown as ExtensionCommandContext);
+
+	assert.deepEqual(replacement.model, prevModel);
+	assert.equal(replacement.thinkingLevel, "high");
+	assert.deepEqual(replacement.events, ["model:anthropic/claude-opus-4-6", "thinking:high"]);
+
+	// A cancelled /clear must not leak state to a later /new.
+	const untouched = makeSession(defaultModel, "medium");
+	await clear.handler("", {
+		model: prevModel,
+		async newSession() { return { cancelled: true }; },
+		ui: { notify() {} },
+	} as unknown as ExtensionCommandContext);
+	await untouched.emitStart("new", [prevModel, defaultModel]);
+	assert.deepEqual(untouched.model, defaultModel);
+	assert.equal(untouched.thinkingLevel, "medium");
+	assert.deepEqual(untouched.events, []);
 });
 
 test("/exit still shuts down when farewell feedback cannot be displayed", async (testContext) => {
