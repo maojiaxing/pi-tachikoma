@@ -30,7 +30,7 @@ function typesEntry(name: string): string {
 }
 
 const peers = ["@earendil-works/pi-coding-agent", "@earendil-works/pi-tui", "@earendil-works/pi-ai", "typebox"];
-const directory = mkdtempSync(join(tmpdir(), "pi-cockpit-typecheck-"));
+const directory = mkdtempSync(join(tmpdir(), "pi-tachikoma-typecheck-"));
 let status = 1;
 try {
 	const base = JSON.parse(readFileSync(join(packageRoot, "tsconfig.json"), "utf8"));

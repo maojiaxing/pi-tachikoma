@@ -11,7 +11,7 @@ const SERVER_SCRIPT = fileURLToPath(new URL("../../support/mcp-echo-server.mts",
 
 /** An echo server's config and the log it writes: when its process started and ended, and every call it got. */
 function echoServer(testContext: TestContext, extra: Record<string, unknown> = {}) {
-	const directory = mkdtempSync(join(tmpdir(), "pi-cockpit-mcp-"));
+	const directory = mkdtempSync(join(tmpdir(), "pi-tachikoma-mcp-"));
 	testContext.after(() => rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 	const logFile = join(directory, "echo.log");
 	return {
@@ -364,7 +364,7 @@ test("--agent refuses a connecting configured namespace rather than silently gra
 test("a fork does not gain the default definition's inline servers", async (testContext) => {
 	const echo = echoServer(testContext, { exposure: "direct" });
 	const fixture = await createSuiteFixture(testContext, {
-		flags: { agents: JSON.stringify({ "general-purpose": { description: "Has a private server", prompt: "", mcpServers: [{ echo: echo.config }] } }) },
+		flags: { agents: JSON.stringify({ "Generalist": { description: "Has a private server", prompt: "", mcpServers: [{ echo: echo.config }] } }) },
 	});
 	fixture.setAgentResponder(inSequence());
 	await fixture.command("/subtask fork the parent");

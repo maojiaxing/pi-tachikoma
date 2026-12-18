@@ -21,7 +21,7 @@ async function fixture(t: TestContext) {
 	const executor: AgentExecutor = (await import(source)).createAgentExecutor();
 	assert.ok(context);
 	const directory = join(harness.directory, "contract-agents"); mkdirSync(directory);
-	const spec: AgentSpec = { id: "a1b2c3d4", name: "contract-child", kind: "subagent", definitionName: "general-purpose", description: "Contract child", prompt: "WAIT contract first turn", model: "suite-fixture/fixture", thinkingLevel: "off", tools: ["read"], cwd: harness.directory, directory, depth: 1, maxDepth: 1, projectTrusted: false, omitContextFiles: true };
+	const spec: AgentSpec = { id: "a1b2c3d4", name: "contract-child", kind: "subagent", definitionName: "Generalist", description: "Contract child", prompt: "WAIT contract first turn", model: "suite-fixture/fixture", thinkingLevel: "off", tools: ["read"], cwd: harness.directory, directory, depth: 1, maxDepth: 1, projectTrusted: false, omitContextFiles: true };
 	const finish = async () => { parent.releaseWaiting(); };
 	t.after(async () => { await executor.closed?.(); });
 	return { executor, context, spec, parent, finish };

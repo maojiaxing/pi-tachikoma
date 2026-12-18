@@ -29,7 +29,7 @@ export interface ActivityIndicatorOptions {
 	readonly onDetached?: () => void;
 	readonly onTui?: (tui: TUI) => void;
 }
-const WIDGET_KEY = "cockpit-activity";
+const WIDGET_KEY = "tachikoma-activity";
 
 export function canUseActivityUI(ctx: ActivityIndicatorContext | undefined): boolean {
 	try { return !isChildSessionContext() && ctx?.hasUI === true && ctx.mode === "tui"; }

@@ -12,7 +12,7 @@ Use this reference only when the user opted into workflow orchestration. A skill
 1. Identify independent items and the final report. Discover filenames/data with the initiating agent's permitted tools; the script itself cannot read files or invoke shell/network.
 2. Choose one pipeline per independent item. Use a barrier only when a later agent needs every preceding result.
 3. Keep prompts deterministic. Put observed input in args, not Date.now(), random IDs, implicit environment, or runtime user input.
-4. Use the inherited model and effort unless the task justifies an explicit permitted Pi provider/model ID or configured alias. Set isolation: "worktree" only for agents that mutate overlapping files.
+4. Omit model and effort to respect configured defaults unless the task justifies an explicit override. Set isolation: "worktree" only for agents that mutate overlapping files.
 
 ## Script contract
 
@@ -46,7 +46,7 @@ No imports, exports beyond meta, filesystem, shell, network, process, eval, time
 | log(...values) | Add human-readable progress to the run journal. |
 | args | JSON input supplied in the Workflow call. |
 
-Supported pi-tachikoma options: label, phase, schema (JSON Schema), model, effort, agentType (existing named definition), isolation: "worktree", stallMs (positive milliseconds). Effort accepts Pi's off/minimal/low/medium/high/xhigh/max. This is pi-cockpit's contract, not a claim that every option is officially documented by Claude Code.
+Supported pi-tachikoma options: label, phase, schema (JSON Schema), model, effort, agentType (existing named definition), isolation: "worktree", stallMs (positive milliseconds). Effort accepts Pi's off/minimal/low/medium/high/xhigh/max. This is pi-tachikoma's contract, not a claim that every option is officially documented by Claude Code.
 
 For schema, the agent must call StructuredOutput({value: ...}). It is checked before being recorded. Contradictory schemas fail before agent launch. Up to five retries are allowed after the first invalid or stalled attempt. Time spent waiting on an agent's own tool does not count as a stall.
 

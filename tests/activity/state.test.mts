@@ -326,7 +326,7 @@ test("stopped TUI or host widget removal cancels animation", () => {
 		const indicator = createActivityIndicator({ scheduler: clock.scheduler, onDetached: () => detached++ });
 		indicator.bind({ hasUI: true, mode: "tui", ui: host.ui });
 		indicator.working("Cooking…", ["✻", "✽"]);
-		if (hostRemovesWidget) host.ui.setWidget("cockpit-activity", undefined);
+		if (hostRemovesWidget) host.ui.setWidget("tachikoma-activity", undefined);
 		else host.tui.stopped = true;
 		const renders = host.renders();
 		clock.tick(170);

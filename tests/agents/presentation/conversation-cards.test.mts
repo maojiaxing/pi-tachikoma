@@ -21,14 +21,14 @@ async function loadCards(testContext: TestContext): Promise<typeof import("../..
 test("an Agent call names its type, task and agent with a status dot, and shows the prompt only when expanded", async (testContext) => {
 	const cards = await loadCards(testContext);
 	assert.equal(stripAnsi(cards.agentCallText({ description: "Review auth", definitionName: "code-reviewer", name: "reviewer", prompt: "Read src/auth.\nReport bugs." }, theme, collapsed)), "● Agent Review auth code-reviewer@reviewer");
-	assert.equal(stripAnsi(cards.agentCallText({ description: "定位理论应收明细", definitionName: "Explore", name: "locate-policy-receivable" }, theme, collapsed)), "● Agent 定位理论应收明细 Explore@locate-policy-receivable");
+	assert.equal(stripAnsi(cards.agentCallText({ description: "定位理论应收明细", definitionName: "Explorer", name: "locate-policy-receivable" }, theme, collapsed)), "● Agent 定位理论应收明细 Explorer@locate-policy-receivable");
 	assert.equal(stripAnsi(cards.agentCallText({ description: "Look around", prompt: "Read src/auth.\nReport bugs." }, theme, expanded)), "● Agent Look around\n    Read src/auth.\n    Report bugs.");
 	assert.equal(stripAnsi(cards.agentCallText({}, theme, collapsed)), "● Agent", "arguments that are still arriving draw without an error");
 	const coloredTheme = { fg: (color: string, text: string) => `<${color}>${text}</${color}>`, bold: (text: string) => text } as unknown as Theme;
-	assert.match(cards.agentCallText({ description: "Review auth", definitionName: "Explore" }, coloredTheme, { expanded: false, status: "idle" }), /^<dim>◌<\/dim> /);
-	assert.match(cards.agentCallText({ description: "Review auth", definitionName: "Explore" }, coloredTheme, { expanded: false, status: "running", blinkOn: true }), /^\x1b\[38;2;255;255;255m●\x1b\[39m /);
-	assert.match(cards.agentCallText({ description: "Review auth", definitionName: "Explore" }, coloredTheme, { expanded: false, status: "running", blinkOn: false }), /^  <toolTitle>Agent<\/toolTitle> <accent>Review auth<\/accent><dim> Explore<\/dim>/);
-	assert.match(cards.agentCallText({ description: "Review auth", definitionName: "Explore" }, coloredTheme, { expanded: false, status: "error" }), /^\x1b\[38;2;255;107;128m●\x1b\[39m /);
+	assert.match(cards.agentCallText({ description: "Review auth", definitionName: "Explorer" }, coloredTheme, { expanded: false, status: "idle" }), /^<dim>◌<\/dim> /);
+	assert.match(cards.agentCallText({ description: "Review auth", definitionName: "Explorer" }, coloredTheme, { expanded: false, status: "running", blinkOn: true }), /^\x1b\[38;2;255;255;255m●\x1b\[39m /);
+	assert.match(cards.agentCallText({ description: "Review auth", definitionName: "Explorer" }, coloredTheme, { expanded: false, status: "running", blinkOn: false }), /^  <toolTitle>Agent<\/toolTitle> <accent>Review auth<\/accent><dim> Explorer<\/dim>/);
+	assert.match(cards.agentCallText({ description: "Review auth", definitionName: "Explorer" }, coloredTheme, { expanded: false, status: "error" }), /^\x1b\[38;2;255;107;128m●\x1b\[39m /);
 });
 
 test("an Agent call's arguments reach its card under this package's names, also while they are still arriving", async (testContext) => {
@@ -102,8 +102,8 @@ test("a background result uses a status dot and branch line aligned with tool ca
 		"● Agent code-reviewer@reviewer · failed\n  └ 0s (ctrl+o to expand)");
 	assert.equal(stripAnsi(cards.agentNoticeText("", { ...details, partial: true }, theme, collapsed)),
 		"● Agent code-reviewer@reviewer · stopped at its turn limit\n  └ 12 tool calls · 18.4k tokens · 42s (ctrl+o to expand)");
-	assert.equal(stripAnsi(cards.agentNoticeText("", { ...details, name: "Explore", definitionName: "Explore" }, theme, collapsed)),
-		"● Agent Explore · completed\n  └ 12 tool calls · 18.4k tokens · 42s (ctrl+o to expand)");
+	assert.equal(stripAnsi(cards.agentNoticeText("", { ...details, name: "Explorer", definitionName: "Explorer" }, theme, collapsed)),
+		"● Agent Explorer · completed\n  └ 12 tool calls · 18.4k tokens · 42s (ctrl+o to expand)");
 	assert.equal(stripAnsi(cards.workflowNoticeText("audit completed.\n\nreport", { state: "completed", workflowName: "audit", agentCount: 40, durationMs: 192_000 }, theme, collapsed)),
 		"● Workflow audit · completed\n  └ 40 agents · 3m12s (ctrl+o to expand)");
 	assert.equal(stripAnsi(cards.workflowNoticeText("audit stopped.", { state: "stopped", workflowName: "audit", agentCount: 1, durationMs: 1000 }, theme, collapsed)),
@@ -144,18 +144,18 @@ test("native renderer resolver supplies Agent fallback for Pi's truthy definitio
 	assert.equal(native?.renderShell, "self");
 	assert.equal(typeof native?.renderCall, "function", "the registered Agent definition is truthy but has no renderer");
 	assert.equal(typeof native?.renderResult, "function", "Pi's definition must not suppress the package fallback");
-	const call = native!.renderCall!({ description: "Review auth", subagent_type: "Explore" } as never, theme,
+	const call = native!.renderCall!({ description: "Review auth", subagent_type: "Explorer" } as never, theme,
 		{ expanded: false, outputPad: 1 } as never);
-	assert.match(stripAnsi(call.render(100).join("\n")), /^ ● Agent Review auth Explore/);
+	assert.match(stripAnsi(call.render(100).join("\n")), /^ ● Agent Review auth Explorer/);
 	const result = native!.renderResult!({ content: [{ type: "text", text: "background result" }], details: { status: "async_launched", backend: "in-process" } } as never,
 		{ expanded: false, isPartial: false } as never, theme, { expanded: false, isError: false, outputPad: 1, keyHint: () => "expand" } as never);
 	assert.match(result.render(100).join("\n"), /^   └ Running in the background/);
-	const wrappedCall = native!.renderCall!({ description: "Investigate long alignment behavior across narrow terminals", subagent_type: "Explore" } as never, theme,
+	const wrappedCall = native!.renderCall!({ description: "Investigate long alignment behavior across narrow terminals", subagent_type: "Explorer" } as never, theme,
 		{ expanded: false, outputPad: 1 } as never).render(32).map(stripAnsi);
 	assert.ok(wrappedCall.length > 1, "expected wrapped call lines");
 	assert.match(wrappedCall[0], /^ ● Agent /);
 	for (const cont of wrappedCall.slice(1)) assert.match(cont, /^   \S/, `wrapped call continuation must align at col 3: ${JSON.stringify(cont)}`);
-	const wrappedNotice = messages.get("pi-cockpit:agent-result")!({
+	const wrappedNotice = messages.get("pi-tachikoma:agent-result")!({
 		content: "Agent \"reviewer\" (0a1b2c3d, code-reviewer) completed.\n\nLong expanded summary paragraph that wraps onto multiple lines cleanly.",
 		details: { agentId: "0a1b2c3d", name: "reviewer", definitionName: "code-reviewer", status: "completed", partial: false, outputFile: "", toolCount: 12, tokenCount: 18400, durationMs: 42_000 },
 	} as never, { expanded: true, outputPad: 1, keyHint: () => "ctrl+o to expand" } as never, theme)!.render(48).map(stripAnsi);
@@ -163,7 +163,7 @@ test("native renderer resolver supplies Agent fallback for Pi's truthy definitio
 	assert.match(wrappedNotice[1], /^   └ 12 tool calls/);
 	for (const line of wrappedNotice.slice(2)) assert.match(line, /^     \S/, `wrapped branch/body continuation must align at col 5: ${JSON.stringify(line)}`);
 	const ansiTheme = { fg: (_color: string, text: string) => `\x1b[2m${text}\x1b[22m`, bold: (text: string) => text } as unknown as Theme;
-	const wrappedMsg = messages.get("pi-cockpit:agent-message")!({
+	const wrappedMsg = messages.get("pi-tachikoma:agent-message")!({
 		content: "Long agent message preview that wraps onto a second line with ANSI styling intact.",
 		details: { from: "researcher" },
 	} as never, { expanded: false, outputPad: 1, keyHint: () => "ctrl+o to expand" } as never, ansiTheme)!.render(34);
@@ -218,14 +218,14 @@ test("Workflow and worktree cards are native semantic owners; background history
 	assert.equal(typeof workflow?.renderCall, "function");
 	assert.equal(typeof enter?.renderResult, "function");
 	assert.equal(typeof exit?.renderResult, "function");
-	assert.ok(messages.has("pi-cockpit:agent-result"));
-	assert.ok(messages.has("pi-cockpit:workflow-result"));
+	assert.ok(messages.has("pi-tachikoma:agent-result"));
+	assert.ok(messages.has("pi-tachikoma:workflow-result"));
 	const renderMessage = (type: string, content: string, details: unknown): string => messages.get(type)!({ content, details } as never,
 		{ expanded: false, outputPad: 0, keyHint: () => "ctrl+o to expand" } as never, theme)!.render(120).join("\n");
-	assert.match(renderMessage("pi-cockpit:agent-result", "Agent \"reviewer\" completed.\n\nHistorical answer", {
-		agentId: "agent-id", name: "reviewer", definitionName: "Explore", status: "completed", partial: false, outputFile: "/tmp/result.txt", toolCount: 4, tokenCount: 1200, durationMs: 900,
-	}), /Agent Explore@reviewer · completed/);
-	assert.match(renderMessage("pi-cockpit:workflow-result", "Workflow audit completed.\n\nReport", { state: "completed", workflowName: "audit", agentCount: 2, durationMs: 2000 }),
+	assert.match(renderMessage("pi-tachikoma:agent-result", "Agent \"reviewer\" completed.\n\nHistorical answer", {
+		agentId: "agent-id", name: "reviewer", definitionName: "Explorer", status: "completed", partial: false, outputFile: "/tmp/result.txt", toolCount: 4, tokenCount: 1200, durationMs: 900,
+	}), /Agent Explorer@reviewer · completed/);
+	assert.match(renderMessage("pi-tachikoma:workflow-result", "Workflow audit completed.\n\nReport", { state: "completed", workflowName: "audit", agentCount: 2, durationMs: 2000 }),
 		/Workflow audit · completed/);
 });
 
@@ -258,11 +258,11 @@ test("running Agent tool calls blink ● on a 500ms cadence and stop once finish
 	let invalidations = 0;
 	const state = {};
 	const ctx = { expanded: false, isPartial: true, executionStarted: true, outputPad: 1, state, invalidate: () => { invalidations++; }, keyHint: () => "ctrl+o" };
-	assert.match(stripAnsi(renderer.renderCall!({ description: "Scan", subagent_type: "Explore" } as never, theme, ctx as never).render(80)[0]), /^ ● Agent Scan Explore/);
+	assert.match(stripAnsi(renderer.renderCall!({ description: "Scan", subagent_type: "Explorer" } as never, theme, ctx as never).render(80)[0]), /^ ● Agent Scan Explorer/);
 	await Promise.resolve();
 	testContext.mock.timers.tick(500);
 	assert.equal(invalidations, 1);
-	assert.match(stripAnsi(renderer.renderCall!({ description: "Scan", subagent_type: "Explore" } as never, theme, ctx as never).render(80)[0]), /^   Agent Scan Explore/);
+	assert.match(stripAnsi(renderer.renderCall!({ description: "Scan", subagent_type: "Explorer" } as never, theme, ctx as never).render(80)[0]), /^   Agent Scan Explorer/);
 	renderer.renderResult!({ content: [{ type: "text", text: "ok" }], details: { status: "completed" } } as never, { expanded: false, isPartial: false } as never, theme, ctx as never);
 	testContext.mock.timers.tick(1500);
 	assert.equal(invalidations, 1, "completed call clears its blink timer");

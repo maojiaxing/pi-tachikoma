@@ -23,7 +23,7 @@ function fixtureTool(name: string, packageSource: string, exposure: FixtureTool[
 }
 
 function temporaryDirectory(testContext: TestContext): string {
-	const directory = mkdtempSync(join(tmpdir(), "pi-cockpit-gate-"));
+	const directory = mkdtempSync(join(tmpdir(), "pi-tachikoma-gate-"));
 	testContext.after(() => rmSync(directory, { recursive: true, force: true }));
 	return directory;
 }
@@ -69,10 +69,9 @@ test("a package is recognised from its npm source, with or without a version", (
 	assert.equal(delegationPackageForSource(source("npm:@tintinweb/pi-subagents@0.26.2")), "subagents");
 	assert.equal(delegationPackageForSource(source("npm:@tintinweb/pi-subagents")), "subagents");
 	assert.equal(delegationPackageForSource(source("npm:pi-herdr-agents@3.12.1")), "herdr");
-	assert.equal(delegationPackageForSource(source("npm:pi-tachikoma")), "cockpit");
-	assert.equal(delegationPackageForSource(source("npm:pi-tachikoma@1.0.0")), "cockpit");
-	assert.equal(delegationPackageForSource(source("npm:pi-cockpit")), "cockpit", "keep tool ownership for the former package name");
-	assert.equal(delegationPackageForSource(source("npm:pi-context-meter@0.9.0")), "cockpit", "the former package name is still this package");
+	assert.equal(delegationPackageForSource(source("npm:pi-tachikoma")), "tachikoma");
+	assert.equal(delegationPackageForSource(source("npm:pi-tachikoma@1.0.0")), "tachikoma");
+	assert.equal(delegationPackageForSource(source("npm:pi-context-meter@0.9.0")), "tachikoma", "the former package name is still this package");
 	assert.equal(delegationPackageForSource(source("npm:unrelated-agents")), undefined);
 	assert.equal(delegationPackageForSource(source("builtin")), undefined);
 	assert.equal(delegationPackageForSource(source("sdk")), undefined);
@@ -87,10 +86,10 @@ test("Git and local sources are recognised from their nearest manifest, not thei
 		return directory;
 	};
 	assert.equal(delegationPackageForSource(source("git:github.com/someone/fork", manifest("checkout-with-an-unrelated-name", JSON.stringify({ name: "@tintinweb/pi-subagents" })))), "subagents");
-	assert.equal(delegationPackageForSource(source("local", manifest("compatibility-entry", JSON.stringify({ name: "pi-cockpit-herdr-compat" })))), "herdr", "the compatibility entry keeps the Herdr package's ownership");
+	assert.equal(delegationPackageForSource(source("local", manifest("compatibility-entry", JSON.stringify({ name: "pi-tachikoma-herdr-compat" })))), "herdr", "the compatibility entry keeps the Herdr package's ownership");
 	assert.equal(delegationPackageForSource(source("local", manifest("former-compatibility-entry", JSON.stringify({ name: "pi-context-meter-herdr-compat" })))), "herdr");
-	assert.equal(delegationPackageForSource(source("local", join(manifest("own-package", JSON.stringify({ name: "pi-tachikoma" })), "nested"))), "cockpit", "a file below the renamed package belongs to it");
-	assert.equal(delegationPackageForSource(source("local", manifest("previous-install", JSON.stringify({ name: "pi-cockpit" })))), "cockpit");
+	assert.equal(delegationPackageForSource(source("local", join(manifest("own-package", JSON.stringify({ name: "pi-tachikoma" })), "nested"))), "tachikoma", "a file below the renamed package belongs to it");
+	assert.equal(delegationPackageForSource(source("local", manifest("previous-install", JSON.stringify({ name: "pi-context-meter" })))), "tachikoma");
 	// A parent's name cannot confer ownership once a nearer manifest names something else or cannot be read.
 	const outer = manifest("pi-herdr-agents-outer", JSON.stringify({ name: "pi-herdr-agents" }));
 	mkdirSync(join(outer, "inner"));
@@ -104,7 +103,7 @@ test("tools of other delegation packages are withdrawn at session start and on e
 	gate.emit("session_start");
 	assert.deepEqual(gate.active(), ["read", "Agent"]);
 	// A package may register or re-activate tools after the session has started.
-	gate.setTools([fixtureTool("read", "builtin"), fixtureTool("Agent", "npm:pi-cockpit"), fixtureTool("subagent_resume", "npm:pi-herdr-agents")]);
+	gate.setTools([fixtureTool("read", "builtin"), fixtureTool("Agent", "npm:pi-tachikoma"), fixtureTool("subagent_resume", "npm:pi-herdr-agents")]);
 	gate.setActive(["read", "Agent", "subagent_resume"]);
 	gate.emit("turn_start");
 	assert.deepEqual(gate.active(), ["read", "Agent"]);
@@ -117,7 +116,7 @@ test("tools of other delegation packages are withdrawn at session start and on e
 
 test("a same-named tool of an unrelated package is left alone", () => {
 	const gate = createGate();
-	gate.setTools([fixtureTool("subagent", "npm:unrelated-agents"), fixtureTool("Agent", "npm:pi-cockpit")]);
+	gate.setTools([fixtureTool("subagent", "npm:unrelated-agents"), fixtureTool("Agent", "npm:pi-tachikoma")]);
 	gate.setActive(["subagent", "Agent"]);
 	gate.emit("turn_start");
 	assert.deepEqual(gate.active(), ["subagent", "Agent"]);
@@ -126,7 +125,7 @@ test("a same-named tool of an unrelated package is left alone", () => {
 
 test("calls to a withdrawn tool are refused, including deferred and nested ones that deactivation does not stop", () => {
 	const gate = createGate();
-	gate.setTools([fixtureTool("read", "builtin"), fixtureTool("Agent", "npm:pi-cockpit"), fixtureTool("SubagentWorkflow", "npm:@tintinweb/pi-subagents", "deferred"), fixtureTool("subagent", "npm:pi-herdr-agents", "codemode")]);
+	gate.setTools([fixtureTool("read", "builtin"), fixtureTool("Agent", "npm:pi-tachikoma"), fixtureTool("SubagentWorkflow", "npm:@tintinweb/pi-subagents", "deferred"), fixtureTool("subagent", "npm:pi-herdr-agents", "codemode")]);
 	gate.setActive(["read", "Agent"]);
 	assert.match(gate.toolCall("SubagentWorkflow")?.reason ?? "", /SubagentWorkflow belongs to @tintinweb\/pi-subagents.*Use the Agent tool/);
 	assert.equal(gate.toolCall("subagent")?.block, true);
@@ -137,7 +136,7 @@ test("calls to a withdrawn tool are refused, including deferred and nested ones 
 
 test("the gate only removes: inactive, deferred and hidden tools are never switched on", () => {
 	const gate = createGate();
-	gate.setTools([fixtureTool("read", "builtin"), fixtureTool("Agent", "npm:pi-cockpit"), fixtureTool("ListAgents", "npm:pi-cockpit", "hidden"), fixtureTool("SendMessage", "npm:pi-cockpit", "deferred")]);
+	gate.setTools([fixtureTool("read", "builtin"), fixtureTool("Agent", "npm:pi-tachikoma"), fixtureTool("ListAgents", "npm:pi-tachikoma", "hidden"), fixtureTool("SendMessage", "npm:pi-tachikoma", "deferred")]);
 	gate.setActive(["read"]);
 	gate.emit("session_start");
 	gate.emit("turn_start");
@@ -169,7 +168,7 @@ test("the user is told once which package to remove, and sessions without a UI a
 	assert.deepEqual(headless.notifications, []);
 	assert.deepEqual(headless.active(), ["read", "Agent"], "tools are still withdrawn without a UI");
 	const clean = createGate();
-	clean.setTools([fixtureTool("read", "builtin"), fixtureTool("Agent", "npm:pi-cockpit")]);
+	clean.setTools([fixtureTool("read", "builtin"), fixtureTool("Agent", "npm:pi-tachikoma")]);
 	clean.prompt();
 	assert.deepEqual(clean.notifications, [], "nothing is said when no other delegation package is installed");
 });

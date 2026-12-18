@@ -190,7 +190,7 @@ test("initialPrompt is not submitted again after a reload, nor to a conversation
 });
 
 test("an unknown --agent name stops the session instead of running it with every tool", async (testContext) => {
-	await assertRunsNothing(testContext, { mode: "print", flags: { agent: "reviewr" } }, /Unknown agent type "reviewr" for --agent\. Available types: general-purpose, Explore, Plan\./);
+	await assertRunsNothing(testContext, { mode: "print", flags: { agent: "reviewr" } }, /Unknown agent type "reviewr" for --agent\. Available types: Generalist, Explorer, Planner\./);
 });
 
 test("--agent does not find a definition that only an untrusted project provides", async (testContext) => {

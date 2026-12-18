@@ -116,5 +116,5 @@ test("Workflow tool renderer stays registered alongside Agent and worktree cards
 	assert.ok(f.toolRenderer()("EnterWorktree", () => undefined)); assert.ok(f.toolRenderer()("ExitWorktree", () => undefined));
 	assert.ok(f.entry()); f.emit("session_shutdown");
 	assert.ok(plainWorkflowCardLines(layoutWorkflowCard(buildWorkflowView(f.record, 73000))).join("\n").includes("Review"));
-	assert.equal(WORKFLOW_ENTRY_TYPE, "pi-cockpit:workflow-entry");
+	assert.equal(WORKFLOW_ENTRY_TYPE, "pi-tachikoma:workflow-entry");
 });

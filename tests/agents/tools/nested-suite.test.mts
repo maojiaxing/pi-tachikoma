@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { createSuiteFixture, textOf, waitFor } from "../../support/suite-fixture.mts";
 
 test("ordinary agents may nest through Agent but stop receiving it at the configured depth", async (t) => {
-	const fixture = await createSuiteFixture(t, { environment: { PI_COCKPIT_MAX_SUBAGENT_DEPTH: "3" } });
+	const fixture = await createSuiteFixture(t, { environment: { PI_TACHIKOMA_MAX_SUBAGENT_DEPTH: "3" } });
 	fixture.setAgentResponder(({ userTexts, toolResultTexts, tools }) => {
 		const latest = userTexts.at(-1) ?? "";
 		const level = Number(latest.match(/NEST-(\d+)/)?.[1] ?? 0);
@@ -25,7 +25,7 @@ test("ordinary agents may nest through Agent but stop receiving it at the config
 });
 
 test("nested launches use the main conversation's shared concurrency budget", async (t) => {
-	const fixture = await createSuiteFixture(t, { environment: { PI_COCKPIT_MAX_SUBAGENT_DEPTH: "3", PI_COCKPIT_MAX_CONCURRENT_SUBAGENTS: "1" } });
+	const fixture = await createSuiteFixture(t, { environment: { PI_TACHIKOMA_MAX_SUBAGENT_DEPTH: "3", PI_TACHIKOMA_MAX_CONCURRENT_SUBAGENTS: "1" } });
 	fixture.setAgentResponder(({ toolResultTexts }) => toolResultTexts.length ? "NEST_REFUSED" : [{ name: "Agent", parameters: { description: "Nested", prompt: "work" } }]);
 	await fixture.call({ name: "Agent", parameters: { description: "Root", prompt: "start nested", run_in_background: false } });
 	assert.ok(fixture.agentRequests.some((r) => r.toolResultTexts.some((text) => text.includes("Concurrent subagent limit reached"))));
@@ -34,7 +34,7 @@ test("nested launches use the main conversation's shared concurrency budget", as
 });
 
 test("resuming a nested-capable agent via SendMessage retains its Agent tool", async (t) => {
-	const fixture = await createSuiteFixture(t, { environment: { PI_COCKPIT_MAX_SUBAGENT_DEPTH: "3" } });
+	const fixture = await createSuiteFixture(t, { environment: { PI_TACHIKOMA_MAX_SUBAGENT_DEPTH: "3" } });
 	fixture.setAgentResponder(({ userTexts, toolResultTexts, tools }) => {
 		const latest = userTexts.at(-1) ?? "";
 		if (latest.includes("DELEGATE_NOW") && !toolResultTexts.length && tools.includes("Agent")) {

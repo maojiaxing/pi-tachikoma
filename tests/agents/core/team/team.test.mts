@@ -13,7 +13,7 @@ test("the locked roster and mailboxes resolve IDs and names and validate shutdow
 	const team: TeamContext = sessionTeam(root, "abcd1234-session");
 	mkdirSync(team.directory, { recursive: true });
 	initializeTeam(team);
-	const member = { agentId: "agent-1", name: "reviewer", agentType: "general-purpose" };
+	const member = { agentId: "agent-1", name: "reviewer", agentType: "Generalist" };
 	addTeammate(team, member);
 	assert.throws(() => addTeammate(team, { ...member, agentId: "agent-2" }), /name already/);
 	assert.throws(() => addTeammate(team, { ...member, name: "USER" }), /reserved/);

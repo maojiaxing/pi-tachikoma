@@ -10,7 +10,7 @@ import { AgentRegistry, metadataFile, suiteStateFor } from "../../../src/agents/
 import { buildSnapshot } from "../../../src/agents/core/view-model.ts";
 
 function temporaryDirectory(testContext: TestContext): string {
-	const directory = mkdtempSync(join(tmpdir(), "pi-cockpit-registry-"));
+	const directory = mkdtempSync(join(tmpdir(), "pi-tachikoma-registry-"));
 	testContext.after(() => rmSync(directory, { recursive: true, force: true }));
 	return directory;
 }
@@ -19,7 +19,7 @@ function createRegistry(testContext: TestContext) {
 	const directory = temporaryDirectory(testContext);
 	const registry = new AgentRegistry(suiteStateFor(`session-${directory}`));
 	const spec = (name: string, overrides: Partial<AgentSpec> = {}): AgentSpec => ({
-		id: registry.newId(), name, kind: "subagent", definitionName: "general-purpose", description: `task of ${name}`, prompt: "work",
+		id: registry.newId(), name, kind: "subagent", definitionName: "Generalist", description: `task of ${name}`, prompt: "work",
 		model: "local/fixture", thinkingLevel: "off", tools: ["read"], cwd: directory, depth: 1, projectTrusted: false, directory, ...overrides,
 	});
 	return { registry, spec, directory };

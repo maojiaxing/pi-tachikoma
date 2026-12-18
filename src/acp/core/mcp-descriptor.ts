@@ -3,10 +3,10 @@ import { closeSync, openSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { McpServer, McpServerStdio } from './contracts.ts'
-import { PI_ACP_MCP_DESCRIPTOR_ENV, type McpInjectionPlan } from '../../pi-rpc/mcp-injection.ts'
+import { PI_ACP_MCP_DESCRIPTOR_ENV, type McpInjectionPlanner } from '../../pi-rpc/mcp-injection.ts'
 
 export { PI_ACP_MCP_DESCRIPTOR_ENV }
-export type { McpInjectionPlan }
+export type { McpInjectionPlanner }
 
 // Also cover descriptors prepared for sessions that are still starting at adapter shutdown.
 const descriptorCleanups = new Set<() => void>()
@@ -96,7 +96,7 @@ export function buildMcpDescriptor(servers: readonly McpServer[]): {
  * pi extension (`src/acp/mcp-bootstrap.ts` / `dist/mcp-bootstrap.mjs`) to read.
  * Warnings are echoed to stderr so ACP hosts that capture agent stderr see them.
  */
-export function prepareMcpInjection(servers: readonly McpServer[] | undefined): McpInjectionPlan {
+export function prepareMcpInjection(servers: readonly McpServer[] | undefined): McpInjectionPlanner {
   const { descriptor, warnings } = buildMcpDescriptor(servers ?? [])
   const serverNames = Object.keys(descriptor?.mcpServers ?? {})
 

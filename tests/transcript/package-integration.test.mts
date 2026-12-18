@@ -135,13 +135,13 @@ test("the full package wraps built-in codemode with model bash intent without ex
 	assert.deepEqual(f.extensionErrors, []);
 });
 
-test("the full package keeps built-in tools inheritable for Explore and general-purpose subagents", async (t) => {
+test("the full package keeps built-in tools inheritable for Explorer and Generalist subagents", async (t) => {
 	const f = await createSuiteFixture(t, {
 		loadPackage: true, mode: "print",
 		prepare({ agentDirectory }) { settingsFile(agentDirectory, "model"); },
 	});
 	f.setAgentResponder(({ tools }) => `TOOLS:${[...tools].sort().join(",")}`);
-	await f.call({ name: "Agent", parameters: { description: "Explore files", prompt: "inspect", subagent_type: "Explore", run_in_background: false } });
+	await f.call({ name: "Agent", parameters: { description: "Explorer files", prompt: "inspect", subagent_type: "Explorer", run_in_background: false } });
 	assert.equal(f.toolResults("Agent")[0].isError, false, textOf(f.toolResults("Agent")[0].content));
 	assert.match(textOf(f.toolResults("Agent")[0].content), /TOOLS:.*\bread\b/);
 	await f.call({ name: "Agent", parameters: { description: "General task", prompt: "edit", run_in_background: false } });

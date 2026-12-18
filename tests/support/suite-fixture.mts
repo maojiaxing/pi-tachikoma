@@ -65,7 +65,7 @@ export interface SuiteFixtureOptions {
 export async function createSuiteFixture(testContext: TestContext, options: SuiteFixtureOptions = {}) {
 	const harness = createTestHarness();
 	const previousEnvironment = { ...process.env };
-	for (const name of ["HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SOCKET", "HERDR_ENV"]) delete process.env[name];
+	for (const name of ["HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SOCKET", "HERDR_ENV", "PI_TACHIKOMA_SUBAGENT_MODEL"]) delete process.env[name];
 	Object.assign(process.env, { PI_CODING_AGENT_DIR: join(harness.directory, "agent"), PI_OFFLINE: "1", ...options.environment });
 	const preparedExtensions = options.prepare?.({ agentDirectory: process.env.PI_CODING_AGENT_DIR!, cwd: harness.directory }) ?? [];
 	const sdk: typeof import("@earendil-works/pi-coding-agent") = await import(harness.moduleUrl("@earendil-works/pi-coding-agent"));
@@ -89,7 +89,7 @@ export async function createSuiteFixture(testContext: TestContext, options: Suit
 			options.otherExtension?.(api);
 			api.registerProvider("suite-fixture", {
 				apiKey: "disposable-suite-fixture", api: "openai-completions", baseUrl: "https://example.invalid",
-				models: [{ id: "fixture", name: "fixture", reasoning: false, input: ["text" as const], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 65536, maxTokens: 512 }],
+				models: ["fixture", "small"].map((id) => ({ id, name: id, reasoning: false, input: ["text" as const], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 65536, maxTokens: 512 })),
 				streamSimple(model, context: Context, options): AssistantMessageEventStream {
 					const stream = ai.createAssistantMessageEventStream();
 					const reply = (content: AssistantMessage["content"], stopReason: "stop" | "toolUse"): void => {
@@ -167,7 +167,7 @@ export async function createSuiteFixture(testContext: TestContext, options: Suit
 	const toolResults = (toolName: string): Array<Extract<SessionMessage, { role: "toolResult" }>> =>
 		session.messages.filter((message): message is Extract<SessionMessage, { role: "toolResult" }> => message.role === "toolResult" && message.toolName === toolName);
 	const resultMessages = (): Array<Extract<SessionMessage, { role: "custom" }>> =>
-		session.messages.filter((message): message is Extract<SessionMessage, { role: "custom" }> => message.role === "custom" && message.customType === "pi-cockpit:agent-result");
+		session.messages.filter((message): message is Extract<SessionMessage, { role: "custom" }> => message.role === "custom" && message.customType === "pi-tachikoma:agent-result");
 	/** Has the parent model call the given tools in one turn. */
 	const call = async (...calls: Array<{ name: string; parameters: ToolCall["arguments"] }>): Promise<void> => {
 		await session.waitForIdle();

@@ -8,14 +8,14 @@ import { createSuiteFixture, textOf, waitFor } from "../../support/suite-fixture
 const BOARD_TOOLS = ["TaskCreate", "TaskUpdate", "TaskGet", "TaskList"];
 
 test("team tools are opt-in and respect an explicit parent tool set", async (t) => {
-	const disabled = await createSuiteFixture(t, { environment: { PI_COCKPIT_AGENT_TEAMS: "0" } });
+	const disabled = await createSuiteFixture(t, { environment: { PI_TACHIKOMA_AGENT_TEAMS: "0" } });
 	assert.ok(BOARD_TOOLS.every((name) => !disabled.activeTools().includes(name)));
-	const enabled = await createSuiteFixture(t, { environment: { PI_COCKPIT_AGENT_TEAMS: "1" }, tools: ["Agent", "read"] });
+	const enabled = await createSuiteFixture(t, { environment: { PI_TACHIKOMA_AGENT_TEAMS: "1" }, tools: ["Agent", "read"] });
 	assert.deepEqual(enabled.activeTools().sort(), ["Agent", "read"], "Teams must not turn on tools excluded by --tools");
 });
 
 test("idle teammates keep their conversation, exchange messages, and claim dependency-unblocked tasks", async (t) => {
-	const fixture = await createSuiteFixture(t, { environment: { PI_COCKPIT_AGENT_TEAMS: "1" } });
+	const fixture = await createSuiteFixture(t, { environment: { PI_TACHIKOMA_AGENT_TEAMS: "1" } });
 	assert.ok(BOARD_TOOLS.every((name) => fixture.activeTools().includes(name)));
 	const handled = new Set<string>();
 	fixture.setAgentResponder((request) => {
@@ -37,7 +37,7 @@ test("idle teammates keep their conversation, exchange messages, and claim depen
 	await fixture.call({ name: "TaskList", parameters: {} });
 	const tasks = fixture.toolResults("TaskList").at(-1)!.details as Array<{ id: string; status: string; owner: string }>;
 	assert.deepEqual(tasks.map((task) => [task.status, task.owner]), [["completed", "worker"], ["completed", "worker"]]);
-	const messages = () => fixture.session.messages.filter((message) => message.role === "custom" && message.customType === "pi-cockpit:teammate-idle");
+	const messages = () => fixture.session.messages.filter((message) => message.role === "custom" && message.customType === "pi-tachikoma:teammate-idle");
 	await waitFor(() => messages().length >= 3, "lead notified of teammate idle turns");
 	assert.equal(fixture.resultMessages().length, 0, "idle is not terminal completion");
 	await fixture.call({ name: "SendMessage", parameters: { to: "worker", message: "mailbox-ping" } });
@@ -51,7 +51,7 @@ test("idle teammates keep their conversation, exchange messages, and claim depen
 });
 
 test("shutdown needs the teammate's matching approval, and task files survive team cleanup", async (t) => {
-	const fixture = await createSuiteFixture(t, { environment: { PI_COCKPIT_AGENT_TEAMS: "1" } });
+	const fixture = await createSuiteFixture(t, { environment: { PI_TACHIKOMA_AGENT_TEAMS: "1" } });
 	const requests = new Set<string>();
 	fixture.setAgentResponder(({ userTexts }) => {
 		const latest = userTexts.at(-1) ?? "";
@@ -81,7 +81,7 @@ test("shutdown needs the teammate's matching approval, and task files survive te
 });
 
 test("a teammate may message another by name with its own sender identity", async (t) => {
-	const fixture = await createSuiteFixture(t, { environment: { PI_COCKPIT_AGENT_TEAMS: '1' } });
+	const fixture = await createSuiteFixture(t, { environment: { PI_TACHIKOMA_AGENT_TEAMS: '1' } });
 	let sent = false;
 	fixture.setAgentResponder(({ userTexts }) => {
 		const latest = userTexts.at(-1) ?? '';

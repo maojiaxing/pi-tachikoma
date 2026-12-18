@@ -2,11 +2,11 @@
 
 Track context, dispatch agents, and follow jobs to the finish line—all from your [Pi](https://pi.dev) terminal.
 
-`pi-tachikoma` was previously named `pi-cockpit` and, before that, `pi-context-meter`. Existing `cockpit.*` settings, `PI_COCKPIT_*` environment variables, session records and Core ownership labels keep their original names. When upgrading, replace the old package entry rather than loading both.
+**Upgrading:** Before updating, finish running jobs and exit managed worktrees. Rename the plugin block in `settings.json` to `tachikoma` and change the plugin environment variable prefix to `PI_TACHIKOMA_`. Replace any old package entry with `pi-tachikoma` and restart Pi. Old settings, event names and custom session identifiers are not migrated automatically.
 
 - the current context usage floats on the right end of the input box's top border, embedded in the rule itself
 - the footer normally shows a single line: directory left, model + thinking level right (no token statistics); Herdr Core terminals hide it automatically unless explicitly overridden
-- one shared Agent Suite runs separate Pi child processes on Windows Herdr Core and independent in-process Pi sessions elsewhere; no external delegation package is required
+- one shared Agent Suite runs independent in-process Pi sessions on all platforms, with optional Herdr integration; no external delegation package is required
 - command aliases `/clear` → `/new` and `/exit` → `/quit` are included; no separate aliases extension is needed
 
 ```
@@ -70,18 +70,11 @@ Both commands are implemented in `src/commands/aliases.ts`, registered by the `e
 
 ### Unified agents
 
-pi-tachikoma includes both execution and presentation backends. No separate agent package is needed.
-
-| Environment | Execution | Presentation |
-| --- | --- | --- |
-| Windows with a complete native Core binding | Separate Pi processes launched through hc | Herdr Agents tree and existing terminal panels |
-| Other environments | Independent Pi SDK sessions inside the parent process | Agent list below the editor and transcript viewer |
-
-Both backends use the same tools:
+pi-tachikoma runs agents as independent Pi SDK sessions in the parent process. The terminal UI shows an agent list and transcript viewer. In Herdr terminals the [Herdr bridge](docs/agent-backends.md) also shares agent state with the desktop plugin. No separate agent package or backend setting is needed.
 
 | Tool | Behavior |
 | --- | --- |
-| Agent | Delegate a task to general-purpose, Explore, Plan, or a custom agent type |
+| Agent | Delegate a task to Generalist, Explorer, Planner, or a custom agent type |
 | SendMessage | Steer a running agent or resume a completed conversation by ID/name |
 | TaskStop | Stop an agent and report whether termination was confirmed |
 | ListAgents | Inspect the agents of this conversation |
@@ -90,12 +83,12 @@ Results arrive automatically. Set run_in_background to false to wait for one. Wi
 
 `mcpServers` may reference configured servers by name or define private servers inline. Configured references require an already-registered namespace and an active direct tool or active codemode/tool_search reach; they stay within the caller’s permissions. Missing, connecting, failed, resources-only, or otherwise unprovable references fail with “currently unavailable,” including during `--agent` startup. Only a new inline namespace may add authorization; collisions with registered servers or user/trusted-project `mcp.json` namespaces are refused. MCP names are case-sensitive (`Docs` and `docs` stay separate), while ordinary `Read`/`Bash` entries remain case-insensitive. Inline servers are available only to the session running that definition (including `--agent`), not its parent or forks. Pi 1.6 supports stdio and streamable HTTP, not legacy SSE. `tools` / `disallowedTools` patterns apply to MCP calls, including calls through codemode or tool_search; resource calls must name an allowed server exactly. Trusted project definitions cannot supply `auth`. Child MCP connections close when the agent ends without broadcasting a synthetic quit to shared parent extensions.
 
-Use /agents to list agent types, /tasks to open the task list, /list-agents or /peers to inspect agents, and /agent-backend to see the selected backend. Command wording and intentional differences from Claude Code 2.1.302 are recorded in [the command reference](docs/command-reference.md). In-process agents appear below the editor: Down from an empty prompt selects the list, Enter opens a transcript, and x stops or dismisses the selected row. RPC hosts receive text notifications. In print mode Pi makes UI notifications a no-op; these listing commands do not write to stdout.
+Use /agents to list agent types, /tasks to open the task list, and /list-agents or /peers to inspect agents. Command wording and intentional differences from Claude Code 2.1.302 are recorded in [the command reference](docs/command-reference.md). In-process agents appear below the editor: Down from an empty prompt selects the list, Enter opens a transcript, and x stops or dismisses the selected row. RPC hosts receive text notifications. In print mode Pi makes UI notifications a no-op; these listing commands do not write to stdout.
 
 In the transcript, agents and workflows are drawn the way Claude Code draws them: the call on one line, what became of it on a branch line, and the full text only when the row is expanded.
 
 ```text
-Explore(Inspect notes)
+Explorer(Inspect notes)
   ⎿  Done (1 tool use · 3.0k tokens · 4s) · ctrl+o to expand
 Agent(Survey code) @surveyor
   ⎿  Running in the background (↓ to manage)
@@ -122,13 +115,21 @@ If either flag cannot be honoured (malformed JSON, an unknown name, a `tools` li
 
 `/batch <instruction>` loads the bundled batch skill: research the change, split it into 5 to 30 independent units, present the plan, and after your approval launch one agent per unit with `isolation: "worktree"`. It needs the Agent tool and a Git repository. Worktrees start from the default branch, so uncommitted work is not part of a unit.
 
-PI_COCKPIT_AGENT_BACKEND accepts auto (default), in-process or herdr. The same setting is available as cockpit.agents.backend in Pi settings. An explicitly selected unavailable backend reports an error. There is no automatic retry of uncertain launches or model fallback.
+Set `tachikoma.agents.maxDepth` (default 3) and `tachikoma.agents.maxConcurrentAgents` (default 20) in Pi's `settings.json`. `PI_TACHIKOMA_MAX_SUBAGENT_DEPTH` and `PI_TACHIKOMA_MAX_CONCURRENT_SUBAGENTS` override these limits. Use `tachikoma.agents.modelAliases` to map short names to `provider/model-id` values.
 
-Herdr agents retain their real Core parent and do not automatically create panes or tabs. The Herdr desktop plugin owns the sidebar, panel navigation and teammate layout. `pi-tachikoma` runs agents through Core without that plugin; it neither installs desktop mods nor changes pane sizes.
+To use a different model for new subagents without changing the main conversation, set `tachikoma.agents.defaultModel` in `settings.json` and run `/reload`. For example, replace the model ID below with one available in your session:
 
-A Herdr result requires a matching artifact and confirmed owned-process exit; successful completion requires exit code zero. Startup version 2 adds agent kind/depth, mailbox and turn-limit metadata while accepting old version 1 records. Existing ownership labels and reload keys remain compatible. Node children retain the Windows shutdown workaround described in [backend contracts](docs/agent-backends.md).
+```json
+{
+  "tachikoma": {
+    "agents": { "defaultModel": "provider/model-id" }
+  }
+}
+```
 
-The former core_subagent* parent tools and the temporary PI_COCKPIT_AGENT_SUITE switch have been removed, and so has the `compat/herdr` entry that loaded pi-herdr-agents outside Windows Core. Remove the old agent packages before reloading; if your settings list `.../pi-cockpit/compat/herdr` under `extensions`, remove that entry first:
+The first model specified wins: the call's `model`, the agent definition's `model`, `PI_TACHIKOMA_SUBAGENT_MODEL`, then `defaultModel`. Omit all four to inherit the caller's model. At any level, `"inherit"` explicitly selects the caller's model. Aliases work too. An unavailable or out-of-scope model fails the launch instead of silently switching models. This default also applies to teammates and workflow agents, not `/subtask` forks or resumed agents.
+
+The former `core_subagent*` tools and the `compat/herdr` entry have been removed. If your settings list `.../compat/herdr` under `extensions`, remove that entry before removing the old agent packages:
 
 ```bash
 pi remove npm:@tintinweb/pi-subagents
@@ -137,7 +138,7 @@ pi remove npm:pi-herdr-agents
 
 Both removals have been performed on this machine, each with a settings and npm-manifest backup. Existing loaded sessions require /reload or a new session. Where one of the packages is still installed, pi-tachikoma withdraws its delegation tools by package provenance. See [migration and verification details](docs/agent-backends.md).
 
-Enable Teams with `PI_COCKPIT_AGENT_TEAMS=1` or `cockpit.agents.teams: true`. Named teammates appear in `/tasks`; their appearance in the Herdr desktop is controlled by its plugin.
+Enable Teams with `PI_TACHIKOMA_AGENT_TEAMS=1` or `tachikoma.agents.teams: true`. Named teammates appear in `/tasks`; their appearance in the Herdr desktop is controlled by its plugin.
 
 ### Workflows
 
@@ -148,7 +149,7 @@ Enable Teams with `PI_COCKPIT_AGENT_TEAMS=1` or `cockpit.agents.teams: true`. Na
 - `ultracode` outside backticks opts a typed user prompt into orchestration; `/effort ultracode on|off` sets the session preference. `/effort <level>` delegates to Pi thinking.
 - Structured results use validated `StructuredOutput`; invalid or stalled attempts restart at most five times.
 - `resumeFromRunId` reuses only the unchanged successful call prefix in this session; stop waits for live agents before resume.
-- Defaults: up to 16 concurrent agents (CPU-aware), 4096 items per fan-out, 1000 calls per run. `cockpit.workflows.concurrency` / `PI_COCKPIT_WORKFLOW_CONCURRENCY` accept 1–256. `PI_COCKPIT_DISABLE_WORKFLOWS=1` disables new runs; existing runs continue.
+- Defaults: up to 16 concurrent agents (CPU-aware), 4096 items per fan-out, 1000 calls per run. `tachikoma.workflows.concurrency` / `PI_TACHIKOMA_WORKFLOW_CONCURRENCY` accept 1–256. `PI_TACHIKOMA_DISABLE_WORKFLOWS=1` disables new runs; existing runs continue.
 
 For development from a checkout, install dependencies with `npm ci` (the test suite also uses the Pi peers). `acorn` and `ajv` are loaded only when script parsing/schema validation is needed.
 
@@ -202,7 +203,7 @@ pi install /path/to/pi-tachikoma
 
 Windows native Core also requires an installed `hc.exe` or `herdr-core.exe` reachable by the caller. Verified runtime: Pi 1.6.0, Node 24.16.0 and Core 0.1.22. The backend uses Pi's installed CLI and host-provided dependencies; it does not install another Pi version.
 
-Both agent backends are included. Do not install tintinweb or pi-herdr-agents for agent support. The old `compat/herdr` entry has been retired; remove that entry from existing configurations.
+Agent support is included. Do not install tintinweb or pi-herdr-agents for agent support. The old `compat/herdr` entry has been retired; remove that entry from existing configurations.
 
 ## Uninstall
 

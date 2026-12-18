@@ -12,7 +12,7 @@ interface ReadImageRow extends Component {
 	imageSpacers: Component[];
 }
 interface ReadImagesOwner { acquire(): () => void; }
-const OWNER = Symbol.for("pi.cockpit.read-images.v1");
+const OWNER = Symbol.for("pi.tachikoma.read-images.v1");
 const EMPTY_LINES: readonly string[] = Object.freeze([]);
 
 function readRow(row: Component): row is ReadImageRow {

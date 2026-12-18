@@ -1,6 +1,6 @@
 import { AgentError, type AcpClient, type ClientCapabilities, type McpServer } from './contracts.ts'
 import { PiRpcProcess, PiRpcSpawnError } from '../../pi-rpc/process.ts'
-import { prepareMcpInjection, type McpInjectionPlan } from './mcp-descriptor.ts'
+import { prepareMcpInjection, type McpInjectionPlanner } from './mcp-descriptor.ts'
 import { SessionStore } from './session-store.ts'
 import { PiAcpSession } from './session.ts'
 import type { FileSlashCommand } from './slash-commands.ts'
@@ -116,7 +116,7 @@ export class SessionManager {
    */
   getOrCreate(
     sessionId: string,
-    params: SessionCreateParams & { proc: PiRpcProcess; mcpInjection?: McpInjectionPlan | null }
+    params: SessionCreateParams & { proc: PiRpcProcess; mcpInjection?: McpInjectionPlanner | null }
   ): PiAcpSession {
     const existing = this.maybeGet(sessionId)
     if (existing) return existing

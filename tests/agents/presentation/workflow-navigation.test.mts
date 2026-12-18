@@ -40,7 +40,7 @@ test("command launches append the same durable entry without sending an extra mo
 	await f.commands.get("saved-review")!.handler("args", f.context);
 	assert.equal(f.entries.length, 1); assert.equal(f.modelMessages.length, 0);
 	const entry = f.entries[0] as { customType: string; data: { runId: string; record: WorkflowRecord } };
-	assert.equal(entry.customType, "pi-cockpit:workflow-entry"); assert.equal(entry.data.runId, "r1"); assert.deepEqual(entry.data.record, run());
+	assert.equal(entry.customType, "pi-tachikoma:workflow-entry"); assert.equal(entry.data.runId, "r1"); assert.deepEqual(entry.data.record, run());
 	assert.notEqual(entry.data.record, f.suite.list()[0], "launch entry is a durable snapshot, not a mutable runtime reference");
 	assert.equal(f.listeners.size, 1); f.emit("session_shutdown"); assert.equal(f.listeners.size, 0);
 });

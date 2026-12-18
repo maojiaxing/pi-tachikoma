@@ -35,7 +35,7 @@ function notify(state: WorkflowSession): void {
 		} catch { /* One broken view cannot block scheduling, delivery or other views. */ }
 	}
 }
-const WORKFLOWS_KEY = Symbol.for("pi-cockpit:workflows");
+const WORKFLOWS_KEY = Symbol.for("pi-tachikoma:workflows");
 const globals = globalThis as typeof globalThis & { [WORKFLOWS_KEY]?: Map<string, WorkflowSession> };
 const sessions = globals[WORKFLOWS_KEY] ??= new Map();
 export interface StartWorkflowRequest { script?: string; scriptPath?: string; name?: string; args?: unknown; resumeFromRunId?: string; }
@@ -194,7 +194,7 @@ export class WorkflowSuite {
 	}
 	async start(input: StartWorkflowRequest, context: ExtensionContext): Promise<WorkflowRecord> {
 		const settings = readWorkflowSettings(this.api.getSettings());
-		if (!settings.enabled) throw new Error("Workflows are disabled in Pi settings or PI_COCKPIT_DISABLE_WORKFLOWS.");
+		if (!settings.enabled) throw new Error("Workflows are disabled in Pi settings or PI_TACHIKOMA_DISABLE_WORKFLOWS.");
 		if (!this.api.getActiveTools().includes("Workflow")) throw new Error("The current Pi tool settings do not allow Workflow.");
 		const state = this.state;
 		if (!state || !this.context || context.sessionManager.getSessionId() !== this.context.sessionManager.getSessionId()) throw new Error("No active workflow session.");
@@ -241,13 +241,13 @@ export class WorkflowSuite {
 			if (state.api) this.deliverResult(state, record);
 			else if (!state.shuttingDown) (state.pendingResults ??= []).push(record);
 		});
-		this.api.events.emit("cockpit:workflow-start", { id: run.record.id, name: run.record.meta.name });
+		this.api.events.emit("tachikoma:workflow-start", { id: run.record.id, name: run.record.meta.name });
 		return run.record;
 	}
 	private deliverResult(state: WorkflowSession, record: WorkflowRecord): void {
-		state.api?.events.emit("cockpit:workflow-stop", { id: record.id, state: record.state });
+		state.api?.events.emit("tachikoma:workflow-stop", { id: record.id, state: record.state });
 		const send = (): void => {
-			try { state.api?.sendMessage({ customType: "pi-cockpit:workflow-result", display: true,
+			try { state.api?.sendMessage({ customType: "pi-tachikoma:workflow-result", display: true,
 				content: record.meta.name + " " + record.state + ".\n\n" + (record.error ?? (typeof record.result === "string" ? record.result : JSON.stringify(record.result ?? null))),
 				details: { runId: record.id, taskId: record.taskId, transcriptDir: record.directory, state: record.state, workflowName: record.meta.name, agentCount: record.agents.length, durationMs: (record.endedAt ?? Date.now()) - record.startedAt } }, { triggerTurn: true, deliverAs: "followUp" }); }
 			catch { /* Durable results remain available if Pi invalidated the initiating conversation. */ }

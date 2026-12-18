@@ -298,7 +298,7 @@ $app = 'C:/Users/maojiaxing/AppData/Local/Programs/herdr-app/herdr-app.exe'
 
 - **[L1]** absolute `herdr-app.exe --version`；PowerShell `(Get-Item '<App executable>').VersionInfo | Select-Object FileVersion,ProductVersion`；`Get-CimInstance Win32_Process -Filter "Name='herdr-app.exe'" | Select-Object ProcessId,ExecutablePath`；absolute `hc.exe --version`。未取 process command line。
 - **[L2]** 捕获 stdout 后筛选的 `herdr-app.exe ls`、`herdr-app.exe status`、`hc.exe get <HC_TERMINAL_ID> --json`；pane mapping 和 parent 检查。
-- **[L3]** 只读 `C:/Users/maojiaxing/.pi/agent/extensions/pi-cockpit/extensions/agents/core.ts`：63–81 行 parent/Core binding，258 行 runtime env，342 行 run flags，179 行 finished terminal `rm`。未改代码。
+- **[L3]** 只读 `<旧扩展目录>/extensions/agents/core.ts`：63–81 行 parent/Core binding，258 行 runtime env，342 行 run flags，179 行 finished terminal `rm`。未改代码。
 - **[L4]** `C:/Users/maojiaxing/.config/herdr-app/AGENTS.md` 40–47、63–72、1144–1155 行；`herdr.d.ts` 16–22、257–269 行。只读。
 - **[L5]** `.NET System.IO.Pipes.NamedPipeClientStream('.', <HC_TERMINAL_SOCKET 去 named pipe prefix>, InOut)` 连接已存在 pipe，发上述 `hello`／`doc.get`，只输出兼容性和 ID 匹配统计。不会 `hc connect` 自动启动，不发 framed attach。
 - **ACL** `Get-Acl -LiteralPath 'C:/Users/maojiaxing/.config/herdr-app/herdr-app.sock'` 与 home directory；只输出权限、继承和主体类别，不输出身份值。

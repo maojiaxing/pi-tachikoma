@@ -45,7 +45,7 @@ function fakeTransport(initial: Record<string, string> = {}) {
 function makeAgent(overrides: Partial<AgentRecord> = {}): AgentRecord {
 	return {
 		version: 1, id: "ag111111", name: "scout", kind: "subagent", backend: "in-process",
-		definitionName: "Explore", description: "Search repo", model: "local/fixture",
+		definitionName: "Explorer", description: "Search repo", model: "local/fixture",
 		thinkingLevel: "off", tools: ["read"], cwd: "/repo", depth: 1, projectTrusted: true,
 		directory: "/tmp/sub", outputFile: "/tmp/sub/agent-ag111111.output.md",
 		state: "running", startedAt: 1000, foreground: false, toolCount: 1, tokenCount: 100,

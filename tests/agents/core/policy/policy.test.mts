@@ -7,7 +7,7 @@ import { DEFAULT_MAX_CONCURRENT_AGENTS, DEFAULT_MAX_DEPTH, readAgentSettings } f
 const inheritable = ["read", "bash", "edit", "write", "grep", "web_search"];
 
 test("an agent type without tool fields inherits every tool the parent can pass down", () => {
-	assert.deepEqual(resolveToolSet(inheritable, { name: "general-purpose" }), inheritable);
+	assert.deepEqual(resolveToolSet(inheritable, { name: "Generalist" }), inheritable);
 });
 
 test("tools selects case-insensitively, so a Claude Code definition works unchanged", () => {
@@ -15,7 +15,7 @@ test("tools selects case-insensitively, so a Claude Code definition works unchan
 });
 
 test("disallowedTools removes from the inherited set and wins over tools", () => {
-	assert.deepEqual(resolveToolSet(inheritable, { name: "Explore", disallowedTools: ["Write", "Edit"] }), ["read", "bash", "grep", "web_search"]);
+	assert.deepEqual(resolveToolSet(inheritable, { name: "Explorer", disallowedTools: ["Write", "Edit"] }), ["read", "bash", "grep", "web_search"]);
 	assert.deepEqual(resolveToolSet(inheritable, { name: "narrow", tools: ["read", "write"], disallowedTools: ["write"] }), ["read"]);
 });
 
@@ -34,10 +34,10 @@ test("an agent at the depth limit may not spawn", () => {
 	assert.equal(canSpawn(3, 3), false);
 });
 
-test("settings come from the environment, then Pi's cockpit.agents block, then defaults", () => {
-	assert.deepEqual(readAgentSettings({}), { teams: false, tasks: false, maxDepth: DEFAULT_MAX_DEPTH, maxConcurrentAgents: DEFAULT_MAX_CONCURRENT_AGENTS, modelAliases: {} });
-	const stored = { cockpit: { agents: { teams: true, tasks: true, maxDepth: 2, maxConcurrentAgents: 5, modelAliases: { fast: "local/small", broken: "no-slash" } } } };
-	assert.deepEqual(readAgentSettings({}, stored), { teams: true, tasks: true, maxDepth: 2, maxConcurrentAgents: 5, modelAliases: { fast: "local/small" } });
-	const environment = { PI_COCKPIT_AGENT_TEAMS: "0", PI_COCKPIT_MAX_SUBAGENT_DEPTH: "1", PI_COCKPIT_MAX_CONCURRENT_SUBAGENTS: "not-a-number" };
-	assert.deepEqual(readAgentSettings(environment, stored), { teams: false, tasks: true, maxDepth: 1, maxConcurrentAgents: 5, modelAliases: { fast: "local/small" } });
+test("settings come from the environment, then Pi's tachikoma.agents block, then defaults", () => {
+	assert.deepEqual(readAgentSettings({}), { teams: false, tasks: false, maxDepth: DEFAULT_MAX_DEPTH, maxConcurrentAgents: DEFAULT_MAX_CONCURRENT_AGENTS, defaultModel: "inherit", modelAliases: {} });
+	const stored = { tachikoma: { agents: { teams: true, tasks: true, maxDepth: 2, maxConcurrentAgents: 5, defaultModel: " fast ", modelAliases: { fast: "local/small", broken: "no-slash" } } } };
+	assert.deepEqual(readAgentSettings({}, stored), { teams: true, tasks: true, maxDepth: 2, maxConcurrentAgents: 5, defaultModel: "fast", modelAliases: { fast: "local/small" } });
+	const environment = { PI_TACHIKOMA_SUBAGENT_MODEL: "local/other", PI_TACHIKOMA_AGENT_TEAMS: "0", PI_TACHIKOMA_MAX_SUBAGENT_DEPTH: "1", PI_TACHIKOMA_MAX_CONCURRENT_SUBAGENTS: "not-a-number" };
+	assert.deepEqual(readAgentSettings(environment, stored), { teams: false, tasks: true, maxDepth: 1, maxConcurrentAgents: 5, defaultModel: "local/other", modelAliases: { fast: "local/small" } });
 });

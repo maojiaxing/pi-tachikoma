@@ -7,13 +7,13 @@ import { test } from "node:test";
 import { readAgentRecords } from "../../../src/agents/core/recovery.ts";
 
 const record = (directory: string, id: string) => ({
-	version: 1, id, name: "worker", kind: "subagent", backend: "herdr", definitionName: "general-purpose", description: "saved task",
+	version: 1, id, name: "worker", kind: "subagent", backend: "herdr", definitionName: "Generalist", description: "saved task",
 	model: "fixture/model", thinkingLevel: "off", tools: ["read"], cwd: directory, depth: 1, projectTrusted: false, directory,
 	outputFile: join(directory, `agent-${id}.output.md`), state: "running", startedAt: 1, foreground: false, toolCount: 0, tokenCount: 0,
 });
 
 test("restoring a parent finds its subagents and workflow agents, but ignores other parents and corrupt files", (t) => {
-	const root = mkdtempSync(join(tmpdir(), "cockpit-recovery-"));
+	const root = mkdtempSync(join(tmpdir(), "tachikoma-recovery-"));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
 	const directories = [join(root, "subagents", "parent"), join(root, "workflows", "parent", "run", "agents"), join(root, "subagents", "other")];
 	for (const [i, directory] of directories.entries()) {
@@ -28,7 +28,7 @@ test("restoring a parent finds its subagents and workflow agents, but ignores ot
 });
 
 test("restoring a parent does not follow a directory link to another parent's metadata", (t) => {
-	const root = mkdtempSync(join(tmpdir(), "cockpit-recovery-"));
+	const root = mkdtempSync(join(tmpdir(), "tachikoma-recovery-"));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
 	const other = join(root, "subagents", "other");
 	mkdirSync(other, { recursive: true });
@@ -38,7 +38,7 @@ test("restoring a parent does not follow a directory link to another parent's me
 });
 
 test("restoring a parent still works when the session directory sits under a symlinked ancestor", (t) => {
-	const root = mkdtempSync(join(tmpdir(), "cockpit-recovery-"));
+	const root = mkdtempSync(join(tmpdir(), "tachikoma-recovery-"));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
 	const realBase = join(root, "real");
 	const linkedBase = join(root, "linked");

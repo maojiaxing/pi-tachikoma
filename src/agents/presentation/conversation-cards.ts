@@ -21,8 +21,8 @@ const INDENT = "    ";
 const STATUS_RUNNING_ANSI = "\x1b[38;2;255;255;255m"; // #FFFFFF
 const STATUS_SUCCESS_ANSI = "\x1b[38;2;22;163;74m"; // #16A34A
 const STATUS_ERROR_ANSI = "\x1b[38;2;255;107;128m"; // #FF6B80
-const TEAMMATE_IDLE_MESSAGE_TYPE = "pi-cockpit:teammate-idle";
-const WORKFLOW_RESULT_MESSAGE_TYPE = "pi-cockpit:workflow-result";
+const TEAMMATE_IDLE_MESSAGE_TYPE = "pi-tachikoma:teammate-idle";
+const WORKFLOW_RESULT_MESSAGE_TYPE = "pi-tachikoma:workflow-result";
 
 export type CardStatus = "idle" | "running" | "success" | "error";
 
@@ -94,7 +94,7 @@ function agentTag(definitionName: string | undefined, name: string | undefined, 
 	return "";
 }
 
-/** `● Agent find the auth checks Explore@scout`, and the prompt when expanded. Arguments may still be arriving. */
+/** `● Agent find the auth checks Explorer@scout`, and the prompt when expanded. Arguments may still be arriving. */
 export function agentCallText(args: AgentCallFields, theme: Theme, view: CardView): string {
 	const head = `${statusDot(view, theme)}${theme.fg("toolTitle", theme.bold("Agent"))}`;
 	const desc = args.description ? ` ${theme.fg("accent", args.description)}` : "";
@@ -196,7 +196,7 @@ export function workflowResultText(result: { content: unknown; details?: unknown
 	return lines.join("\n");
 }
 
-/** A background agent's result, aligned with tool cards: `● Agent Explore@reviewer · completed` and a `└` branch below. */
+/** A background agent's result, aligned with tool cards: `● Agent Explorer@reviewer · completed` and a `└` branch below. */
 export function agentNoticeText(content: unknown, details: AgentResultDetails, theme: Theme, view: CardView): string {
 	const usage = usageSummary({ toolCount: details.toolCount, tokenCount: details.tokenCount, durationMs: details.durationMs });
 	const stateText = details.partial ? "stopped at its turn limit" : details.status;

@@ -435,7 +435,7 @@ test("press/drag/release/wheel, non-primary, double clicks and out-of-bounds eve
 test("the Symbol.for brand works across reload and never falls back to fragile instanceof", async () => {
 	const group = new ToolGroupComponent();
 	group.addTool(new ToolRow("read"));
-	assert.equal(TOOL_GROUP_MARKER, Symbol.for("pi.cockpit.toolGroup"));
+	assert.equal(TOOL_GROUP_MARKER, Symbol.for("pi.tachikoma.toolGroup"));
 	assert.equal(group[TOOL_GROUP_MARKER], true);
 	const reloadUrl = new URL("../../src/transcript/groups/tool-group.ts?tool-group-reload=1", import.meta.url).href;
 	const reloaded: typeof import("../../src/transcript/groups/tool-group.ts") = await import(reloadUrl);

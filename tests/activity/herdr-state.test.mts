@@ -486,8 +486,8 @@ test("synchronous transport callbacks and throwing writes clean up deterministic
 
 test("default Node transport uses one JSON-line socket per report and closes after ACK", async () => {
 	const socketPath = process.platform === "win32"
-		? `herdr-cockpit-${process.pid}-${Date.now()}`
-		: join(tmpdir(), `herdr-cockpit-${process.pid}-${Date.now()}.sock`);
+		? `herdr-tachikoma-${process.pid}-${Date.now()}`
+		: join(tmpdir(), `herdr-tachikoma-${process.pid}-${Date.now()}.sock`);
 	const endpoint = process.platform === "win32" ? `\\\\.\\pipe\\${socketPath}` : socketPath;
 	const received: Report[] = [];
 	let openConnections = 0;

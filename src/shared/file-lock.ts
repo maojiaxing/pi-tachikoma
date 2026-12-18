@@ -9,7 +9,7 @@ export function withFileLock<T>(file: string, change: () => T): T {
 	const directory = dirname(file);
 	mkdirSync(directory, { recursive: true });
 	const { DatabaseSync } = require("node:sqlite") as typeof import("node:sqlite");
-	const db = new DatabaseSync(join(directory, ".cockpit-lock.sqlite"));
+	const db = new DatabaseSync(join(directory, ".tachikoma-lock.sqlite"));
 	try {
 		db.exec("PRAGMA busy_timeout = 5000");
 		db.exec("BEGIN IMMEDIATE");

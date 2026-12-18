@@ -21,7 +21,7 @@ import {
 function agent(overrides: Partial<AgentRecord>): AgentRecord {
 	return {
 		version: 1, id: "a1b2c3d4", name: "scout", kind: "subagent", backend: "in-process",
-		definitionName: "Explore", description: "Inspect routes", model: "local/fixture",
+		definitionName: "Explorer", description: "Inspect routes", model: "local/fixture",
 		thinkingLevel: "off", tools: ["read"], cwd: "/repo", depth: 1, projectTrusted: true,
 		directory: "/tmp/subagents", outputFile: "/tmp/subagents/agent-a1b2c3d4.output.md",
 		state: "running", startedAt: 1000, foreground: false, toolCount: 3, tokenCount: 1200,
@@ -59,7 +59,7 @@ test("buildDesiredLabels encodes nested subagents, forks, idle teammates, and wo
 				id: "run-1",
 				state: "running",
 				agents: [
-					{ index: 0, prompt: "p0", options: { agentType: "Explore" }, label: "scan-0", phase: "discover", state: "running", agentId: "wfa1live", startedAt: 2100, toolCount: 4, tokenCount: 2000, transcriptFile: "/tmp/wf/a0.jsonl" },
+					{ index: 0, prompt: "p0", options: { agentType: "Explorer" }, label: "scan-0", phase: "discover", state: "running", agentId: "wfa1live", startedAt: 2100, toolCount: 4, tokenCount: 2000, transcriptFile: "/tmp/wf/a0.jsonl" },
 					{ index: 1, prompt: "p1", options: {}, label: "scan-1", phase: "discover", state: "completed", toolCount: 2, tokenCount: 500 },
 					{ index: 2, prompt: "p2", options: {}, label: "scan-2", phase: "verify", state: "queued", toolCount: 0, tokenCount: 0 },
 				],

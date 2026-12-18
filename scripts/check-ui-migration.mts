@@ -200,7 +200,7 @@ async function interactive(term: PseudoTerminals, common: string[], workspace: s
 const pi = resolvePiRoot(), manifest = JSON.parse(readFileSync(join(pi, "package.json"), "utf8"));
 const cli = join(pi, manifest.bin.pi);
 const harness = createTestHarness(); // Copies the actual manifest and all shipped entries; links peers from PI_PKG_ROOT.
-const root = mkdtempSync(join(tmpdir(), "cockpit-pty-"));
+const root = mkdtempSync(join(tmpdir(), "tachikoma-pty-"));
 const agent = join(root, "agent"), workspace = join(root, "workspace"), settings = join(agent, "settings.json");
 const fixture = loopback(); let term: PseudoTerminals | undefined;
 try {

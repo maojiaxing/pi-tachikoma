@@ -49,7 +49,7 @@ export function createTestHarness() {
 	const piRoot = resolvePiRoot();
 	const piRequire = createRequire(join(piRoot, "package.json"));
 	const tuiRoot = dirname(dirname(piRequire.resolve("@earendil-works/pi-tui")));
-	const directory = mkdtempSync(join(tmpdir(), "pi-cockpit-test-"));
+	const directory = mkdtempSync(join(tmpdir(), "pi-tachikoma-test-"));
 	try {
 		const modules = join(directory, "node_modules", "@earendil-works");
 		mkdirSync(modules, { recursive: true });

@@ -27,7 +27,7 @@ export interface ChatOptions {
 	editorSlot?: ChatContainer;
 }
 export interface ChatBinding { track(event: ThinkingEvent, cwd: string): void; refresh(): void; beginMove(): void; endMove(): void; clearHover(): void; dispose(): void; }
-const CHAT_OWNER = Symbol.for("pi.cockpit.chat-owner.v1");
+const CHAT_OWNER = Symbol.for("pi.tachikoma.chat-owner.v1");
 const inactive: ChatBinding = { track() {}, refresh() {}, beginMove() {}, endMove() {}, clearHover() {}, dispose() {} };
 function spacer(row: Component): boolean { return row.constructor?.name === "Spacer"; }
 function assistant(row: Component): boolean {

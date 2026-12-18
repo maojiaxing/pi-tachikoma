@@ -1,8 +1,8 @@
-# pi-cockpit Agent Suite 实施计划
+# pi-tachikoma Agent Suite 实施计划
 
 配套文档：[设计稿](agent-suite-design.md)。设计稿回答"做成什么样"，本文回答"按什么顺序改哪些文件、怎么命名、怎么验收"。
 
-本文保留原 Agent Suite 计划，以 pi-cockpit 1.0.0、Pi 1.6.0、Node 24.16.0 编写时的仓库为基线。下文的 `domain/` 是**当时**的目录名，不再是新代码的目标路径；后续 UI 迁移将源码和对应测试改为 `core/`。现行路径和验收结果见[UI 迁移计划](ui-migration-plan.md)。下文的内置研究脚本、Herdr 桌面 mod 和 GUI 验收脚本同样是历史条目：研究预设已移除，桌面插件已迁出，不是现行包的文件或安装步骤。
+本文保留原 Agent Suite 计划，以 pi-tachikoma 1.0.0、Pi 1.6.0、Node 24.16.0 编写时的仓库为基线。下文的 `domain/` 是**当时**的目录名，不再是新代码的目标路径；后续 UI 迁移将源码和对应测试改为 `core/`。现行路径和验收结果见[UI 迁移计划](ui-migration-plan.md)。下文的内置研究脚本、Herdr 桌面 mod 和 GUI 验收脚本同样是历史条目：研究预设已移除，桌面插件已迁出，不是现行包的文件或安装步骤。
 
 ## 0. 已确认的前提
 
@@ -25,11 +25,11 @@
 
 ### 1.1 这个目录是线上安装
 
-`~/.pi/agent/extensions/pi-cockpit` 就是 Pi 正在加载的扩展。在这里改坏一个文件，下一次 `/reload` 或新会话就会受影响。所以：
+`~/.pi/agent/extensions/pi-tachikoma` 就是 Pi 正在加载的扩展。在这里改坏一个文件，下一次 `/reload` 或新会话就会受影响。所以：
 
 - **在另一个目录开发。** 基线提交后，用 `git worktree add` 在 `~/.pi` 之外建工作副本，开发和测试都在那里做。测试找不到 Pi 时设置 `PI_PKG_ROOT`（README 已说明）。
 - **每个增量验证通过后合回本目录。** 开发在 worktree 中进行，不等待人工逐期验收。
-- 期 1 先用 `PI_COCKPIT_AGENT_SUITE=1` 验证统一工具；真实 CLI/Core 验证通过后已删除开关及旧父级工具/路由，统一工具默认启用。
+- 期 1 先用 `PI_TACHIKOMA_AGENT_SUITE=1` 验证统一工具；真实 CLI/Core 验证通过后已删除开关及旧父级工具/路由，统一工具默认启用。
 
 ### 1.2 提交规则
 
@@ -52,7 +52,7 @@ Core 生命周期检查需要本机具备 Core CLI；发布包检查不依赖 He
 ## 2. 目标目录结构
 
 ```text
-pi-cockpit/
+pi-tachikoma/
 ├─ package.json
 ├─ tsconfig.json               只用于类型检查
 ├─ extensions/                 Pi 入口。每个文件只调用 src 里的一个 register 函数
@@ -250,11 +250,11 @@ PascalCase，接口不加 `I` 前缀。后缀有固定含义：
 | 工具参数 | 与 Claude Code 完全一致，包括它混用的两种写法 | `subagent_type`、`run_in_background`、`task_id`；`taskId`、`addBlockedBy`、`scriptPath` |
 | 命令 | kebab-case | `/list-agents`、`/deep-research` |
 | 定义文件字段 | 与 Claude Code 一致 | `disallowedTools`、`maxTurns` |
-| 环境变量 | `PI_COCKPIT_` 前缀 | `PI_COCKPIT_AGENT_TEAMS`、`PI_COCKPIT_DISABLE_WORKFLOWS` |
-| 设置键 | camelCase，在 `cockpit.agents` 下 | `backend`、`maxDepth`、`workflows.sizeGuideline` |
-| 消息类型、widget 键 | `pi-cockpit:` 前缀加 kebab-case | `pi-cockpit:agent-result`、`pi-cockpit:agent-panel` |
-| `pi.events` 事件 | `cockpit:` 前缀加 kebab-case | `cockpit:subagent-stop`、`cockpit:teammate-idle` |
-| Herdr 标签 | snake_case，`cockpit_` 前缀 | `cockpit_kind`、`cockpit_name` |
+| 环境变量 | `PI_TACHIKOMA_` 前缀 | `PI_TACHIKOMA_AGENT_TEAMS`、`PI_TACHIKOMA_DISABLE_WORKFLOWS` |
+| 设置键 | camelCase，在 `tachikoma.agents` 下 | `backend`、`maxDepth`、`workflows.sizeGuideline` |
+| 消息类型、widget 键 | `pi-tachikoma:` 前缀加 kebab-case | `pi-tachikoma:agent-result`、`pi-tachikoma:agent-panel` |
+| `pi.events` 事件 | `tachikoma:` 前缀加 kebab-case | `tachikoma:subagent-stop`、`tachikoma:teammate-idle` |
+| Herdr 标签 | snake_case，`tachikoma_` 前缀 | `tachikoma_kind`、`tachikoma_name` |
 | 落盘文件 | kebab-case；JSON 键 camelCase；每个文件带 `version` | `agent-<agentId>.meta.json` |
 
 工具参数到内部命名的转换只发生在 `tools/*.ts` 里。`domain/` 和 `backends/` 里不出现 `subagent_type` 这样的写法。
@@ -263,14 +263,14 @@ PascalCase，接口不加 `I` 前缀。后缀有固定含义：
 
 | 变量 | 作用 | 默认 |
 | --- | --- | --- |
-| `PI_COCKPIT_AGENT_SUITE` | 期 1 的临时开关，验收后删除 | 关 |
-| `PI_COCKPIT_AGENT_BACKEND` | `auto`、`in-process`、`herdr` | `auto` |
-| `PI_COCKPIT_MAX_SUBAGENT_DEPTH` | 主会话之下的层数 | 3 |
-| `PI_COCKPIT_MAX_CONCURRENT_SUBAGENTS` | 进程内并发上限 | 20 |
-| `PI_COCKPIT_AGENT_STALL_TIMEOUT_MS` | 停滞窗口 | 期 4 确定 |
-| `PI_COCKPIT_AGENT_TEAMS` | 启用 team | 关 |
-| `PI_COCKPIT_DISABLE_WORKFLOWS` | 关闭 workflow | 关 |
-| `PI_COCKPIT_WORKFLOW_MAX_CONCURRENT_AGENTS` | 1–256 | 16 |
+| `PI_TACHIKOMA_AGENT_SUITE` | 期 1 的临时开关，验收后删除 | 关 |
+| `PI_TACHIKOMA_AGENT_BACKEND` | `auto`、`in-process`、`herdr` | `auto` |
+| `PI_TACHIKOMA_MAX_SUBAGENT_DEPTH` | 主会话之下的层数 | 3 |
+| `PI_TACHIKOMA_MAX_CONCURRENT_SUBAGENTS` | 进程内并发上限 | 20 |
+| `PI_TACHIKOMA_AGENT_STALL_TIMEOUT_MS` | 停滞窗口 | 期 4 确定 |
+| `PI_TACHIKOMA_AGENT_TEAMS` | 启用 team | 关 |
+| `PI_TACHIKOMA_DISABLE_WORKFLOWS` | 关闭 workflow | 关 |
+| `PI_TACHIKOMA_WORKFLOW_MAX_CONCURRENT_AGENTS` | 1–256 | 16 |
 
 ### 3.6 旧名字
 
@@ -344,7 +344,7 @@ R4 到 R7 每一步是一个或几个纯搬移、纯改名的提交。合回线�
 
 ### 4.1 重构期的结果
 
-- 工作副本在 `~/Workspace/pi-cockpit-dev`，分支 `refactor/structure`，共 10 个提交，每个提交都通过 `npm test`。
+- 工作副本在 `~/Workspace/pi-tachikoma-dev`，分支 `refactor/structure`，共 10 个提交，每个提交都通过 `npm test`。
 - `npm test`：115 个用例通过，即原有 108 个加 7 条结构规则；两个独立 HUD 脚本通过。`npm run typecheck` 通过。
 - `check-core-coexistence` 和 `check-core-lifecycle`（隔离的 Core 实例）通过。`check-core-gui` 没有运行：重构期没有改动 `herdr/` 下的模块，而它要操作正在使用的 Herdr 窗口。
 - 与计划的三处出入：
@@ -371,8 +371,8 @@ R4 到 R7 每一步是一个或几个纯搬移、纯改名的提交。合回线�
 | 1.4 | 运行登记：ID 生成、名字到 ID 的映射和重名保护、状态机、父子关系、元数据落盘 | `domain/registry.ts` |
 | 1.5 | 结果送达：只送一次、16 KB 截断并给出完整结果路径、写输出文件。最小邮箱：向运行中的 agent 投递、向已结束的 agent 投递即恢复、拒绝向用户手动停掉的 agent 投递 | `domain/notifications.ts`、`domain/mailbox.ts` |
 | 1.6 | 执行器合约测试，先用假执行器跑通：启动、转向、中断、停止、恢复、结果只到一次、停止后确认退出 | `tests/agents/contract/` |
-| 1.7 | Herdr 执行器实现 `AgentExecutor`：启动文件升到版本 2（加 `kind`、`depth`、收件文件路径，仍能读版本 1）；子扩展监听收件文件并注入；启动时写 `cockpit_kind`、`cockpit_name` 标签；前台调用等待结果；活动文件补工具计数。去掉 `core_caller_ping` | `backends/herdr/*` |
-| 1.8 | 进程内执行器：用 `AsyncLocalStorage` 标记子会话构造，cockpit 的入口见到标记就不注册；共用父会话的模型运行时（先验证公开取法，否则用 `getApiKeyAndHeaders`）；工具限制；转录写到会话目录；事件转成 `AgentEvent`；`maxTurns` 到限时返回 partial；恢复 | `backends/in-process/executor.ts`、`session-factory.ts`、`child-session-context.ts` |
+| 1.7 | Herdr 执行器实现 `AgentExecutor`：启动文件升到版本 2（加 `kind`、`depth`、收件文件路径，仍能读版本 1）；子扩展监听收件文件并注入；启动时写 `tachikoma_kind`、`tachikoma_name` 标签；前台调用等待结果；活动文件补工具计数。去掉 `core_caller_ping` | `backends/herdr/*` |
+| 1.8 | 进程内执行器：用 `AsyncLocalStorage` 标记子会话构造，tachikoma 的入口见到标记就不注册；共用父会话的模型运行时（先验证公开取法，否则用 `getApiKeyAndHeaders`）；工具限制；转录写到会话目录；事件转成 `AgentEvent`；`maxTurns` 到限时返回 partial；恢复 | `backends/in-process/executor.ts`、`session-factory.ts`、`child-session-context.ts` |
 | 1.9 | 两个执行器都通过 1.6 的合约测试 | `tests/agents/contract/*` |
 | 1.10 | 视图模型和进程内展示器：agent 面板、转录查看器、对话流卡片；RPC 模式降级为文本行 | `domain/view-model.ts`、`backends/in-process/presenter.ts`、`ui/*` |
 | 1.11 | Herdr 展示器：`open()` 触发侧栏模块现有的 `panel:<终端>` 命令 | `backends/herdr/presenter.ts` |
@@ -409,11 +409,11 @@ R4 到 R7 每一步是一个或几个纯搬移、纯改名的提交。合回线�
 | 类型检查 | 通过，TypeScript 5.9.3 |
 | 真实 Pi CLI 共存 | 不安装 tintinweb 可启动；保留 Herdr 兼容配置和无关资源 |
 | 隔离真实 Core + Pi 子进程 | 默认统一工具路径通过单个/并行、自动结果、消息、中断、停止、恢复、reload、失败/显式完成、凭据及中文路径；原 Core PID 9336 未变 |
-| Herdr 真实 GUI | 默认统一工具路径通过 Agents 树、现有 panel 切换、返回、reload、恢复、确认停止；证据 pi-cockpit-gui-evidence-3Rv5cb |
+| Herdr 真实 GUI | 默认统一工具路径通过 Agents 树、现有 panel 切换、返回、reload、恢复、确认停止；证据 …-gui-evidence-3Rv5cb |
 | RPC 命令降级 | 真实 SDK 命令测试通过；真实 CLI 可加载命令 |
 | Herdr maxTurns | 真实 SDK 子扩展验证到限时完成当前工具并返回 partial，显式完成不误报 partial |
 
-生命周期证据：C:/Users/maojiaxing/DevTools/msys/tmp/pi-cockpit-test-aUQ1oU/Windows space 中文。GUI 夹具最初缺 UI 方法导致失败，补齐后重跑通过。
+生命周期证据：C:/Users/maojiaxing/DevTools/msys/tmp/…-test-aUQ1oU/Windows space 中文。GUI 夹具最初缺 UI 方法导致失败，补齐后重跑通过。
 
 当时尚需补齐的阶段 1 验证：单份参数化 executor 合约与进程内真实终端交互。后续验收及仍保留的限制见第 11 节。
 
@@ -437,7 +437,7 @@ R4 到 R7 每一步是一个或几个纯搬移、纯改名的提交。合回线�
 | `npm run typecheck` | TypeScript 5.9.3，EXIT 0；`phase23-verification.log` |
 | `git diff --check` | 通过 |
 | `npm pack --dry-run --json` | 112 files；EXIT 0 |
-| 当前真实 Herdr GUI | `phase23-diagnostic-gui.log`，EXIT 0；证据 `pi-cockpit-gui-evidence-msFwsh` |
+| 当前真实 Herdr GUI | `phase23-diagnostic-gui.log`，EXIT 0；证据 `…-gui-evidence-msFwsh` |
 | 三成员 / 移除中间 / 新增底部 | 行高 `[9,9,9]` → `[15,15]` → `[9,9,9]`；侧栏、reload、resume、确认退出和无关 pane 保持均通过 |
 
 此前默认全并发回归有一次认证用例超时（149 pass / 1 cancelled），认证单测随后通过；将默认测试文件并发限制为 4 后完整回归通过。此前 GUI 探针曾超过外部超时（EXIT null）；增加阶段诊断后的当前检查完整通过。两次不完整检查不计作通过证据。
@@ -450,7 +450,7 @@ R4 到 R7 每一步是一个或几个纯搬移、纯改名的提交。合回线�
 
 | 步 | 内容 | 产出 |
 | --- | --- | --- |
-| 2.1 | 嵌套：`AgentSpec` 带深度，未到上限时给子 agent `Agent` 工具，到上限时不给。Herdr 终端里的 agent 以子模式加载 cockpit，再派生时用进程内后端。面板显示树和 `(+N)` | `domain/policy.ts`、`suite.ts`、`ui/agent-panel.ts` |
+| 2.1 | 嵌套：`AgentSpec` 带深度，未到上限时给子 agent `Agent` 工具，到上限时不给。Herdr 终端里的 agent 以子模式加载 tachikoma，再派生时用进程内后端。面板显示树和 `(+N)` | `domain/policy.ts`、`suite.ts`、`ui/agent-panel.ts` |
 | 2.2 | 并发上限：超出时报 `Concurrent subagent limit reached` 并告诉模型不要重试；恢复不占检查 | `domain/registry.ts` |
 | 2.3 | fork：复制父会话当前分支到子会话，沿用父会话的系统提示、工具、模型；fork 不能再 fork。`/subtask` 命令 | `backends/in-process/session-factory.ts`、`commands/subtask.ts` |
 | 2.4 | worktree：在 `.pi/worktrees/` 创建，从默认分支拉出；无改动时自动清理；有改动时保留并在结果里给出路径和分支 | `domain/worktree.ts` |
@@ -461,7 +461,7 @@ R4 到 R7 每一步是一个或几个纯搬移、纯改名的提交。合回线�
 
 ### 期 3：Agent Teams
 
-依赖：期 1 的邮箱和登记。默认关闭，`PI_COCKPIT_AGENT_TEAMS=1` 开启。
+依赖：期 1 的邮箱和登记。默认关闭，`PI_TACHIKOMA_AGENT_TEAMS=1` 开启。
 
 | 步 | 内容 | 产出 |
 | --- | --- | --- |
@@ -472,8 +472,8 @@ R4 到 R7 每一步是一个或几个纯搬移、纯改名的提交。合回线�
 | 3.5 | teammate 的形成：team 启用、交互模式、主会话调用带 `name` 的 `Agent`、不是 fork、调用上没有 `isolation` 时启动 teammate。工具集加 `SendMessage` 和 Task 工具；不能再建 teammate | `tools/agent.ts`、`domain/policy.ts` |
 | 3.6 | teammate 生命周期：进程内的会话在空闲时保留，收到消息继续；Herdr 的终端保持打开。空闲时自动通知 lead 并附最终回答，出错时通知失败原因；做完后自动认领下一个未分配且未阻塞的任务 | 两个执行器、`domain/team.ts` |
 | 3.7 | 关闭协议：请求、同意或拒绝并说明。消息字段自行定义，写进 `contracts.ts` | `domain/team.ts`、`tools/send-message.ts` |
-| 3.8 | 展示：进程内面板里的 teammate 行、3 个以上空闲时折叠、全部空闲 30 秒后隐藏；任务列表视图。Herdr Teams 默认主会话左侧，团队内所有子 agent 在右侧一列等高 panel；新增/结束成员同步维护右列，侧栏仍显示父子树 | `ui/agent-panel.ts`、`ui/task-list.ts`、`backends/herdr/presenter.ts`、`herdr/mods/cockpit-agents/` |
-| 3.9 | 在 `pi.events` 上发 `cockpit:subagent-start`、`subagent-stop`、`teammate-idle`、`task-created`、`task-completed`。`--teammate-mode` 参数 | `domain/team.ts`、`suite.ts` |
+| 3.8 | 展示：进程内面板里的 teammate 行、3 个以上空闲时折叠、全部空闲 30 秒后隐藏；任务列表视图。Herdr Teams 默认主会话左侧，团队内所有子 agent 在右侧一列等高 panel；新增/结束成员同步维护右列，侧栏仍显示父子树 | `ui/agent-panel.ts`、`ui/task-list.ts`、`backends/herdr/presenter.ts`、`herdr/mods/tachikoma-agents/` |
+| 3.9 | 在 `pi.events` 上发 `tachikoma:subagent-start`、`subagent-stop`、`teammate-idle`、`task-created`、`task-completed`。`--teammate-mode` 参数 | `domain/team.ts`、`suite.ts` |
 
 验收：两个后端下各起三个 teammate；Herdr 默认形成“左侧主会话 + 右侧三个等高 panel”，新增或关闭成员后，右列重新均分全部高度，主会话与其他 panel 的尺寸保留，进程内展示不变。能互发消息、认领任务、依赖任务按序解锁；一个 teammate 空闲时 lead 被唤醒并拿到它的回答；请求关闭后 teammate 退出；会话结束后配置目录消失、任务目录还在。并发认领同一任务只有一个成功。
 
@@ -516,7 +516,7 @@ R4 到 R7 每一步是一个或几个纯搬移、纯改名的提交。合回线�
 | 保存 / UI / 架构 | 11/11；workflow-boundary-final.log；Windows junction 回归修复后通过 |
 | 类型、diff、打包快照 | TYPECHECK 0 / DIFF 0 / PACK 0；workflow-check-final.log，133 files |
 
-最新冻结快照完整回归 **172/172**、两个 HUD PASS、EXIT 0（workflow-snapshot-final.log）；类型 / diff / 打包通过（workflow-snapshot-package.log，133 files）；最新真实 CLI 共存检查通过（workflow-coexistence.log，EXIT 0）。隔离真实 Core 生命周期重跑通过（workflow-real-lifecycle-2.log，EXIT 0），覆盖统一工具、消息/停止/恢复/reload/认证和中文路径；证据 pi-cockpit-test-uT3kzO/Windows space 中文，原 Core PID 9336 保持不变。当前 Herdr App 窗口不在线（公共 ls 在启动前报 connection refused），因此 Workflow 后的 GUI 重跑没有启动，不把它记为行为失败或通过；不自动打开/替换用户窗口。前一增量 GUI 通过证据仍为 pi-cockpit-gui-evidence-msFwsh。
+最新冻结快照完整回归 **172/172**、两个 HUD PASS、EXIT 0（workflow-snapshot-final.log）；类型 / diff / 打包通过（workflow-snapshot-package.log，133 files）；最新真实 CLI 共存检查通过（workflow-coexistence.log，EXIT 0）。隔离真实 Core 生命周期重跑通过（workflow-real-lifecycle-2.log，EXIT 0），覆盖统一工具、消息/停止/恢复/reload/认证和中文路径；证据 …-test-uT3kzO/Windows space 中文，原 Core PID 9336 保持不变。当前 Herdr App 窗口不在线（公共 ls 在启动前报 connection refused），因此 Workflow 后的 GUI 重跑没有启动，不把它记为行为失败或通过；不自动打开/替换用户窗口。前一增量 GUI 通过证据仍为 …-gui-evidence-msFwsh。
 
 剩余未宣称完成：真实 Herdr 下的 workflow 视图键盘系统检查、两后端各三个 teammate 的完整任务/关闭系统检查、主会话 worktree native switching 全系统验收、单份参数化 executor 合约、跨平台 Herdr 和期 5。
 
@@ -548,7 +548,7 @@ R4 到 R7 每一步是一个或几个纯搬移、纯改名的提交。合回线�
 
 **5.2 `/batch`。** `skills/batch/SKILL.md` 是用户调用的 skill（`disable-model-invocation: true`），平时不占上下文；`/batch <说明>` 经 Pi 自己的 skill 展开提交，等同于 `/skill:batch <说明>`。skill 只给出做法，不授予任何工具；没有活动的 `Agent` 工具时命令直接说明并停止。每个单元用 `Agent` 的 `isolation: "worktree"`，推送或开 PR 只在用户的说明要求时才做。`batch` 加入了保存 workflow 的保留名。没有用真实模型跑过一次完整的 batch：验证只到“skill 全文和说明按预期送到模型”。
 
-验证（证据在 `%TEMP%\pi-cockpit-r0\`）：
+验证（证据在 `%TEMP%\…-r0\`）：
 
 | 检查 | 结果 |
 | --- | --- |
@@ -580,7 +580,7 @@ R4 到 R7 每一步是一个或几个纯搬移、纯改名的提交。合回线�
 
 与设计稿的差别：状态和表头用英文；Claude Code 详情视图里“agent 自己的任务列表”没有做；agent 行不显示当前活动（运行记录里没有这一项）。
 
-验证（证据在 `%TEMP%\pi-cockpit-r0\`）：完整回归 **219/219**、两个 HUD PASS（display-final-full.log）；`scripts/check-agent-display.mts --run` 4 项 PASS（display-final.log）；`check-session-agent.mts --run` 迁到共用的伪终端辅助模块后 8 项 PASS（session-agent-final.log）；TYPECHECK 0 / DIFF 0 / PACK 0，147 files（display-package.log）；原 Core PID 9336 未变。运行中的 `/workflows` 画面是在调试时把刷新间隔临时调到 1.5 秒后读到的（display-running-view.log），正式脚本只核对已结束的运行，因为 `hc read` 在 200 ms 重绘的画面上不返回。
+验证（证据在 `%TEMP%\…-r0\`）：完整回归 **219/219**、两个 HUD PASS（display-final-full.log）；`scripts/check-agent-display.mts --run` 4 项 PASS（display-final.log）；`check-session-agent.mts --run` 迁到共用的伪终端辅助模块后 8 项 PASS（session-agent-final.log）；TYPECHECK 0 / DIFF 0 / PACK 0，147 files（display-package.log）；原 Core PID 9336 未变。运行中的 `/workflows` 画面是在调试时把刷新间隔临时调到 1.5 秒后读到的（display-running-view.log），正式脚本只核对已结束的运行，因为 `hc read` 在 200 ms 重绘的画面上不返回。
 
 **进程内列表的真实终端输入。** `scripts/check-agent-panel.mts --run` 4 项 PASS（panel-1.log）：↓ 选中、Enter 打开转录并输入转向、ctrl+c 中断、`x` 停止与移除。`/workflows` 的 Enter 与 Esc 在 `check-agent-display.mts` 里也是真实按键，但那是进程内后端的终端；以 Herdr 终端为父会话时的同一检查没有做。
 

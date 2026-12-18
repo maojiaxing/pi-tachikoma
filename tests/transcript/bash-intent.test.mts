@@ -11,7 +11,7 @@ import {
 } from "../../src/transcript/bash/intent.ts";
 
 function temporaryDirectory(t: TestContext): string {
-	const directory = mkdtempSync(join(tmpdir(), "cockpit-bash-intent-"));
+	const directory = mkdtempSync(join(tmpdir(), "tachikoma-bash-intent-"));
 	t.after(() => rmSync(directory, { recursive: true, force: true }));
 	return directory;
 }

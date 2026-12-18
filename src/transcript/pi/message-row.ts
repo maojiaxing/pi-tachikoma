@@ -17,7 +17,7 @@ export interface MessageRowOptions {
 }
 export interface MessageRowBinding { refresh(): void; dispose(): void; }
 interface MessageRowOwner { acquire(options: MessageRowOptions): MessageRowBinding; }
-const ROW_BINDING = Symbol.for("pi.cockpit.messageRowBinding.v1");
+const ROW_BINDING = Symbol.for("pi.tachikoma.messageRowBinding.v1");
 type Method = (...args: unknown[]) => unknown;
 type DisposableComponent = Component & { dispose?(): void; setHovered?(value: boolean): void };
 interface HostRow extends Component {

@@ -1,14 +1,14 @@
-# Claude Code / Codex 原生子代理接入 pi-cockpit 的可行性
+# Claude Code / Codex 原生子代理接入 pi-tachikoma 的可行性
 
 ## 范围与核验状态
 
-问题：能否像 pi-cockpit 在 Pi 中拦截代理工具一样，拦截 Claude Code / Codex 的原生子代理，并统一交给 Windows Herdr Core 与 sidebar/panel 管理？
+问题：能否像 pi-tachikoma 在 Pi 中拦截代理工具一样，拦截 Claude Code / Codex 的原生子代理，并统一交给 Windows Herdr Core 与 sidebar/panel 管理？
 
 本机只运行了版本检查、读取官方文档和 Codex 对应版本的源码，没有修改 Claude/Codex 配置，没有启动模型任务或安装第三方插件：
 
 - Claude Code：`2.1.302`。
 - Codex CLI：`0.171.0`。
-- 当前 `pi-cockpit` 的 Pi 扩展不能直接监听另一个进程里的工具事件。需要分别安装 Claude 与 Codex 适配器。
+- 当前 `pi-tachikoma` 的 Pi 扩展不能直接监听另一个进程里的工具事件。需要分别安装 Claude 与 Codex 适配器。
 
 ## 结论
 
@@ -61,7 +61,7 @@ PostToolUse 可反馈或替换模型看到的结果，但原工具已经运行�
 
 稳妥接法是禁用/阻止原生 multi-agent，并暴露 broker 的 MCP 工具，让模型直接调用统一的 launch/wait/control 工具。它需要模型换用另一套工具，不是透明劫持 `spawn_agent`。如果要求保留原生 `spawn_agent` / `wait` / `send_input` / `close_agent` 等协议，需额外验证宿主 API，或改 Codex 源码实现整套代理适配，不能只伪造原生 thread id。
 
-## 建议的 pi-cockpit 结构
+## 建议的 pi-tachikoma 结构
 
 保留 Herdr 的 sidebar/panel 层，抽出宿主无关的本地 broker：
 

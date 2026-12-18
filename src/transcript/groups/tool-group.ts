@@ -9,9 +9,9 @@ import {
 import { formatElapsedSeconds, paintStatusDot, STATUS_ERROR_ANSI, STATUS_RUNNING_ANSI, STATUS_SUCCESS_ANSI, toolOutputDetailHint, type DetailHintOptions, type ToolRenderState } from "../render/tool-text.ts";
 import type { ToolBackgroundMode } from "../preferences.ts";
 
-export const TOOL_GROUP_MARKER = Symbol.for("pi.cockpit.toolGroup");
+export const TOOL_GROUP_MARKER = Symbol.for("pi.tachikoma.toolGroup");
 /** Private host adapters can brand a Spacer/empty separator without relying on a class from an old reload. */
-export const TOOL_SEPARATOR_MARKER = Symbol.for("pi.cockpit.toolSeparator");
+export const TOOL_SEPARATOR_MARKER = Symbol.for("pi.tachikoma.toolSeparator");
 export type ToolStatus = "pending" | "success" | "error" | "cancelled";
 export interface GroupToolResult {
 	isError?: boolean;

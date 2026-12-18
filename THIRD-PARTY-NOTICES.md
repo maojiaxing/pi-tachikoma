@@ -59,7 +59,7 @@ Only UI presentation and view-model design patterns were migrated into `pi-tachi
 
 | Upstream source file | Target module(s) in `pi-tachikoma` | Notes |
 | --- | --- | --- |
-| `src/ui/agent-widget.ts` (worktree badge) | `src/agents/presentation/worktree/*` | Read-only worktree badge and workspace details matching Cockpit retention policy |
+| `src/ui/agent-widget.ts` (worktree badge) | `src/agents/presentation/worktree/*` | Read-only worktree badge and workspace details matching Tachikoma retention policy |
 | `src/ui/workflow-card.ts`, `src/workflow/progress.ts` | `src/agents/presentation/workflow/view-model.ts`, `card.ts` | Inline phase tree, counters, model mismatch disclosure, replay & scale hints |
 | `src/ui/workflow-card-redraw.ts` | `src/agents/presentation/workflow/card-updates.ts` | Mode-aware redraw throttling (fullscreen vs regular) |
 | `src/ui/workflow-dialog.ts` | `src/agents/presentation/workflow/dialog-state.ts`, `dialog-layout.ts`, `dialog-keys.ts`, `dialog.ts` | Fixed-height two-pane inspector, narrow fallback, 8 status filters, focus & scrolling |

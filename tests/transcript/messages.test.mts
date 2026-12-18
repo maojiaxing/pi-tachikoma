@@ -202,7 +202,7 @@ test("prompt editor class preserves selected editor behavior and copies readonly
 	const PromptEditor = createPromptMarkerEditorClass(Editor);
 	const editor = new PromptEditor("selected");
 	const lines = editor.render(40);
-	assert.equal(PROMPT_MARKER_EDITOR_MARKER, Symbol.for("pi.cockpit.promptMarkerEditor"));
+	assert.equal(PROMPT_MARKER_EDITOR_MARKER, Symbol.for("pi.tachikoma.promptMarkerEditor"));
 	assert.equal(editor[PROMPT_MARKER_EDITOR_MARKER], true);
 	assert.equal(editor.padding, 3);
 	assert.equal(stripAnsi(lines[1]), " ❯ typed text");

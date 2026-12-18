@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 
 export const SPINNER_SETTINGS_TTL_MS = 1_000;
-export const SPINNER_SETTINGS_REVISION_KEY = Symbol.for("pi.cockpit.settingsRevision");
+export const SPINNER_SETTINGS_REVISION_KEY = Symbol.for("pi.tachikoma.settingsRevision");
 export interface SpinnerSettings {
 	readonly adaptive: boolean;
 	readonly verbColor: string;

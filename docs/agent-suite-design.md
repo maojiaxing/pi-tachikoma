@@ -1,6 +1,6 @@
-# pi-cockpit Agent Suite 设计：对齐 Claude Code 的子 agent / Agent Teams / Workflow
+# pi-tachikoma Agent Suite 设计：对齐 Claude Code 的子 agent / Agent Teams / Workflow
 
-这是以 Pi 1.6.0 为基准的原始设计稿，不是当前发布状态。原实施顺序见[同期计划](agent-suite-implementation-plan.md)；本稿示意图中的 `domain/` 后来迁为 `src/agents/core/`。现行目录、UI 和验证结果见 [UI 迁移计划](ui-migration-plan.md)。原设计核对基准：Claude Code 官方文档（文中出现的最高版本号为 v2.1.327）、Pi 1.6.0、pi-cockpit 1.0.0。
+这是以 Pi 1.6.0 为基准的原始设计稿，不是当前发布状态。原实施顺序见[同期计划](agent-suite-implementation-plan.md)；本稿示意图中的 `domain/` 后来迁为 `src/agents/core/`。现行目录、UI 和验证结果见 [UI 迁移计划](ui-migration-plan.md)。原设计核对基准：Claude Code 官方文档（文中出现的最高版本号为 v2.1.327）、Pi 1.6.0、pi-tachikoma 1.0.0。
 
 本文所列的内置研究预设、Herdr 桌面侧栏和面板是当时的设计范围；现行包不附带研究预设，桌面界面由独立插件维护。
 
@@ -8,7 +8,7 @@
 
 ## 1. 结论
 
-pi-cockpit 自己实现一套与 Claude Code 同名同参的工具和命令。实现分三层：
+pi-tachikoma 自己实现一套与 Claude Code 同名同参的工具和命令。实现分三层：
 
 1. **核心层**，与后端无关：agent 定义、运行登记、策略、邮箱、任务列表、team、workflow 引擎。
 2. **两个抽象，同时定义**：
@@ -55,7 +55,7 @@ pi-cockpit 自己实现一套与 Claude Code 同名同参的工具和命令。�
 
 问题：三套参数互不兼容；内置后端只有后台子 agent；没有 fork、命名寻址、嵌套、worktree 隔离、消息、任务列表、team、workflow；普通终端完全依赖外部插件。
 
-规模参考：tintinweb 的 `src/` 共 26,360 行，其中 workflow 约 7,700 行、UI 约 5,900 行，只覆盖进程内的 subagent + workflow，没有 team，也没有后端抽象。pi-cockpit 的 `extensions/agents/` 目前 824 行。这是一次大改，必须分期。
+规模参考：tintinweb 的 `src/` 共 26,360 行，其中 workflow 约 7,700 行、UI 约 5,900 行，只覆盖进程内的 subagent + workflow，没有 team，也没有后端抽象。pi-tachikoma 的 `extensions/agents/` 目前 824 行。这是一次大改，必须分期。
 
 ## 4. 架构：功能和展示各一个抽象，两个后端分别实现
 
@@ -256,7 +256,7 @@ Herdr 终端里的 agent 本身是一个完整的 Pi，它自己再派生的 age
 | `pi.registerMessageRenderer()` | 后台结果通知的卡片 |
 | `ctx.ui.addAutocompleteProvider()` | `@名字` 补全 |
 
-tintinweb 的 `fleet-list.ts` 用同样的三个接口（`setWidget` 的 `belowEditor`、`onTerminalInput`、overlay）做出了空输入框按 `↓` 进入列表的效果，所以可行。cockpit 自己嵌在输入框上边框里的用量显示用的是另一套机制，结构上不冲突（见 12.1）。
+tintinweb 的 `fleet-list.ts` 用同样的三个接口（`setWidget` 的 `belowEditor`、`onTerminalInput`、overlay）做出了空输入框按 `↓` 进入列表的效果，所以可行。tachikoma 自己嵌在输入框上边框里的用量显示用的是另一套机制，结构上不冲突（见 12.1）。
 
 状态图标，所有视图共用：
 
@@ -279,7 +279,7 @@ tintinweb 的 `fleet-list.ts` 用同样的三个接口（`setWidget` 的 `belowE
 ────────────────────────────────────────────────────────────
   ● main
   ⠋ reviewer      code-reviewer · read src/auth/token.ts · 12 tool uses · 18.4k tokens · 42s
-  ⠋ ├ verify-1    Explore · grep "verify" · 3 tool uses · 9s
+  ⠋ ├ verify-1    Explorer · grep "verify" · 3 tool uses · 9s
   ✗ └ verify-2    failed: model is not authenticated
   ◌ researcher    teammate · idle                                      (+2)
   ⠋ audit-routes  workflow · Audit 11/38 · 12/40 agents · 210k · 1m12s
@@ -332,7 +332,7 @@ Background tasks
   ◌ researcher     teammate · idle                     5m     64k
   ⠋ worker-3       subagent · Herdr terminal            2m
   finished
-  ✔ explore-1      subagent · Explore                  18s      9k
+  ✔ explore-1      subagent · Explorer                  18s      9k
   ■ verify-2       subagent · stopped
 ↑↓ select · ⏎ open · x stop · esc close
 ```
@@ -368,8 +368,8 @@ running · 12/40 agents · 210k tokens · 1m12s                    ⚠ Large wor
 
 ```text
 audit-routes › Audit                                   filter: all · 11/38
-❯ ✔ src/routes/user.ts             Explore · 9 tool uses · 14k tokens · 31s
-  ⠋ src/routes/admin.ts (attempt 2) Explore · 4 tool uses · 12s
+❯ ✔ src/routes/user.ts             Explorer · 9 tool uses · 14k tokens · 31s
+  ⠋ src/routes/admin.ts (attempt 2) Explorer · 4 tool uses · 12s
   ✗ src/routes/pay.ts              stalled after 6 attempts
   ◌ src/routes/report.ts           queued
 
@@ -409,7 +409,7 @@ Result
 | `r` | 重启选中的运行中 agent |
 | `s` | 保存脚本为命令，对话框里 Tab 切换项目级和用户级 |
 
-**权限适配（用户已确认）**：沿用 Pi 活动工具、项目可信状态及模型范围，不新增 cockpit 审批弹窗、许可缓存或非交互授权设置。Workflow 调用本身接受与其他工具相同的 Pi 策略；查看脚本是可选操作，不是第二套批准流程。
+**权限适配（用户已确认）**：沿用 Pi 活动工具、项目可信状态及模型范围，不新增 tachikoma 审批弹窗、许可缓存或非交互授权设置。Workflow 调用本身接受与其他工具相同的 Pi 策略；查看脚本是可选操作，不是第二套批准流程。
 
 ### 5.6 对话流里的卡片
 
@@ -435,7 +435,7 @@ Result
 
 侧栏树、点击切换 panel、"返回原面板"按钮在当时的桌面实现中已验证（现在由独立插件维护）。普通子 agent 保持该展示方式。**Agent Teams 在 Herdr 后端默认采用拆分布局：主会话留在左侧，团队里的所有子 agent 在右侧同一列等高排列，每个 agent 一个 panel；新增成员追加到右列，关闭成员移除它自己的 panel。** 该规则只适用于 Herdr，进程内后端继续使用 Pi 终端内的列表和查看器；Workflow 也维持进程内展示。需要补的：
 
-- **启动时带上角色信息**：给终端加标签 `cockpit_kind`（subagent / teammate）和 `cockpit_name`，侧栏据此区分 teammate 和普通子 agent。
+- **启动时带上角色信息**：给终端加标签 `tachikoma_kind`（subagent / teammate）和 `tachikoma_name`，侧栏据此区分 teammate 和普通子 agent。
 - **空闲的 teammate**：终端保持打开（现有的 `interactive` 行为），侧栏显示 idle。
 - **从 Pi 这边打开**：`/tasks` 里对 Herdr 条目按 Enter，调用侧栏模块现有的 `panel:<终端>` 命令。
 - **workflow**：不做 Herdr 侧的视图（已确认）。以后要做的话，`hc label` 可以在运行期把进度写到发起终端的标签上。
@@ -506,7 +506,7 @@ Result
 | `/subtask <task>` | 启动 fork 子 agent，继承完整对话，后台运行 | 同 | 2 |
 | `/fork [prompt]` | 把对话复制成一个新的后台会话 | **不覆盖**。Pi 自带 `/fork`（会话树分叉）和 `/clone`，语义不同 | - |
 | `/workflows` | 运行列表和进度视图。`p` 暂停/继续，`x` 停止，`r` 重启选中 agent，`s` 保存为命令，`f` 按状态过滤 | 同 | 4 |
-| `/workflow-authoring` | 加载脚本编写参考（内置 skill） | pi-cockpit 自带同名 skill | 4 |
+| `/workflow-authoring` | 加载脚本编写参考（内置 skill） | pi-tachikoma 自带同名 skill | 4 |
 | `/deep-research <question>` | 内置 workflow：多角度搜索、交叉核对、带引用的报告 | 同。需要会话里有网页搜索工具，否则禁用并说明 | 4 |
 | `/<name>` | 保存的 workflow 自动成为命令 | 同，从 `.pi/workflows/` 和 `~/.pi/agent/workflows/` 加载 | 4 |
 | `/effort ultracode [on\|off]` | 本会话对每个实质任务自动规划 workflow | Pi 没有 `/effort`（有 `/thinking`）。新增 `/effort`：级别参数转给 thinking，`ultracode` 切换开关 | 4 |
@@ -544,7 +544,7 @@ Pi 1.6.0 支持 stdio 和 streamable HTTP，不支持旧 SSE。项目定义仍�
 
 进程内子会话关闭时只清理它拥有的内建 MCP 连接，再 `dispose()`；不向与父会话共享模块状态的文件扩展广播伪造的 `session_shutdown(quit)`。Herdr 子进程按 Pi 自身生命周期清理。
 
-内置类型：`general-purpose`（全部工具）、`Explore`（只读，禁写入和编辑）、`Plan`（只读）。同名的用户或项目定义覆盖内置 **[CC]**。省略 `subagent_type` 时落到 `general-purpose`。
+内置类型：`Generalist`（全部工具）、`Explorer`（只读，禁写入和编辑）、`Planner`（只读）。同名的用户或项目定义覆盖内置 **[CC]**。省略 `subagent_type` 时落到 `Generalist`。
 
 ## 9. 三类能力
 
@@ -561,7 +561,7 @@ Pi 1.6.0 支持 stdio 和 streamable HTTP，不支持旧 SSE。项目定义仍�
 
 ### 9.2 Agent Teams（期 3）
 
-默认关闭，用 `PI_COCKPIT_AGENT_TEAMS=1` 或设置开启，与上游的实验性开关一致。
+默认关闭，用 `PI_TACHIKOMA_AGENT_TEAMS=1` 或设置开启，与上游的实验性开关一致。
 
 - **怎么形成**：team 启用时，主会话在交互模式下调用带 `name` 的 `Agent`，且不是 fork、调用上没有 `isolation`，就启动 teammate 而不是子 agent **[CC]**。非交互模式下仍是普通子 agent **[CC]**。
 - **约束**：一个会话一个 team，名字是 `session-` 加会话 ID 前 8 位；lead 固定为主会话；teammate 不能再建 team **[CC]**。
@@ -587,7 +587,7 @@ Pi 1.6.0 支持 stdio 和 streamable HTTP，不支持旧 SSE。项目定义仍�
 - **权限 [Pi 适配]**：Workflow 由 Pi 活动工具白名单决定；scriptPath 要求现有 read；项目发现/保存沿用 Pi trust。不增加独立审批或许可缓存。
 - **触发 [CC]**：提示里写 `ultracode` 或直接说"用 workflow"。关键词只对用户亲手输入的提示生效，放在反引号里不触发。用 Pi 的 `input` 事件实现，只认 `source === "interactive"`。
 - **规模提示 [CC]**：`small` 少于 5 个，`medium` 少于 10 个，`large` 少于 50 个，`unrestricted` 不限。只是给模型的建议。超过 25 个 agent 时在进度行显示 `Large workflow` 警告。
-- **关闭 [设计]**：`PI_COCKPIT_DISABLE_WORKFLOWS=1` 或设置。关闭后工具、命令、skill 都不提供，已在跑的继续。
+- **关闭 [设计]**：`PI_TACHIKOMA_DISABLE_WORKFLOWS=1` 或设置。关闭后工具、命令、skill 都不提供，已在跑的继续。
 - **运行时 [设计]**：脚本放在 worker 线程里，唯一能做的事是通过消息向主线程请求启动 agent，所以并发和总数上限绕不过去。这能防住写错的脚本，不是安全沙箱；它不承诺抵抗恶意脚本；权限控制仍由 Pi 的活动工具、项目 trust 和模型范围决定。
 - **不做**：共享提示缓存前缀的错峰启动、用量上限暂停。
 
@@ -604,15 +604,15 @@ Pi 1.6.0 支持 stdio 和 streamable HTTP，不支持旧 SSE。项目定义仍�
 | 保存的 workflow | `.pi/workflows/`、`~/.pi/agent/workflows/` | `.claude/workflows/`、`~/.claude/workflows/` |
 | worktree | `.pi/worktrees/` | `.claude/worktrees/` |
 
-新环境变量用 `PI_COCKPIT_` 前缀。现有的 `PI_CONTEXT_METER_*` 标记和所有权标签不改名。
+新环境变量用 `PI_TACHIKOMA_` 前缀。现有的 `PI_CONTEXT_METER_*` 标记和所有权标签不改名。
 
 ## 11. 去掉 tintinweb 依赖
 
 - 完全不引用它的代码（已确认），只参考实现思路。它的 `package.json` 没有 `main` 和 `exports`，只是一个扩展入口（`src/index.ts`，3,911 行），内部模块不是公开接口；而且它只有进程内执行，没有后端抽象。
 - 可以参考的部分：进程内运行（`agent-runner.ts` 同样基于 `createAgentSession`）、子会话标记、面板进入方式、workflow worker。它是 MIT 许可，如果有整段照搬的代码要保留版权声明。
-- pi-cockpit 自己可以加 npm 依赖，目前只需要一个 JSON Schema 校验库（如 `ajv`）。
-- 路由器收缩成一条规则：cockpit 的工具始终启用；检测到 `@tintinweb/pi-subagents` 的工具时停用并拦截（沿用现有的按包归属判断），启动时提示从 `settings.json` 的 `packages` 里移除它。
-- 同名工具不会让 Pi 加载失败，但谁生效取决于加载顺序（见 12.1），所以启用新接口前必须先移除 tintinweb。cockpit 启动时检测到它就给出明确提示。同名的 `workflow-authoring` skill 同理。
+- pi-tachikoma 自己可以加 npm 依赖，目前只需要一个 JSON Schema 校验库（如 `ajv`）。
+- 路由器收缩成一条规则：tachikoma 的工具始终启用；检测到 `@tintinweb/pi-subagents` 的工具时停用并拦截（沿用现有的按包归属判断），启动时提示从 `settings.json` 的 `packages` 里移除它。
+- 同名工具不会让 Pi 加载失败，但谁生效取决于加载顺序（见 12.1），所以启用新接口前必须先移除 tintinweb。tachikoma 启动时检测到它就给出明确提示。同名的 `workflow-authoring` skill 同理。
 - `pi-herdr-agents` 和 `compat/herdr` 已在期 5 之后按用户决定退役（见 [agent-backends.md](agent-backends.md) 的“外部包迁移”）。它们在任何环境都已不承担委派，所以没有等非 Windows 的 Herdr 后端。
 
 ## 12. 分期
@@ -632,19 +632,19 @@ team 排在 workflow 前面（已确认）。期 1 的最小邮箱在期 3 扩�
 
 | 问题 | 结论 | 依据 |
 | --- | --- | --- |
-| 两个扩展注册同名工具 | Pi 不报加载错误，两个扩展都保留，只产生一条诊断，谁生效由加载顺序决定。所以 tintinweb 必须从 `settings.json` 的 `packages` 里移除：如果它的 `Agent` 生效，cockpit 的路由器会按包归属把它拦掉，结果是没有可用的 `Agent` | Pi 1.6.0 `dist/core/resource-loader.js` 的 `detectExtensionConflicts` |
+| 两个扩展注册同名工具 | Pi 不报加载错误，两个扩展都保留，只产生一条诊断，谁生效由加载顺序决定。所以 tintinweb 必须从 `settings.json` 的 `packages` 里移除：如果它的 `Agent` 生效，tachikoma 的路由器会按包归属把它拦掉，结果是没有可用的 `Agent` | Pi 1.6.0 `dist/core/resource-loader.js` 的 `detectExtensionConflicts` |
 | 扩展命令和内置命令同名 | Pi 保留内置命令，扩展命令被改名后才能调用。所以不注册 `/fork` | `dist/modes/interactive/interactive-mode.js` 的 `getBuiltInCommandConflictDiagnostics` |
 | 进程内子会话的工具限制 | `createAgentSession` 接受 `tools`、`excludeTools`、`customTools`、`resourceLoader`、`sessionManager` | `dist/core/sdk.d.ts` 的 `CreateAgentSessionOptions` |
 | 进程内子会话共用凭据 | `createAgentSession` 接受 `modelRuntime`。tintinweb 从 `ctx.modelRegistry` 的非公开字段 `runtime` 取父会话的运行时。**[待验证]** 是否有公开的取法；没有的话用 `getApiKeyAndHeaders` 解析后传入，和 Herdr 后端现在的做法一致 | 同上；tintinweb `agent-runner.ts` |
-| 阻止 cockpit 在子会话里重复注册 | 用 `AsyncLocalStorage` 标记"正在构造子会话"，扩展工厂发现标记就直接返回。并发安全，不依赖环境变量 | tintinweb `child-context.ts` 的做法，可行 |
-| 面板按键与输入框边框 | cockpit 的用量显示是给编辑器上边框的渲染打补丁，不占用 widget 和终端输入，结构上不冲突。实际按键手感在期 1 做面板时确认 | `extensions/index.ts` |
+| 阻止 tachikoma 在子会话里重复注册 | 用 `AsyncLocalStorage` 标记"正在构造子会话"，扩展工厂发现标记就直接返回。并发安全，不依赖环境变量 | tintinweb `child-context.ts` 的做法，可行 |
+| 面板按键与输入框边框 | tachikoma 的用量显示是给编辑器上边框的渲染打补丁，不占用 widget 和终端输入，结构上不冲突。实际按键手感在期 1 做面板时确认 | `extensions/index.ts` |
 | Core 运行期更新标签 | 支持：`hc label <终端> k=v` | `hc --help` |
-| 扩展设置放哪 | **[待验证]** `pi.getSettings()` 是否原样保留未知的键。保留就用 `settings.json` 里的 `cockpit.agents`，否则用 `~/.pi/agent/pi-cockpit.json` | Pi `docs/extensions.md` |
+| 扩展设置放哪 | **[待验证]** `pi.getSettings()` 是否原样保留未知的键。保留就用 `settings.json` 里的 `tachikoma.agents`，否则用 `~/.pi/agent/pi-tachikoma.json` | Pi `docs/extensions.md` |
 
 ## 13. 来源
 
 Claude Code 官方文档（`https://code.claude.com/docs/en/` 下）：`agents`、`sub-agents`、`agent-teams`、`workflows`、`agent-view`、`cross-session-messaging`、`tools-reference`、`commands`、`agent-sdk/typescript`（工具入参和返回类型）。
 
-本机：Pi 1.6.0 的 `docs/sdk.md`、`docs/extensions.md`、`docs/slash-commands.md`、`docs/security.md`；`@tintinweb/pi-subagents@0.26.2` 的 `package.json` 和 `src/`；pi-cockpit 的 `extensions/agents*` 和 `docs/agent-backends.md`。
+本机：Pi 1.6.0 的 `docs/sdk.md`、`docs/extensions.md`、`docs/slash-commands.md`、`docs/security.md`；`@tintinweb/pi-subagents@0.26.2` 的 `package.json` 和 `src/`；pi-tachikoma 的 `extensions/agents*` 和 `docs/agent-backends.md`。
 
 Workflow 一手来源与未验证选项边界详见 [workflow-api-evidence.md](workflow-api-evidence.md)。

@@ -39,7 +39,7 @@ interface PrototypeHookState {
 	readonly original: (this: unknown, indicator: unknown) => unknown;
 }
 
-const HOOK_KEY = Symbol.for("pi.cockpit.hostStatusBridge.v1");
+const HOOK_KEY = Symbol.for("pi.tachikoma.hostStatusBridge.v1");
 const INTERCEPTED_KINDS = new Set<string>(["retry", "compaction", "branchSummary"]);
 
 function isInterceptedKind(kind: unknown): kind is HostActivityKind {

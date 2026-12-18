@@ -27,7 +27,7 @@ function temporary(t: TestContext): string {
 	t.after(() => rmSync(directory, { recursive: true, force: true }));
 	return directory;
 }
-function workspace(directory: string): WorktreeRecord { return { path: join(directory, "worktree"), branch: "cockpit/fixture", repository: directory, baseCommit: "abc", state: "retained" }; }
+function workspace(directory: string): WorktreeRecord { return { path: join(directory, "worktree"), branch: "tachikoma/fixture", repository: directory, baseCommit: "abc", state: "retained" }; }
 
 test("phase trees and eight filters keep stable indices and distinguish explicit reasons from legacy states", () => {
 	const calls = [agent(10, { state: "running", startedAt: 1100 }), agent(21), agent(32, { state: "completed" }),
@@ -146,7 +146,7 @@ test("workflow views are isolated immutable snapshots and keep workspaces separa
 	assert.ok(Object.isFrozen(view.agents));
 	assert.ok(Object.isFrozen(view.phases[0].agents));
 	assert.throws(() => Object.assign(view.agents[0].result as object, { injected: true }), TypeError);
-	assert.doesNotMatch(JSON.stringify(view.agents[0].result), /worktree|cockpit|retained/);
+	assert.doesNotMatch(JSON.stringify(view.agents[0].result), /worktree|tachikoma|retained/);
 	source.agents[0].worktree!.state = "removed";
 	(source.agents[0].result as { items: Array<{ text: string }> }).items[0].text = "changed";
 	source.logs[0].text = "changed";
@@ -198,7 +198,7 @@ test("real SDK progress reports effective child model and clamped effort without
 	const launched = fixture.toolResults("Workflow").at(-1)!;
 	assert.equal(launched.isError, false);
 	const details = launched.details as { transcriptDir: string };
-	await waitFor(() => fixture.session.messages.some((message) => message.role === "custom" && message.customType === "pi-cockpit:workflow-result"), "effective configuration persisted", 30000);
+	await waitFor(() => fixture.session.messages.some((message) => message.role === "custom" && message.customType === "pi-tachikoma:workflow-result"), "effective configuration persisted", 30000);
 	const run = JSON.parse(readFileSync(join(details.transcriptDir, "run.json"), "utf8")) as WorkflowRecord;
 	assert.equal(run.agents[0].options.effort, "high");
 	assert.equal(run.agents[0].actualModel, "suite-fixture/fixture");
@@ -250,11 +250,11 @@ function suiteFixture(t: TestContext) {
 	const directory = temporary(t), id = randomUUID();
 	const context = { cwd: directory, sessionManager: { getSessionId: () => id, getSessionDir: () => directory }, isProjectTrusted: () => true } as unknown as ExtensionContext;
 	const messages: unknown[] = [];
-	const api = { getSettings: () => ({ cockpit: { workflows: { concurrency: 1 } } }), getActiveTools: () => ["Workflow"], events: { emit: () => {} },
+	const api = { getSettings: () => ({ tachikoma: { workflows: { concurrency: 1 } } }), getActiveTools: () => ["Workflow"], events: { emit: () => {} },
 		sendMessage: (value: unknown) => { messages.push(value); } } as unknown as ExtensionAPI;
 	const launches: SuiteLaunch[] = [];
 	const spawn = async (request: SpawnRequest, _context: ExtensionContext, signal?: AbortSignal): Promise<SpawnResult> => {
-		const child: AgentRecord = { version: 1, id: randomUUID(), name: "child", kind: "workflow-agent", backend: "in-process", definitionName: "Explore", description: request.description,
+		const child: AgentRecord = { version: 1, id: randomUUID(), name: "child", kind: "workflow-agent", backend: "in-process", definitionName: "Explorer", description: request.description,
 			model: "actual/model", thinkingLevel: "low", tools: [], cwd: directory, depth: 1, projectTrusted: true, directory, outputFile: join(directory, "output.md"), state: "running",
 			startedAt: Date.now(), foreground: true, toolCount: 2, tokenCount: 12 };
 		request.workflow?.onProgress({ agentId: child.id, actualModel: child.model, actualEffort: child.thinkingLevel, toolCount: 2, tokenCount: 12, worktree: workspace(directory) });
@@ -341,7 +341,7 @@ test("action adapters use run ID and stable execution indices, skip preserves sc
 	assert.equal(fixture.suite.retryAgent(run.id, 0).status, "finished");
 	assert.equal(fixture.suite.pause(run.id).status, "finished");
 	assert.equal((await fixture.suite.stopWorkflow(run.id)).status, "finished");
-	assert.doesNotMatch(JSON.stringify(settled.result), /worktree|retained|cockpit/);
+	assert.doesNotMatch(JSON.stringify(settled.result), /worktree|retained|tachikoma/);
 });
 
 test("manual retry permits exactly five restarts and a completed agent cannot be retried within a live run", async (t) => {

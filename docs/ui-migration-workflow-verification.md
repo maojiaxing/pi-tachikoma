@@ -116,10 +116,10 @@ Remove-Item Env:PI_CONTEXT_METER_CORE_CHILD -ErrorAction SilentlyContinue
 
 日志保存在执行验证时的临时目录（`%TEMP%`），不是发布产物；在其他机器上可用上面的命令重新生成：
 
-- `pi-cockpit-m6-workflow-evidence-clean-1.6.1.tap`、`pi-cockpit-m6-workflow-evidence-clean-1.7.0.tap`：最终 66/66。
-- `pi-cockpit-m6-workflow-evidence-final-1.6.1.tap`、`pi-cockpit-m6-workflow-evidence-final-1.7.0.tap`：保留 child launch 标记时各 65/66。
-- `pi-cockpit-m6-sdk-config-clean-1.6.1.tap`、`pi-cockpit-m6-sdk-config-clean-1.7.0.tap`：同一 SDK 最小用例清理标记后各 1/1。
-- `pi-cockpit-m6-workflow-commands-only-1.7.0.tap`：既有命令测试 9/9。
+- `*-m6-workflow-evidence-clean-1.6.1.tap`、`*-m6-workflow-evidence-clean-1.7.0.tap`：最终 66/66。
+- `*-m6-workflow-evidence-final-1.6.1.tap`、`*-m6-workflow-evidence-final-1.7.0.tap`：保留 child launch 标记时各 65/66。
+- `*-m6-sdk-config-clean-1.6.1.tap`、`*-m6-sdk-config-clean-1.7.0.tap`：同一 SDK 最小用例清理标记后各 1/1。
+- `*-m6-workflow-commands-only-1.7.0.tap`：既有命令测试 9/9。
 
 Typecheck 使用同一父会话测试环境运行：
 

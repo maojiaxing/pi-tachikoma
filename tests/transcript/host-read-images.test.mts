@@ -187,7 +187,7 @@ test("duplicate and independently reloaded bindings share one policy until the f
 	assert.equal(Reflect.get(row, "updateDisplay"), wrapped);
 	first(); assert.equal(f.hasImage(row.render(80)), false);
 	second(); assert.equal(Reflect.get(row, "updateDisplay"), native); assert.equal(f.hasImage(row.render(80)), true);
-	assert.equal(Object.getOwnPropertyDescriptor(row, Symbol.for("pi.cockpit.read-images.v1")), undefined);
+	assert.equal(Object.getOwnPropertyDescriptor(row, Symbol.for("pi.tachikoma.read-images.v1")), undefined);
 });
 
 test("children, frozen tool rows and text-shaped read impostors never receive an image policy", async (t) => {

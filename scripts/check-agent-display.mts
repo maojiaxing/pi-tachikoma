@@ -74,7 +74,7 @@ const httpServer = createServer(async (request, response) => {
 			if (answered) {
 				if (prompt.includes("CODEMODE")) scriptResult = textOf(payload.messages.at(-1)?.content);
 				reply = `PARENT_${["FOREGROUND", "BACKGROUND", "CODEMODE", "WORKFLOW"].find(key => prompt.includes(key)) ?? "OTHER"}_DONE`;
-			} else if (prompt.includes("FOREGROUND")) reply = { name: "Agent", parameters: { description: "Inspect notes", prompt: "FIXTURE_JOB:fg", subagent_type: "Explore", run_in_background: false } };
+			} else if (prompt.includes("FOREGROUND")) reply = { name: "Agent", parameters: { description: "Inspect notes", prompt: "FIXTURE_JOB:fg", subagent_type: "Explorer", run_in_background: false } };
 			else if (prompt.includes("BACKGROUND")) reply = { name: "Agent", parameters: { description: "Survey code", prompt: "FIXTURE_JOB:bg", name: "surveyor" } };
 			else if (prompt.includes("WORKFLOW")) reply = { name: "Workflow", parameters: { script: WORKFLOW_SCRIPT } };
 			else if (prompt.includes("CODEMODE") && codemodeArgument) reply = { name: "codemode", parameters: { [codemodeArgument]: SCRIPT_CALL } };
@@ -137,7 +137,7 @@ try {
 		await shows(/PARENT_FOREGROUND_DONE/, "the answer after the waited-for agent");
 		assert.equal(jobs.get("fg"), 2, "one child turn before read and one after its result");
 		let text = await screen("an agent the model waited for");
-		assert.match(text, /Agent Inspect notes Explore/);
+		assert.match(text, /Agent Inspect notes Explorer/);
 		assert.match(text, /└ Done · 1 tool call · [\d.]+[kM]? tokens · \d+s/);
 		assert.doesNotMatch(text, /run_in_background|FIXTURE_JOB:fg/, "the call is a card, not its JSON arguments");
 		passed.push("a waited-for Agent call is one card: type description, then Done with its counts");
@@ -148,12 +148,12 @@ try {
 		await shows(/Running in the background \(↓ to manage\)/, "the background card");
 		text = await screen("a background agent while it runs");
 		assert.match(text, /Agent Survey code @surveyor/);
-		assert.match(text, /surveyor general-purpose · Survey code/, "a separate agent row, not the call heading, names the running agent");
+		assert.match(text, /surveyor Generalist · Survey code/, "a separate agent row, not the call heading, names the running agent");
 		gates.get("bg")!.release();
-		await shows(/Agent general-purpose@surveyor · completed/, "the result notice");
+		await shows(/Agent Generalist@surveyor · completed/, "the result notice");
 		await waitUntil(() => parentRequests >= beforeBackground + 3, "the parent's turn for the result");
 		text = await screen("a background agent's result");
-		assert.match(text, /● Agent general-purpose@surveyor · completed[\s\S]*└ [\d.]+[kM]? tokens · \d+s/);
+		assert.match(text, /● Agent Generalist@surveyor · completed[\s\S]*└ [\d.]+[kM]? tokens · \d+s/);
 		assert.doesNotMatch(text, /To continue its work, send it a message/, "the collapsed notice holds no result text");
 		passed.push("a background Agent call says where it runs, and its result arrives as a one-line notice that wakes the parent");
 

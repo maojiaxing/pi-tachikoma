@@ -29,7 +29,7 @@ function plain(view: WorkflowView, options: Parameters<typeof cards.layoutWorkfl
 
 test("inline phase tree shows counts, stats and raw-state glyphs, not dialog filter glyphs", () => {
 	const view = buildWorkflowView(record([
-		agent(7, { state: "completed", tokenCount: 18400, toolCount: 12, startedAt: 1000, endedAt: 43000, agentId: "a", options: { agentType: "Explore" }, actualModel: "provider/haiku", actualEffort: "low" }),
+		agent(7, { state: "completed", tokenCount: 18400, toolCount: 12, startedAt: 1000, endedAt: 43000, agentId: "a", options: { agentType: "Explorer" }, actualModel: "provider/haiku", actualEffort: "low" }),
 		agent(9, { state: "running", startedAt: 51000, toolCount: 3, tokenCount: 8200, phase: "Verify" }),
 		agent(12, { state: "stopped", stopReason: "skipped" }),
 		agent(18, { state: "failed", blockedReason: "dependency was denied" }),
@@ -40,7 +40,7 @@ test("inline phase tree shows counts, stats and raw-state glyphs, not dialog fil
 	assert.match(text, /╭─ Review/);
 	assert.match(text, /├─ Verify/);
 	assert.match(text, /╰─ Report/);
-	assert.match(text, /✔ agent-7.*Explore.*model: provider\/haiku.*18\.4k tokens.*12 tool calls.*42s/);
+	assert.match(text, /✔ agent-7.*Explorer.*model: provider\/haiku.*18\.4k tokens.*12 tool calls.*42s/);
 	const styled = cards.styleWorkflowCardLines(cards.layoutWorkflowCard(view, { width: 180 }), theme).join("\n");
 	assert.ok(styled.includes("\x1b[38;2;255;255;255m●\x1b[39m"));
 	assert.match(text, /● agent-9.*Running/);
@@ -143,9 +143,9 @@ test("scale warnings distinguish assumed, observed and recorded usage and only s
 
 test("workspace badges and retained/removed facts stay separate from schema results with no invented merge", () => {
 	const source = record([agent(0, { state: "completed", result: { schemaSecret: "agent-result-hidden" }, worktree: {
-		path: "C:/项目 space/worktree", branch: "cockpit/fixture", repository: "C:/项目 space", baseCommit: "abc", state: "retained",
+		path: "C:/项目 space/worktree", branch: "tachikoma/fixture", repository: "C:/项目 space", baseCommit: "abc", state: "retained",
 	} }), agent(1, { state: "completed", worktree: {
-		path: "C:/removed", branch: "cockpit/removed", repository: "C:/repository", baseCommit: "abc", state: "removed",
+		path: "C:/removed", branch: "tachikoma/removed", repository: "C:/repository", baseCommit: "abc", state: "removed",
 	} })], { state: "completed", endedAt: 2000, result: { schemaSecret: "workflow-result-hidden" } });
 	const before = JSON.stringify(source);
 	const view = buildWorkflowView(source, 999999);
@@ -162,7 +162,7 @@ test("workspace badges and retained/removed facts stay separate from schema resu
 
 test("refreshed workspace facts reuse shared completion guidance without claiming dirty files are mergeable", () => {
 	const view = buildWorkflowView(record([agent(0, { state: "completed", worktree: {
-		path: "C:/retained space", branch: "cockpit/retained", repository: "C:/repository", baseCommit: "abc", state: "retained",
+		path: "C:/retained space", branch: "tachikoma/retained", repository: "C:/repository", baseCommit: "abc", state: "retained",
 	} })]), 2000);
 	const workspace = view.agents[0].worktree!;
 	function observed(changeSummary: "dirty" | "committed" | "dirty-and-committed", commitCount: number): WorkflowView {
@@ -173,7 +173,7 @@ test("refreshed workspace facts reuse shared completion guidance without claimin
 	assert.match(dirty, /Worktree retained · uncommitted changes/);
 	assert.doesNotMatch(dirty, /Merge/);
 	const committed = plain(observed("committed", 2), { width: 150 }).join("\n");
-	assert.match(committed, /Merge committed changes from cockpit\/retained in C:\/repository/);
+	assert.match(committed, /Merge committed changes from tachikoma\/retained in C:\/repository/);
 	const mixed = plain(observed("dirty-and-committed", 2), { width: 150 }).join("\n");
 	assert.match(mixed, /Uncommitted changes remain in the worktree/);
 	assert.match(mixed, /merging the branch does not include them/);
@@ -200,7 +200,7 @@ test("theme styling preserves layout and standalone entries use the same card wi
 	assert.deepEqual(cards.styleWorkflowCardLines(segments, { fg: (color, text) => `<${color}>${text}</${color}>`, bold: (text) => `<b>${text}</b>` }), ["<success><b>A</b></success>B"]);
 	assert.deepEqual(segments, [[{ text: "A", color: "success", bold: true }, { text: "B" }]]);
 	const view = buildWorkflowView(record([agent(0)]), 2000);
-	assert.equal(cards.WORKFLOW_ENTRY_TYPE, "pi-cockpit:workflow-entry");
+	assert.equal(cards.WORKFLOW_ENTRY_TYPE, "pi-tachikoma:workflow-entry");
 	assert.equal(cards.WORKFLOW_TICK_MS, 1000);
 	assert.equal(cards.renderWorkflowEntryCard(undefined, theme), undefined);
 	const tool = cards.renderWorkflowCard(view, theme);

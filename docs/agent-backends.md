@@ -4,7 +4,7 @@ pi-tachikoma 自带 agent 运行时。所有环境使用 `Agent`、`SendMessage`
 
 ## 执行模型与 Herdr 集成
 
-所有类型的 agent（`subagent`、`fork`、`teammate`、`workflow-agent`）统一在**发起 Pi 进程内**以独立 Pi SDK 会话执行，不再启动独立 Node/Pi 子进程，也不再提供后端切换参数（`--teammate-mode`、`PI_COCKPIT_AGENT_BACKEND`、`cockpit.agents.backend` 与 `/agent-backend` 已移除）。
+所有类型的 agent（`subagent`、`fork`、`teammate`、`workflow-agent`）统一在**发起 Pi 进程内**以独立 Pi SDK 会话执行，不再启动独立 Node/Pi 子进程，也不再提供后端切换参数（`--teammate-mode`、后端环境变量和配置键 与 `/agent-backend` 已移除）。
 
 | 维度 | 行为 |
 | --- | --- |
@@ -12,7 +12,7 @@ pi-tachikoma 自带 agent 运行时。所有环境使用 `Agent`、`SendMessage`
 | 终端内展示 | 输入框下方的 agent 列表、转录查看器、`/tasks`、`/workflows` |
 | Herdr 集成 | 根会话检测到 `HC_TERMINAL_ID`（Windows / macOS / Linux 全平台）时，自动通过 Herdr Core JSON-RPC 双向桥接同步 `tachikoma.*` 终端标签并响应 Herdr mod 控制指令；父终端状态向上聚合活跃后台子任务与 workflow |
 
-功能与展示由 `AgentExecutor`、`AgentPresenter` 与 `HerdrAgentBridge` 协作完成。交互会话中，`PI_COCKPIT_AGENT_TEAMS=1` 或 `cockpit.agents.teams: true` 启用 Teams（所有 teammate 在进程内运行，通过共享任务板和收件箱协作，通过 `/tasks` 或 Herdr mod 查看与控制）。磁盘上遗留的旧 `backend: "herdr"` 记录按只读 `stopped` 状态展示，不支持恢复运行。
+功能与展示由 `AgentExecutor`、`AgentPresenter` 与 `HerdrAgentBridge` 协作完成。交互会话中，`PI_TACHIKOMA_AGENT_TEAMS=1` 或 `tachikoma.agents.teams: true` 启用 Teams（所有 teammate 在进程内运行，通过共享任务板和收件箱协作，通过 `/tasks` 或 Herdr mod 查看与控制）。磁盘上遗留的旧 `backend: "herdr"` 记录按只读 `stopped` 状态展示，不支持恢复运行。
 
 完整的 `tachikoma.*` 协议规范见 [herdr-in-process-protocol.md](herdr-in-process-protocol.md)。
 
@@ -33,9 +33,11 @@ pi-tachikoma 自带 agent 运行时。所有环境使用 `Agent`、`SendMessage`
 
 后台结果自动唤醒父会话，每次运行仅送达一次。Pi 在一次运行结束前最后查看一次消息队列，之后入队的消息要到用户下一次输入才会被处理；因此从运行的最后一轮到运行结算（或继续）之间到达的结果、teammate 通知和 workflow 结果先由 `domain/parent-wake.ts` 暂存，结算后立刻送出。无 UI 的 print 会话默认等待结果；定义明确要求后台时仍遵守定义。`run_in_background: false` 可显式等待。结果正文最多 16 KB，完整输出另存文件。用户在界面里停止的 agent 不会被模型发消息自动恢复；用户本人可以继续它。
 
-内置类型为 `general-purpose`、`Explore`、`Plan`。定义来自 `~/.pi/agent/agents/*.md`、Pi 判定受信任项目的 `.pi/agents/*.md` 和本次会话的 `--agents`；同名时 `--agents` 覆盖项目，项目覆盖用户，用户覆盖内置。定义支持 `tools`、`disallowedTools`、`model`、`effort`、`maxTurns`、`background`、`color`、`initialPrompt` 等字段。`disable-model-invocation: true` 的定义不提供给模型。
+内置类型为 `Generalist`、`Explorer`、`Planner`。定义来自 `~/.pi/agent/agents/*.md`、Pi 判定受信任项目的 `.pi/agents/*.md` 和本次会话的 `--agents`；同名时 `--agents` 覆盖项目，项目覆盖用户，用户覆盖内置。定义支持 `tools`、`disallowedTools`、`model`、`effort`、`maxTurns`、`background`、`color`、`initialPrompt` 等字段。`disable-model-invocation: true` 的定义不提供给模型。
 
-工具名匹配大小写不敏感，并接受常见 Claude Code 工具名到 Pi 工具名的对应。模型使用 `inherit`、精确 `provider/model-id` 或 `cockpit.agents.modelAliases`。没有自动换模型或失败重试。
+工具名匹配大小写不敏感，并接受常见 Claude Code 工具名到 Pi 工具名的对应。模型可用 `inherit`、精确的 `provider/model-id` 或 `tachikoma.agents.modelAliases` 中的别名。没有自动换模型或失败重试。
+
+在 `settings.json` 中设置 `tachikoma.agents.defaultModel` 后执行 `/reload`。新建子代理（含嵌套、队友和 Workflow）的模型优先级从高到低：调用参数 `model` → Agent 定义的 `model` → 环境变量 `PI_TACHIKOMA_SUBAGENT_MODEL` → `tachikoma.agents.defaultModel` → 父会话模型。任一层显式指定 `inherit` 都直接使用父会话模型。不改变主会话、`/subtask` 分叉或已启动代理的模型。
 
 ## 对话流里的展示
 
@@ -43,7 +45,7 @@ pi-tachikoma 自带 agent 运行时。所有环境使用 `Agent`、`SendMessage`
 
 | 位置 | 折叠时 | 展开后 |
 | --- | --- | --- |
-| `Agent` 调用 | `Explore(Inspect notes) @name`：类型（未指定时为 `Agent`）、描述、名字 | 加上提示词 |
+| `Agent` 调用 | `Explorer(Inspect notes) @name`：类型（未指定时为 `Agent`）、描述、名字 | 加上提示词 |
 | 等待中的 `Agent` | `⎿  read src/a.ts`，下一行是 `3 tool uses · 4.2k tokens` | 同左 |
 | 等待结束的 `Agent` | `⎿  Done (12 tool uses · 18.4k tokens · 42s)`；失败时再加一行原因 | 加上结果全文 |
 | 后台 `Agent` | `⎿  Running in the background (↓ to manage)` | 同左 |
@@ -84,7 +86,7 @@ pi-tachikoma 自带 agent 运行时。所有环境使用 `Agent`、`SendMessage`
 
 Agent 遵循 Pi 的工具权限、项目可信状态和模型范围，不增加独立的项目审批流程。工具集为父会话可用工具与定义要求的交集，再扣除 `disallowedTools`；间接和 deferred 调用也遵循这个集合。Pi 已判定不受信任的项目不会加载项目 agent 定义。另一个工作目录不会因当前目录受信任而自动提升信任。
 
-进程内会话重新加载正常的 Pi 资源，并通过 `AsyncLocalStorage` 防止 cockpit 在构造子会话时递归注册父级功能。会话使用独立转录文件。当前 Pi 没有公开的父模型运行时 accessor，因此优先使用 ModelRegistry 的运行时实例；无法访问时由正常的存储和环境凭据构造。这个兼容点需要随 Pi 升级复核。
+进程内会话重新加载正常的 Pi 资源，并通过 `AsyncLocalStorage` 防止 tachikoma 在构造子会话时递归注册父级功能。会话使用独立转录文件。当前 Pi 没有公开的父模型运行时 accessor，因此优先使用 ModelRegistry 的运行时实例；无法访问时由正常的存储和环境凭据构造。这个兼容点需要随 Pi 升级复核。
 
 两种执行器都支持 `maxTurns`：完成当前轮工具后停止，返回 `partial` 结果，后续 `SendMessage` 可以继续。中断保留会话，停止结束当前运行；这两种操作有不同的状态和结果语义。
 
@@ -116,15 +118,15 @@ pi remove npm:pi-herdr-agents
 
 两个包在本机都已卸载，各自备份了设置和 npm 清单：`~/.pi/agent/backups/remove-tintinweb-2026-11-24T01-48-50-152Z/` 和 `~/.pi/agent/backups/remove-pi-herdr-agents-2026-11-24T23-41-52-049Z/`。卸载后验证了配置项、依赖项和安装目录均已移除。已有 Pi 会话需 `/reload` 或重新启动才会更换已加载的工具和 skill。
 
-`pi-herdr-agents` 的退役（2026-11-25）：它的原始扩展在 Windows Core 内会抛错，所以此前以 `{ "source": "npm:pi-herdr-agents", "extensions": [] }` 安装，只剩一个指向已停用后端的 skill；本包的 `compat/herdr` 条目在 Windows Core 内直接返回，在其他环境加载它的原始 factory，而 factory 注册的委派工具又被 suite 撤下。两者在任何环境都不再承担委派，因此一起移除：先从设置的 `extensions` 去掉 `.../pi-cockpit/compat/herdr`，再 `pi remove npm:pi-herdr-agents`，然后删除本包的 `compat/herdr/`、它的测试和共存检查脚本。顺序不能反：设置里还列着兼容条目时删掉目录，Pi 会因扩展加载失败而无法启动。
+`pi-herdr-agents` 的退役（2026-11-25）：它的原始扩展在 Windows Core 内会抛错，所以此前以 `{ "source": "npm:pi-herdr-agents", "extensions": [] }` 安装，只剩一个指向已停用后端的 skill；本包的 `compat/herdr` 条目在 Windows Core 内直接返回，在其他环境加载它的原始 factory，而 factory 注册的委派工具又被 suite 撤下。两者在任何环境都不再承担委派，因此一起移除：先从设置的 `extensions` 去掉 `.../compat/herdr`，再 `pi remove npm:pi-herdr-agents`，然后删除本包的 `compat/herdr/`、它的测试和共存检查脚本。顺序不能反：设置里还列着兼容条目时删掉目录，Pi 会因扩展加载失败而无法启动。
 
-仍安装外部委派包的机器上，cockpit 照旧按包来源撤下它们的同类工具并拦截间接调用，旧版本兼容条目的包名也仍被识别（`shared/legacy-names.ts`）。同名工具可能因扩展加载顺序冲突，应移除旧委派扩展；普通工具不会因名称相似而受影响。
+仍安装外部委派包的机器上，tachikoma 照旧按包来源撤下它们的同类工具并拦截间接调用，旧版本兼容条目的包名也仍被识别（`shared/legacy-names.ts`）。同名工具可能因扩展加载顺序冲突，应移除旧委派扩展；普通工具不会因名称相似而受影响。
 
 ## Workflow 边界
 
 Workflow 固定在发起 Pi 进程内编排，即使普通 agents 选择 Herdr，也不会为 workflow 的每个 agent 建 Core 终端或右侧 pane。`workflow-suite.ts` 组合共享 suite 与 domain worker/engine/journal；结构化输出使用同一进程内 session factory。`/workflows` 的三层视图和汇总 widget 都在发起终端内。
 
-worker 以 `node:vm` 隐藏 Node 能力、禁止动态代码生成与不确定性；这不是安全沙箱。运行与 scriptPath 读取沿用 Pi 的工具白名单、项目信任和模型范围，不另建 cockpit 审批。最新 API 依据及未公开选项边界见 [workflow-api-evidence.md](workflow-api-evidence.md)。
+worker 以 `node:vm` 隐藏 Node 能力、禁止动态代码生成与不确定性；这不是安全沙箱。运行与 scriptPath 读取沿用 Pi 的工具白名单、项目信任和模型范围，不另建 tachikoma 审批。最新 API 依据及未公开选项边界见 [workflow-api-evidence.md](workflow-api-evidence.md)。
 
 ## 验证
 

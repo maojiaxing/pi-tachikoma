@@ -47,7 +47,7 @@ test("full package rebinds a live Workflow card through SDK reload without resta
 	const details = launch.details as { runId: string; transcriptDir: string; status: string };
 	assert.equal(details.status, "async_launched");
 	const record = (): WorkflowRecord => JSON.parse(readFileSync(join(details.transcriptDir, "run.json"), "utf8"));
-	const deliveries = () => fixture.session.messages.filter((message) => message.role === "custom" && message.customType === "pi-cockpit:workflow-result"
+	const deliveries = () => fixture.session.messages.filter((message) => message.role === "custom" && message.customType === "pi-tachikoma:workflow-result"
 		&& (message.details as { runId?: string } | undefined)?.runId === details.runId);
 	await waitFor(() => fixture.agentRequests.length === 1 && record().agents[0]?.state === "running", "first package workflow agent waits", 30000);
 	const original = record();

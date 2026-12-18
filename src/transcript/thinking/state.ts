@@ -77,8 +77,8 @@ export interface ThinkingControllerOptions {
 }
 export type ThinkingVisibility = "hidden" | "summary" | "expanded";
 
-export const HIDDEN_THINKING_SUMMARY_BRAND = Symbol.for("pi.cockpit.hidden-thinking-summary");
-export const THINKING_PARAGRAPH_BRAND = Symbol.for("pi.cockpit.thinking-paragraph");
+export const HIDDEN_THINKING_SUMMARY_BRAND = Symbol.for("pi.tachikoma.hidden-thinking-summary");
+export const THINKING_PARAGRAPH_BRAND = Symbol.for("pi.tachikoma.thinking-paragraph");
 const DEFAULT_DIM_ANSI = "\x1b[38;2;140;140;140m";
 const MAX_THINKING_DURATION_MS = 86_400_000;
 const THINKING_DURATION_KEY = "_piClaudeStyleThinkingDurationMs";

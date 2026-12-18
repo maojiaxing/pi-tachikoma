@@ -9,11 +9,39 @@ test("the session delegates through Agent, SendMessage, TaskStop and ListAgents,
 	for (const name of ["Agent", "SendMessage", "TaskStop", "ListAgents"]) assert.ok(active.includes(name), `${name} is active`);
 	assert.deepEqual(active.filter((name) => name.startsWith("core_")), []);
 	await fixture.call();
-	assert.match(fixture.parentSystemPrompts[0], /subagent_type[\s\S]*general-purpose[\s\S]*Explore[\s\S]*Plan/);
+	assert.match(fixture.parentSystemPrompts[0], /subagent_type[\s\S]*Generalist[\s\S]*Explorer[\s\S]*Planner/);
+});
+
+test("subagent defaults accept aliases, but explicit models and inherit take precedence", async (t) => {
+	const fixture = await createSuiteFixture(t, {
+		settings: { tachikoma: { agents: { defaultModel: "fast", modelAliases: { fast: "suite-fixture/small" } } } },
+		flags: { agents: JSON.stringify({ reviewer: { model: "inherit" } }) },
+	});
+	const parameters = { description: "inspect", prompt: "inspect", run_in_background: false };
+	async function check(options: Record<string, string>, expected: string) {
+		await fixture.call({ name: "Agent", parameters: { ...parameters, ...options } });
+		const result = fixture.toolResults("Agent").at(-1)!;
+		assert.equal(result.isError, false, textOf(result.content));
+		assert.equal((result.details as { resolvedModel: string }).resolvedModel, expected);
+	}
+	await check({}, "suite-fixture/small");
+	await check({ model: "inherit" }, "suite-fixture/fixture");
+	await check({ subagent_type: "reviewer" }, "suite-fixture/fixture");
+	await check({ subagent_type: "reviewer", model: "fast" }, "suite-fixture/small");
+	assert.equal(fixture.session.model?.id, "fixture");
+});
+
+test("an unavailable subagent default fails rather than falling back to the parent", async (t) => {
+	const fixture = await createSuiteFixture(t, { environment: { PI_TACHIKOMA_SUBAGENT_MODEL: "missing/model" } });
+	await fixture.call({ name: "Agent", parameters: { description: "inspect", prompt: "inspect" } });
+	const [result] = fixture.toolResults("Agent");
+	assert.equal(result.isError, true);
+	assert.match(textOf(result.content), /Unknown model "missing\/model"/);
+	assert.equal(fixture.agentRequests.length, 0);
 });
 
 test("a foreground Agent call at the depth limit returns its result without allowing further delegation", async (testContext) => {
-	const fixture = await createSuiteFixture(testContext, { environment: { PI_COCKPIT_MAX_SUBAGENT_DEPTH: "1" } });
+	const fixture = await createSuiteFixture(testContext, { environment: { PI_TACHIKOMA_MAX_SUBAGENT_DEPTH: "1" } });
 	await fixture.call({ name: "Agent", parameters: { description: "greet", prompt: "DELEGATE then say hello", run_in_background: false } });
 	assert.deepEqual(fixture.extensionErrors, []);
 	const [result] = fixture.toolResults("Agent");
@@ -34,7 +62,7 @@ test("a background Agent call returns at once and its result wakes the parent ex
 	assert.match(textOf(launched.content), /running in the background/);
 	await waitFor(() => fixture.resultMessages().length === 1, "the result message");
 	await fixture.session.waitForIdle();
-	assert.match(textOf(fixture.resultMessages()[0].content), /Agent "surveyor" \([0-9a-f]{8}, general-purpose\) completed\.[\s\S]*AGENT_REPLY 1: survey the code/);
+	assert.match(textOf(fixture.resultMessages()[0].content), /Agent "surveyor" \([0-9a-f]{8}, Generalist\) completed\.[\s\S]*AGENT_REPLY 1: survey the code/);
 	assert.equal(fixture.session.getLastAssistantText(), "PARENT_ACK", "the result started a parent turn");
 	await new Promise((resolve) => setTimeout(resolve, 200));
 	assert.equal(fixture.resultMessages().length, 1);
@@ -62,7 +90,7 @@ test("TaskStop ends a running agent without a result message, and ListAgents rep
 	await fixture.call({ name: "Agent", parameters: { description: "long task", prompt: "WAIT for release", name: "waiter" } });
 	await waitFor(() => fixture.agentRequests.length === 1, "the agent's first request");
 	await fixture.call({ name: "ListAgents", parameters: {} });
-	assert.match(textOf(fixture.toolResults("ListAgents")[0].content), /waiter \([0-9a-f]{8}\) · general-purpose · running · long task/);
+	assert.match(textOf(fixture.toolResults("ListAgents")[0].content), /waiter \([0-9a-f]{8}\) · Generalist · running · long task/);
 	await fixture.call({ name: "TaskStop", parameters: { task_id: "waiter" } });
 	const [stopped] = fixture.toolResults("TaskStop");
 	assert.equal(stopped.isError, false, textOf(stopped.content));
@@ -86,11 +114,11 @@ test("SendMessage steers a running agent instead of starting a second run", asyn
 });
 
 test("unknown agent types and a full concurrency limit are refused with usable errors", async (testContext) => {
-	const fixture = await createSuiteFixture(testContext, { environment: { PI_COCKPIT_MAX_CONCURRENT_SUBAGENTS: "1" } });
+	const fixture = await createSuiteFixture(testContext, { environment: { PI_TACHIKOMA_MAX_CONCURRENT_SUBAGENTS: "1" } });
 	await fixture.call({ name: "Agent", parameters: { description: "x", prompt: "y", subagent_type: "nonexistent" } });
 	const [unknown] = fixture.toolResults("Agent");
 	assert.equal(unknown.isError, true);
-	assert.match(textOf(unknown.content), /Unknown agent type "nonexistent"\. Available types: general-purpose, Explore, Plan\./);
+	assert.match(textOf(unknown.content), /Unknown agent type "nonexistent"\. Available types: Generalist, Explorer, Planner\./);
 	await fixture.call({ name: "Agent", parameters: { description: "long task", prompt: "WAIT for release" } });
 	await fixture.call({ name: "Agent", parameters: { description: "second", prompt: "second task" } });
 	const refused = fixture.toolResults("Agent").at(-1);

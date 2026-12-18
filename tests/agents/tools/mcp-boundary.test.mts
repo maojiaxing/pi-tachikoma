@@ -32,7 +32,7 @@ test("inline exception cannot shadow a disabled configured server even when it h
 	assert.equal(fixture.agentRequests.length, 0);
 });
 test("nested A-only caller cannot request parent-registered B", async (context) => {
-	const fixture = await createSuiteFixture(context, { builtins: true, environment: { PI_COCKPIT_MAX_SUBAGENT_DEPTH: "3" }, prepare: prepare({ A: server, B: server }), flags: agents({ parent: define(["A"], "Read, Agent, mcp__A__*"), child: define(["B"]) }) });
+	const fixture = await createSuiteFixture(context, { builtins: true, environment: { PI_TACHIKOMA_MAX_SUBAGENT_DEPTH: "3" }, prepare: prepare({ A: server, B: server }), flags: agents({ parent: define(["A"], "Read, Agent, mcp__A__*"), child: define(["B"]) }) });
 	await waitFor(() => fixture.activeTools().includes("mcp__A__echo") && fixture.activeTools().includes("mcp__B__echo"), "parent configured servers ready");
 	fixture.setAgentResponder((request) => request.toolResultTexts.length ? `DONE ${request.toolResultTexts.join(" | ")}` : [call("child")]);
 	await fixture.call(call("parent"));
@@ -52,7 +52,7 @@ test("Docs/docs configured direct tools stay separated in a child's declared too
 test("resume intersects ordinary tools with the current parent's active inheritable set", async (context) => {
 	const fixture = await createSuiteFixture(context);
 	fixture.setAgentResponder(() => "DONE");
-	await fixture.call({ ...call("general-purpose"), parameters: { ...call("general-purpose").parameters, name: "saved-tools" } });
+	await fixture.call({ ...call("Generalist"), parameters: { ...call("Generalist").parameters, name: "saved-tools" } });
 	assert.ok(fixture.agentRequests[0].tools.includes("bash"));
 	fixture.session.setActiveToolsByName(fixture.activeTools().filter((tool) => tool !== "bash"));
 	await fixture.call({ name: "SendMessage", parameters: { to: "saved-tools", message: "continue" } });

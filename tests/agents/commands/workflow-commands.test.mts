@@ -25,8 +25,8 @@ test("/effort ultracode switches workflow orchestration for this session and lea
 
 for (const disabled of ["setting", "tool"] as const) {
 	test(`/effort ultracode refuses to enable orchestration when the ${disabled} is unavailable`, async (testContext) => {
-		const fixture = await createSuiteFixture(testContext, disabled === "setting" ? { settings: { cockpit: { workflows: { enabled: false } } } } : { tools: ["read"] });
-		assert.equal(await fixture.command("/effort ultracode on"), "Ultracode needs dynamic workflows enabled (cockpit.workflows.enabled) and the Workflow tool available in this session.");
+		const fixture = await createSuiteFixture(testContext, disabled === "setting" ? { settings: { tachikoma: { workflows: { enabled: false } } } } : { tools: ["read"] });
+		assert.equal(await fixture.command("/effort ultracode on"), "Ultracode needs dynamic workflows enabled (tachikoma.workflows.enabled) and the Workflow tool available in this session.");
 		assert.equal(await fixture.command("/effort"), "Current effort level: off");
 	});
 }
@@ -38,7 +38,7 @@ test("a user-saved workflow can use the former built-in name without a web tool"
 		writeFileSync(join(dir, "deep-research.js"), 'export const meta={name:"deep-research",description:"My saved workflow"}; return "USER_SAVED:" + args;');
 	} });
 	assert.match(await fixture.command("/deep-research local-only"), /Started deep-research in the background/);
-	await waitFor(() => fixture.session.messages.some(m => m.role === "custom" && m.customType === "pi-cockpit:workflow-result" &&
+	await waitFor(() => fixture.session.messages.some(m => m.role === "custom" && m.customType === "pi-tachikoma:workflow-result" &&
 		typeof m.content === "string" && m.content.endsWith("USER_SAVED:local-only")), "user workflow returned its own result");
 	assert.equal(fixture.agentRequests.length, 0);
 	assert.deepEqual(fixture.extensionErrors, []);
@@ -60,6 +60,6 @@ for (const mode of ["rpc", "print"] as const) {
 }
 
 test("/workflow-authoring says so when workflows are disabled", async (testContext) => {
-	const fixture = await createSuiteFixture(testContext, { environment: { PI_COCKPIT_DISABLE_WORKFLOWS: "1" } });
-	assert.equal(await fixture.command("/workflow-authoring"), "Dynamic workflows are disabled (cockpit.workflows.enabled).");
+	const fixture = await createSuiteFixture(testContext, { environment: { PI_TACHIKOMA_DISABLE_WORKFLOWS: "1" } });
+	assert.equal(await fixture.command("/workflow-authoring"), "Dynamic workflows are disabled (tachikoma.workflows.enabled).");
 });

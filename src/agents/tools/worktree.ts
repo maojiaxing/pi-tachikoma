@@ -9,8 +9,8 @@ import { createWorktree, finishWorktree } from "../core/worktree.ts";
 import { renderWorkspaceDetails, renderWorktreeCompletionNotice } from "../presentation/worktree/details.ts";
 import { inspectWorktree } from "../presentation/worktree/view.ts";
 
-const KEY = "pi-cockpit:worktree-session";
-const UI_KEY = Symbol.for("pi-cockpit:worktree-current-context");
+const KEY = "pi-tachikoma:worktree-session";
+const UI_KEY = Symbol.for("pi-tachikoma:worktree-current-context");
 const shared = globalThis as typeof globalThis & { [UI_KEY]?: ExtensionContext };
 interface WorkingCopy { workspace: WorktreeRecord; returnSession: string; }
 type CommandContext = ExtensionContext & { switchSession(path: string): Promise<{ cancelled: boolean }> };

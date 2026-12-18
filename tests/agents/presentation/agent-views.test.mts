@@ -36,14 +36,14 @@ test("the panel shows in-process agents as a tree, with activity, counts and ela
 	const { panel } = await loadViews(testContext);
 	const snapshot: SuiteSnapshot = { agents: [
 		agent({ activity: "read src/auth/token.ts", toolCount: 12, tokenCount: 18_400 }),
-		agent({ id: "a2", name: "verify-1", definitionName: "Explore", parentId: "a1", depth: 2, activity: "grep verify", toolCount: 3, startedAt: NOW - 9000 }),
-		agent({ id: "a3", name: "worker", backend: "herdr", definitionName: "general-purpose" }),
+		agent({ id: "a2", name: "verify-1", definitionName: "Explorer", parentId: "a1", depth: 2, activity: "grep verify", toolCount: 3, startedAt: NOW - 9000 }),
+		agent({ id: "a3", name: "worker", backend: "herdr", definitionName: "Generalist" }),
 	] };
 	const lines = panel.renderAgentPanel({ snapshot, now: NOW, frame: 0, focused: false }, plainTheme, 100);
 	assert.deepEqual(lines.map((line) => line.replace(/\x1b\[[0-9;]*m/g, "")), [
 		"  ● main",
 		"  ● reviewer       code-reviewer · read src/auth/token.ts · 12 tool calls · 18.4k tokens · 42s",
-		"  ● └ verify-1     Explore · grep verify · 3 tool calls · 9s",
+		"  ● └ verify-1     Explorer · grep verify · 3 tool calls · 9s",
 		"  ↓ select",
 	]);
 	assert.ok(lines[1].includes("\x1b[38;2;255;255;255m●\x1b[39m"));
@@ -78,20 +78,20 @@ test("the panel cuts long lists and never exceeds the terminal width", async (te
 test("the background list groups running and finished entries of both backends", async (testContext) => {
 	const { list } = await loadViews(testContext);
 	const snapshot: SuiteSnapshot = { agents: [
-		agent({ id: "done", name: "explore-1", definitionName: "Explore", state: "completed", startedAt: Date.now() - 18_000, endedAt: Date.now(), tokenCount: 9000 }),
+		agent({ id: "done", name: "explore-1", definitionName: "Explorer", state: "completed", startedAt: Date.now() - 18_000, endedAt: Date.now(), tokenCount: 9000 }),
 		agent({ id: "run", name: "reviewer", activity: "read a.ts", startedAt: Date.now() - 5000 }),
-		agent({ id: "pane", name: "worker-3", backend: "herdr", definitionName: "general-purpose", startedAt: Date.now() - 5000 }),
+		agent({ id: "pane", name: "worker-3", backend: "herdr", definitionName: "Generalist", startedAt: Date.now() - 5000 }),
 	] };
 	const lines = list.renderBackgroundList(snapshot, "run", 0, plainTheme, 100);
 	assert.equal(lines[0], "Background tasks");
 	assert.equal(lines[1], "  Running");
 	assert.match(lines[2].replace(/\x1b\[[0-9;]*m/g, ""), /^❯ ● reviewer         subagent · code-reviewer · read a\.ts · \ds$/);
 	assert.ok(lines[2].includes("\x1b[38;2;255;255;255m●\x1b[39m"));
-	assert.match(lines[3].replace(/\x1b\[[0-9;]*m/g, ""), /^  ● worker-3         subagent · general-purpose \(legacy\) · \ds$/);
+	assert.match(lines[3].replace(/\x1b\[[0-9;]*m/g, ""), /^  ● worker-3         subagent · Generalist \(legacy\) · \ds$/);
 	const offLines = list.renderBackgroundList(snapshot, "run", 1, plainTheme, 100);
 	assert.match(offLines[2].replace(/\x1b\[[0-9;]*m/g, ""), /^❯   reviewer         subagent · code-reviewer · read a\.ts · \ds$/);
 	assert.equal(lines[4], "  Finished");
-	assert.match(lines[5].replace(/\x1b\[[0-9;]*m/g, ""), /^  ✔ explore-1        subagent · Explore · completed · 9\.0k tokens · 1\ds$/);
+	assert.match(lines[5].replace(/\x1b\[[0-9;]*m/g, ""), /^  ✔ explore-1        subagent · Explorer · completed · 9\.0k tokens · 1\ds$/);
 	assert.ok(lines[5].includes("\x1b[38;2;22;163;74m✔\x1b[39m"));
 	assert.equal(lines.at(-1), "↑↓ select · ⏎ open · x stop or dismiss · esc close");
 	assert.deepEqual(list.renderBackgroundList({ agents: [] }, undefined, 0, plainTheme, 60).slice(0, 2), ["Background tasks", "  No background tasks in this session"]);
@@ -153,9 +153,9 @@ test("the transcript matches main-agent message formatting: user prompt, thinkin
 	assert.deepEqual(wrapped.map(strip), [" ● 一二三四五", "   六七八九十"]);
 
 	const agentCall = viewer.transcriptLines([
-		{ role: "assistant", content: [{ type: "toolCall", id: "a1", name: "Agent", arguments: { subagent_type: "Explore", description: "定位理论应收明细", name: "locate-policy-receivable" } }] },
+		{ role: "assistant", content: [{ type: "toolCall", id: "a1", name: "Agent", arguments: { subagent_type: "Explorer", description: "定位理论应收明细", name: "locate-policy-receivable" } }] },
 	], plainTheme, 100, { active: false });
-	assert.equal(strip(agentCall[0]), " ◌ Agent 定位理论应收明细 Explore@locate-policy-receivable");
+	assert.equal(strip(agentCall[0]), " ◌ Agent 定位理论应收明细 Explorer@locate-policy-receivable");
 });
 
 test("three idle teammates fold together and disappear after thirty idle seconds", async (t) => {
@@ -278,7 +278,7 @@ test("transcript viewer opens as a full-screen overlay, fills terminalRows witho
 	const viewer = new TranscriptViewer({
 		theme: plainTheme,
 		agent: () => agent({
-			worktree: { path: "/repo/.pi/worktrees/a", branch: "cockpit/a", repository: "/repo", baseRef: "deadbeef", recordState: "active" },
+			worktree: { path: "/repo/.pi/worktrees/a", branch: "tachikoma/a", repository: "/repo", baseRef: "deadbeef", recordState: "active" },
 		}),
 		messages: () => messages,
 		terminalRows: () => rows,
@@ -414,14 +414,14 @@ test("in-process presenter hides the below-editor bottom panel when hidePanel is
 	// When hidePanel turns off, the native panel installs; turning it back on uninstalls it cleanly.
 	hidden = false;
 	presenter.update(snapshot, context);
-	assert.deepEqual(widgetCalls, [{ key: "pi-cockpit:agent-panel", installed: true }]);
+	assert.deepEqual(widgetCalls, [{ key: "pi-tachikoma:agent-panel", installed: true }]);
 	assert.equal(inputHandlers, 1);
 
 	hidden = true;
 	presenter.update(snapshot, context);
 	assert.deepEqual(widgetCalls, [
-		{ key: "pi-cockpit:agent-panel", installed: true },
-		{ key: "pi-cockpit:agent-panel", installed: false },
+		{ key: "pi-tachikoma:agent-panel", installed: true },
+		{ key: "pi-tachikoma:agent-panel", installed: false },
 	]);
 	assert.equal(inputHandlers, 0);
 	presenter.dispose();

@@ -39,12 +39,12 @@ reload 保持已有 agents 和 worker，后续阶段重新绑定新 suite。关�
 ## 安全与限制
 
 - 首条语句必须是纯字面量 export const meta；不能 import、访问 Node/文件/网络/shell、动态代码生成、随机值或不确定时间。
-- worker/VM 不是安全沙箱。权限归 Pi 当前活动工具、模型范围与项目 trust；没有独立 cockpit 审批。
+- worker/VM 不是安全沙箱。权限归 Pi 当前活动工具、模型范围与项目 trust；没有独立 tachikoma 审批。
 - 每次 parallel/pipeline 最多 4096 项；一 run 最多 1000 个有序 agent 调用；超限明确报错。
-- 默认并发 min(16, CPU - 2)，至少 1；PI_COCKPIT_WORKFLOW_CONCURRENCY / cockpit.workflows.concurrency 可设 1–256。
+- 默认并发 min(16, CPU - 2)，至少 1；PI_TACHIKOMA_WORKFLOW_CONCURRENCY / tachikoma.workflows.concurrency 可设 1–256。
 - schema 采用 JSON Schema；agent 必须用 StructuredOutput 提交值。明显矛盾的 schema 启动前拒绝；无效/停滞最多五次重试。
 - 等待 agent 自己的工具时不计入 stallMs。并行工具全部结束才恢复停滞窗口。
-- PI_COCKPIT_DISABLE_WORKFLOWS=1 或 cockpit.workflows.enabled=false 关闭新启动。size small/medium/large/unrestricted 仅规划建议。
+- PI_TACHIKOMA_DISABLE_WORKFLOWS=1 或 tachikoma.workflows.enabled=false 关闭新启动。size small/medium/large/unrestricted 仅规划建议。
 
 ## 便捷入口
 

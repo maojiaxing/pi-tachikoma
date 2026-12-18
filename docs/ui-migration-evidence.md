@@ -1,6 +1,6 @@
 # UI 迁移源码核验记录
 
-本文支撑[迁移设计](ui-migration-design.md)与[实施计划](ui-migration-plan.md)。下文的上游与 Cockpit 对照以迁移前的源码为基线，不是开发分支的运行结果。迁移后的证据分别见[终端组件与全量回归](ui-migration-terminal-verification.md)、[Workflow](ui-migration-workflow-verification.md)和[真实 CLI/PTY](ui-migration-pty.md)。
+本文支撑[迁移设计](ui-migration-design.md)与[实施计划](ui-migration-plan.md)。下文的上游与 Tachikoma 对照以迁移前的源码为基线，不是开发分支的运行结果。迁移后的证据分别见[终端组件与全量回归](ui-migration-terminal-verification.md)、[Workflow](ui-migration-workflow-verification.md)和[真实 CLI/PTY](ui-migration-pty.md)。
 
 ## 1. 固定来源与命名边界
 
@@ -8,12 +8,12 @@
 | --- | --- | --- |
 | CC | `pi-cc-tools` 源码 checkout | `pi-claude-code-ui@1.0.114`，`c3062946d10a36a090be4c9afbd574dd8090a285` |
 | SA | `pi-subagents` 源码 checkout | `@tintinweb/pi-subagents@0.26.3`，`1d35501a1c8ec0c8a3cd38886f7edbfadd3f1388` |
-| Cockpit | 本开发仓库的迁移前基线 | `abab09a`，`feature/unified-subagents` |
+| Tachikoma | 本开发仓库的迁移前基线 | `abab09a`，`feature/unified-subagents` |
 | Pi | `PI_PKG_ROOT` 选定的 `@earendil-works/pi-coding-agent` | 初始源码核验 `1.6.1`；实施后兼容性复验另含 `1.7.0` |
 
 GitHub 直连曾失败；本次依据本地 checkout。已安装 `pi-claude-code-ui` 包也是 1.0.114，但其 Shiki 依赖版本与源库 lock 不同，不混为一个环境。
 
-以下引用描述**迁移前源码**（Cockpit `abab09a`）。当时存在的 `src/agents/domain/` 在开发分支已更名为 `src/agents/core/`；链接使用现路径。`extensions/transcript.ts` 与 `src/transcript/` 已在开发分支落地。SA 中的 `workflow/`、CC 包名及旧符号名仅用于定位上游。
+以下引用描述**迁移前源码**（Tachikoma `abab09a`）。当时存在的 `src/agents/domain/` 在开发分支已更名为 `src/agents/core/`；链接使用现路径。`extensions/transcript.ts` 与 `src/transcript/` 已在开发分支落地。SA 中的 `workflow/`、CC 包名及旧符号名仅用于定位上游。
 
 ## 2. 对话 UI 与配置
 
@@ -54,25 +54,25 @@ GitHub 直连曾失败；本次依据本地 checkout。已安装 `pi-claude-code
 | SA | `src/ui/agent-widget.ts:217` | agent 上有 worktree 标签 |
 | SA | `src/ui/workflow-dialog.ts:487`、`src/ui/agents-menu.ts:449` | 显示 isolation 与 authoring 选项 |
 | SA | `src/worktree.ts:125` 起、`src/agent-manager.ts:1009` 附近 | 完成时提交改动、保留分支、移除工作目录，并生成结果说明 |
-| Cockpit | [core/worktree.ts](../src/agents/core/worktree.ts) 的 `finishWorktree()`（37 行） | dirty 或 HEAD 不等于 base 时 retained；仅无改动工作区自动清理；异常也保留 |
-| Cockpit | [tools/worktree.ts](../src/agents/tools/worktree.ts) 的命令注册（69 行起） | 已有 `/enter-worktree` 与 `/exit-worktree`，通过原生会话接口切换 |
-| Cockpit | [contracts.ts](../src/agents/contracts.ts) 的 AgentRecord/AgentView、[view-model.ts](../src/agents/core/view-model.ts) | 基线的 record 有 worktree，AgentView 与 buildSnapshot 未透出；开发分支已补充视图字段 |
+| Tachikoma | [core/worktree.ts](../src/agents/core/worktree.ts) 的 `finishWorktree()`（37 行） | dirty 或 HEAD 不等于 base 时 retained；仅无改动工作区自动清理；异常也保留 |
+| Tachikoma | [tools/worktree.ts](../src/agents/tools/worktree.ts) 的命令注册（69 行起） | 已有 `/enter-worktree` 与 `/exit-worktree`，通过原生会话接口切换 |
+| Tachikoma | [contracts.ts](../src/agents/contracts.ts) 的 AgentRecord/AgentView、[view-model.ts](../src/agents/core/view-model.ts) | 基线的 record 有 worktree，AgentView 与 buildSnapshot 未透出；开发分支已补充视图字段 |
 
 未找到 SA 独立 worktree inspector。设计里的 Workspace 详情区域是结合现有能力补全的展示方案。迁移不能复制上游自动提交/删除策略，也不能把 retained 且有未提交改动的目录描述为“只剩可 merge 的分支”。
 
 ## 5. Workflow 的显示、动作与数据差异
 
-| 能力 | SA 已有实现 | Cockpit 现状与目标 |
+| 能力 | SA 已有实现 | Tachikoma 现状与目标 |
 | --- | --- | --- |
 | 行内卡片 | `src/ui/workflow-card.ts`、`src/workflow/progress.ts`：阶段树、计数、model/replay、日志和规模投影 | 现有 launch 卡片与独立 widget 较简化；接入现有 run record |
 | 检查器 | `src/ui/workflow-dialog.ts`：固定高度双栏、窗口化列表、详情焦点与分页、ASCII | 基线的 `ui/workflow-view.ts` 为四层顺序页面；开发分支改用[双栏检查器](../src/agents/presentation/workflow/dialog.ts)及[窄屏布局](../src/agents/presentation/workflow/dialog-layout.ts) |
 | 过滤 | `workflow-dialog.ts:300`：all/running/queued/done/failed/blocked/skipped/interrupted | 现有四个过滤项；状态原因缺失时不得伪造 |
 | 控制接口 | `workflow-dialog.ts:393` 起：kill/pause/resume/skip/retry/open | 现有引擎提供多数控制；必须映射稳定 index 和能力可用性 |
-| 完整对话 | `src/ui/workflow-menu.ts`、`src/workflow/agent-detail.ts` | `c` 打开后可返回检查器；Cockpit 需接已有转录查看器 |
-| Activity | `src/workflow/agent-detail.ts:62` 起、`workflow-dialog.ts:738` 起 | SA 配对 tool call/result、清理终端控制序列并限制展开；Cockpit 基线只枚举 tool call |
+| 完整对话 | `src/ui/workflow-menu.ts`、`src/workflow/agent-detail.ts` | `c` 打开后可返回检查器；Tachikoma 需接已有转录查看器 |
+| Activity | `src/workflow/agent-detail.ts:62` 起、`workflow-dialog.ts:738` 起 | SA 配对 tool call/result、清理终端控制序列并限制展开；Tachikoma 基线只枚举 tool call |
 | 刷新 | `src/ui/workflow-card-redraw.ts` | 运行中仅 fullscreen 节流更新，完成时刷新；regular 模式不能持续重画屏外历史 |
 
-按键不是字面兼容：SA 的 `x` 停整条 workflow、`s` 跳过所选 agent；Cockpit 基线的 `x` 依层级停 run 或 child，`s` 保存。开发分支检查器采用 `x` 停 workflow、`s` 跳过所选 agent、`r` 重试、`S` 保存、`c` 打开对话。
+按键不是字面兼容：SA 的 `x` 停整条 workflow、`s` 跳过所选 agent；Tachikoma 基线的 `x` 依层级停 run 或 child，`s` 保存。开发分支检查器采用 `x` 停 workflow、`s` 跳过所选 agent、`r` 重试、`S` 保存、`c` 打开对话。
 
 [WorkflowSuite](../src/agents/workflow-suite.ts) 的 `onChange()`（62 行）只保存一个监听者；增加卡片与弹窗前需改为可退订的多订阅。现有 workflow 详情读取 JSONL 使用同步文件 I/O，打开视图时还会周期性重绘，不能直接叠加更多计时器。
 

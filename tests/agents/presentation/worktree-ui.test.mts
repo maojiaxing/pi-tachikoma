@@ -22,12 +22,12 @@ const { buildWorkflowView }: typeof import("../../../src/agents/presentation/wor
 const cards: typeof import("../../../src/agents/presentation/conversation-cards.ts") = await import(path("presentation/conversation-cards.ts"));
 const { agentCallFields }: typeof import("../../../src/agents/tools/agent.ts") = await import(path("tools/agent.ts"));
 const theme = { fg: (_key: string, text: string) => text, bold: (text: string) => text } as unknown as Theme;
-function workspace(state: WorktreeRecord["state"] = "retained"): WorktreeRecord { return { path: "C:/项目 space/工作 副本", branch: "cockpit/工作", repository: "C:/项目 space", baseCommit: "abc", state }; }
+function workspace(state: WorktreeRecord["state"] = "retained"): WorktreeRecord { return { path: "C:/项目 space/工作 副本", branch: "tachikoma/工作", repository: "C:/项目 space", baseCommit: "abc", state }; }
 function agent(worktree?: AgentWorktreeView): AgentView {
-	return { id: "a1", name: "reviewer", description: "Check auth", definitionName: "Explore", backend: "in-process", kind: "subagent", state: "running", activity: "Reading auth",
+	return { id: "a1", name: "reviewer", description: "Check auth", definitionName: "Explorer", backend: "in-process", kind: "subagent", state: "running", activity: "Reading auth",
 		toolCount: 2, tokenCount: 8200, startedAt: 1000, model: "fixture", depth: 1, descendantCount: 0, ...(worktree ? { worktree } : {}) };
 }
-function notice(worktree: WorktreeRecord): AgentResultDetails { return { agentId: "a1", name: "reviewer", definitionName: "Explore", status: "completed", partial: false, toolCount: 2, tokenCount: 8200, durationMs: 12000, outputFile: "/fixture/output", worktree }; }
+function notice(worktree: WorktreeRecord): AgentResultDetails { return { agentId: "a1", name: "reviewer", definitionName: "Explorer", status: "completed", partial: false, toolCount: 2, tokenCount: 8200, durationMs: 12000, outputFile: "/fixture/output", worktree }; }
 function workflow() {
 	return { version: 1 as const, id: "r1", taskId: "workflow-r1", sessionId: "s", ownerPid: 1, state: "running" as const, directory: "/fixture", scriptPath: "/fixture/script.js", args: null,
 		meta: { name: "review-workflow", description: "Review", phases: ["Review"] }, startedAt: 1000, agents: [], logs: [] };

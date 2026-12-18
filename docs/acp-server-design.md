@@ -570,7 +570,7 @@ Copyright (c) Sergii Kozak
 https://github.com/razorbackdb/pi-acp
 ```
 
-- 环境变量保留上游命名（`PI_ACP_*`），不改成 `PI_COCKPIT_*`：这些是 ACP 客户端 `env` 里的用户可见配置项，改名会造成迁移噪音。若将来统一，需在 `src/shared/legacy-names.ts` 登记。
+- 环境变量保留上游命名（`PI_ACP_*`），不改成 `PI_TACHIKOMA_*`：这些是 ACP 客户端 `env` 里的用户可见配置项，改名会造成迁移噪音。若将来统一，需在 `src/shared/legacy-names.ts` 登记。
 
 ---
 

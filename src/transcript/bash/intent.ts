@@ -52,7 +52,7 @@ export function cleanIntentLabel(raw: unknown): string {
 }
 
 const HELPER_SOURCE = String.raw`// Labels shell commands with Apple's on-device model (FoundationModels, macOS 26+ on Apple
-// silicon) for pi-cockpit's "bashIntent": "local" mode. The extension compiles this
+// silicon) for pi-tachikoma's "bashIntent": "local" mode. The extension compiles this
 // file on first use and keeps one helper per pi session; macOS loads the model when a label
 // is requested and unloads it on its own after about a minute without requests.
 //

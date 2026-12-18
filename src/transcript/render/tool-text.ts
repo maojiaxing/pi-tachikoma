@@ -35,7 +35,7 @@ export interface ToolTextOptions {
 	paletteRevision?: string | number;
 }
 const NEUTRAL_BRANCH_PALETTE: BranchPalette = { branchAnsi: "\x1b[90m", dimAnsi: "\x1b[90m", errorAnsi: "\x1b[31m" };
-export const TOOL_TEXT_MARKER = Symbol.for("pi.cockpit.toolText");
+export const TOOL_TEXT_MARKER = Symbol.for("pi.tachikoma.toolText");
 
 function safeInvalidate(ctx: ToolTextContext): void {
 	try {

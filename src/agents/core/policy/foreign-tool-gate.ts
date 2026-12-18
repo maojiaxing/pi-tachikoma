@@ -8,7 +8,7 @@ export function registerForeignToolGate(extensionApi: ExtensionAPI): void {
 	let warned = false;
 	const foreignOwner = (tool: ToolInfo | undefined): DelegationPackage | undefined => {
 		const owner = tool ? delegationPackageForSource(tool.sourceInfo) : undefined;
-		return owner === "cockpit" ? undefined : owner;
+		return owner === "tachikoma" ? undefined : owner;
 	};
 	const withdraw = (activeTools = extensionApi.getActiveTools()): string[] => {
 		const tools = new Map(extensionApi.getAllTools().map((tool) => [tool.name, tool]));
@@ -27,7 +27,7 @@ export function registerForeignToolGate(extensionApi: ExtensionAPI): void {
 		warned = true;
 		// Two packages registering a tool of the same name leave it to load order which one the model reaches.
 		const names = [...owners].map((owner) => DELEGATION_PACKAGES[owner].packageName).join(", ");
-		context.ui.notify(`${DELEGATION_PACKAGES.cockpit.packageName} provides its own agent tools, so the same kind of tools from ${names} are disabled. Remove it from "packages" in settings.json to avoid tools of the same name conflicting.`, "warning");
+		context.ui.notify(`${DELEGATION_PACKAGES.tachikoma.packageName} provides its own agent tools, so the same kind of tools from ${names} are disabled. Remove it from "packages" in settings.json to avoid tools of the same name conflicting.`, "warning");
 	});
 	// Deactivation alone does not revoke deferred or nested calls.
 	extensionApi.on("tool_call", (event) => {

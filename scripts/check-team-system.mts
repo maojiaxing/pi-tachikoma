@@ -15,7 +15,7 @@ import type { AgentSession, AgentSessionRuntime, ExtensionUIContext } from "@ear
 if (!process.argv.includes("--run")) { console.log("Opt in with --run; local provider only, in-process team acceptance."); process.exit(0); }
 const selected = process.argv.find((arg) => arg.startsWith("--backend="))?.split("=")[1];
 assert.ok(!selected || selected === "in-process", "only in-process execution is supported");
-const evidence = resolve(process.env.PI_COCKPIT_ACCEPTANCE_DIR ?? join(tmpdir(), "pi-cockpit-r2", `acceptance-team-${Date.now()}`));
+const evidence = resolve(process.env.PI_TACHIKOMA_ACCEPTANCE_DIR ?? join(tmpdir(), "pi-tachikoma-r2", `acceptance-team-${Date.now()}`));
 mkdirSync(evidence, { recursive: true });
 console.log(`Evidence: ${evidence}`);
 type Call = { name: string; parameters: Record<string, unknown> };
@@ -97,7 +97,7 @@ async function check(backend: "in-process") {
 	};
 	try {
 		for (const key of Object.keys(process.env)) if (/^(HC_|HERDR_)/.test(key)) delete process.env[key];
-		Object.assign(process.env, { PI_CODING_AGENT_DIR: agentDirectory, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", PI_COCKPIT_AGENT_TEAMS: "1" });
+		Object.assign(process.env, { PI_CODING_AGENT_DIR: agentDirectory, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", PI_TACHIKOMA_AGENT_TEAMS: "1" });
 		writeFileSync(join(agentDirectory, "models.json"), JSON.stringify({ providers: { "acceptance-local": { api: "openai-completions", apiKey: "acceptance-local-only", baseUrl: `http://127.0.0.1:${port}/v1`, models: [{ id: "fixture", name: "Fixture", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 65536, maxTokens: 512 }] } } }));
 		writeFileSync(join(agentDirectory, "settings.json"), JSON.stringify({ extensions: [harness.directory], defaultProvider: "acceptance-local", defaultModel: "fixture", defaultProjectTrust: "never", cacheWarming: "off", retry: { enabled: false }, compaction: { enabled: false }, quietStartup: true }));
 		const sdk: typeof import("@earendil-works/pi-coding-agent") = await import(harness.moduleUrl("@earendil-works/pi-coding-agent"));

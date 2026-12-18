@@ -94,7 +94,7 @@ try {
 
 	const unknown = await printMode(["--agent", "reviewr", "hello"]);
 	assert.equal(unknown.code, 1, unknown.stderr);
-	assert.match(unknown.stderr, /Unknown agent type "reviewr" for --agent\. Available types: general-purpose, Explore, Plan, greeter\./);
+	assert.match(unknown.stderr, /Unknown agent type "reviewr" for --agent\. Available types: Generalist, Explorer, Planner, greeter\./);
 	assert.equal(unknown.requests.length, 0, "a session whose --agent cannot be honoured calls no model");
 	const malformed = await printMode(["--agents", "{not json", "hello"]);
 	assert.equal(malformed.code, 1, malformed.stderr);

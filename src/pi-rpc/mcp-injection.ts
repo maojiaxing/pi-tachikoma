@@ -1,6 +1,6 @@
 export const PI_ACP_MCP_DESCRIPTOR_ENV = 'PI_ACP_MCP_DESCRIPTOR'
 
-export type McpInjectionPlan = {
+export type McpInjectionPlanner = {
   /** Absolute path of the descriptor file, or null when there is nothing to inject. */
   descriptorPath: string | null
   /** Names of the servers that made it into the descriptor. */

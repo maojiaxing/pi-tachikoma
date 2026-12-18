@@ -32,7 +32,7 @@ interface PointerOwner {
 	acquire(options?: FullscreenPointerOptions): FullscreenPointerBinding;
 }
 
-const OWNER = Symbol.for("pi.cockpit.fullscreen-pointer.v1");
+const OWNER = Symbol.for("pi.tachikoma.fullscreen-pointer.v1");
 const HOLD_TIMEOUT_MS = 8_000;
 const REVEAL_TIMEOUT_MS = 1_000;
 

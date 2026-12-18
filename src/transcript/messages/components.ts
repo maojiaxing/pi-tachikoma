@@ -18,9 +18,9 @@ const DEFAULT_PALETTE: MessagePalette = {
 	branchAnsi: "\x1b[90m", dimAnsi: "\x1b[90m", errorAnsi: STATUS_ERROR_ANSI, borderAnsi: "\x1b[90m", codeLanguageAnsi: "\x1b[90m", successAnsi: STATUS_SUCCESS_ANSI,
 };
 const PI_CODE_BLOCK_INDENT = "  ";
-export const DOTTED_PARAGRAPH_MARKER = Symbol.for("pi.cockpit.dottedParagraph");
-export const COPY_SAFE_MARKDOWN_MARKER = Symbol.for("pi.cockpit.copySafeMarkdown");
-export const PROMPT_MARKER_EDITOR_MARKER = Symbol.for("pi.cockpit.promptMarkerEditor");
+export const DOTTED_PARAGRAPH_MARKER = Symbol.for("pi.tachikoma.dottedParagraph");
+export const COPY_SAFE_MARKDOWN_MARKER = Symbol.for("pi.tachikoma.copySafeMarkdown");
+export const PROMPT_MARKER_EDITOR_MARKER = Symbol.for("pi.tachikoma.promptMarkerEditor");
 
 function widthOf(width: number): number { return Number.isFinite(width) ? Math.max(0, Math.floor(width)) : 0; }
 function border(glyph: string, palette: MessagePalette): string { return `${palette.borderAnsi ?? palette.branchAnsi}${glyph}${TRANSPARENT_RESET}`; }

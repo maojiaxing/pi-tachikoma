@@ -98,7 +98,7 @@ export type EventUsage = {
 
 export type EventStopReason = 'end_turn' | 'max_tokens' | 'max_turn_requests' | 'refusal' | 'cancelled'
 
-type PlanEntry = {
+type PlannerEntry = {
   content: string
   priority: 'high' | 'medium' | 'low'
   status: 'pending' | 'in_progress' | 'completed'
@@ -149,11 +149,11 @@ export type AgentEvent =
       terminal?: ToolCallTerminal
       _meta?: Meta
     }
-  | { type: 'plan'; entries: PlanEntry[]; _meta?: Meta }
+  | { type: 'plan'; entries: PlannerEntry[]; _meta?: Meta }
   | {
       type: 'plan_update'
       plan:
-        | { type: 'items'; planId: string; entries: PlanEntry[]; _meta?: Meta }
+        | { type: 'items'; planId: string; entries: PlannerEntry[]; _meta?: Meta }
         | { type: 'markdown'; planId: string; content: string; path?: string | null; _meta?: Meta }
       _meta?: Meta
     }

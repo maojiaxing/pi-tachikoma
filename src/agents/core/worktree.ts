@@ -21,7 +21,7 @@ export async function createWorktree(cwd: string, name: string): Promise<Worktre
 	}
 	const slug = `${name.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-|-$/g, "").slice(0, 36) || "agent"}-${randomUUID().slice(0, 8)}`;
 	const path = join(repository, ".pi", "worktrees", slug);
-	const branch = `cockpit/${slug}`;
+	const branch = `tachikoma/${slug}`;
 	const exclude = resolve(repository, await git(repository, ["rev-parse", "--git-path", "info/exclude"]));
 	mkdirSync(dirname(exclude), { recursive: true });
 	withFileLock(exclude, () => {

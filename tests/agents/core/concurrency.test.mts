@@ -9,7 +9,7 @@ import { TaskBoard } from "../../../src/agents/core/team/task-board.ts";
 import { takeInbox } from "../../../src/agents/core/team/mailbox.ts";
 
 test("competing processes never claim one task twice or lose an accepted message", async (t) => {
-	const directory = mkdtempSync(join(tmpdir(), "pi-cockpit-locks-"));
+	const directory = mkdtempSync(join(tmpdir(), "pi-tachikoma-locks-"));
 	t.after(() => rmSync(directory, { recursive: true, force: true }));
 	new TaskBoard(directory).create({ subject: "Only task", description: "Atomic claim" });
 	const script = join(directory, "writer.mts");

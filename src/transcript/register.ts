@@ -8,7 +8,7 @@ import { createPreferences } from "./preferences.ts";
 import { bindTerminalSession, type TerminalSession } from "./session.ts";
 import { registerToolExecutors } from "./tools/execution.ts";
 
-const REGISTERED = Symbol.for("pi.cockpit.terminal-registration.v1");
+const REGISTERED = Symbol.for("pi.tachikoma.terminal-registration.v1");
 function sessionKey(ctx: ExtensionContext): unknown {
 	try { return ctx.sessionManager.getSessionId(); } catch { return undefined; }
 }

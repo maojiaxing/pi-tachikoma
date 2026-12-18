@@ -5,7 +5,7 @@
 ## 放行前
 
 - 审阅[迁移计划](ui-migration-plan.md)、[终端回归](ui-migration-terminal-verification.md)、[Workflow](ui-migration-workflow-verification.md) 和[双版本 CLI/PTY](ui-migration-pty.md) 记录。对将部署的版本分别核对完整 `npm test`、严格类型检查、`npm pack --dry-run` 和隔离交互冒烟。Kitty/iTerm2、剪贴板、macOS 本地 intent 和 Herdr GUI 没有在这些检查中得到人工验收；需要这些环境时先补验。
-- 记录当前 Pi 版本、`pi-tachikoma`（旧名 `pi-cockpit`）的来源/版本及有效的旧 UI 来源。核对用户目录和各受影响项目的 `.pi/settings.json`、扩展自动发现目录、显式扩展路径、启动器的扩展参数。相同包可由项目覆盖用户设置；`autoload: false` 的项目覆盖只施加过滤，不代表用户层禁用。
+- 记录当前 Pi 版本、`pi-tachikoma`的来源/版本及有效的旧 UI 来源。核对用户目录和各受影响项目的 `.pi/settings.json`、扩展自动发现目录、显式扩展路径、启动器的扩展参数。相同包可由项目覆盖用户设置；`autoload: false` 的项目覆盖只施加过滤，不代表用户层禁用。
 - 在操作员控制的安全位置备份**实际要改动**的设置文件与旧安装（含依赖版本），保留文件权限。不要把设置、凭据或备份加入仓库。仅记录和核对清单，不自动删除、提交或合并任何 worktree。
 
 ## 审阅差异
@@ -25,7 +25,7 @@
 
 | 发现的来源 | 放行时拟改动 |
 | --- | --- |
-| `packages` 的字符串仅用于旧 UI，例如 `"npm:pi-claude-code-ui"` | 移除该项。若仍引用 `pi-cockpit`，将旧引用替换为已核验的 `pi-tachikoma` 来源，保留其他包，不并排加载新旧两份。 |
+| `packages` 的字符串仅用于旧 UI，例如 `"npm:pi-claude-code-ui"` | 移除该项。若仍引用旧包名，将旧引用替换为已核验的 `pi-tachikoma` 来源，保留其他包，不并排加载新旧两份。 |
 | 包对象的 `source` 指向旧包（包括带版本 npm、Git 或本地路径），其他字段仍需保留 | 在该对象将 `extensions` 设为 `[]`，表示**不加载该包的任何扩展**；保留其他资源配置及作用域，不清空整个 `packages`。 |
 | 用户/项目 `extensions` 或启动参数指向旧包的两个入口 | 仅移除对应的路径/选项。若为手工放入自动发现目录的旧副本，备份后移到该目录以外；仅改 `packages` 不能禁用它。 |
 | `pi-tachikoma` 自身有显式扩展白名单 | 若要启用对话展示或 spinner，在原白名单中使用 `extensions/transcript.ts` 或 `extensions/spinner.ts`；保留 HUD/Agent/aliases 的原有选择。无限制的包不需要补白名单。 |

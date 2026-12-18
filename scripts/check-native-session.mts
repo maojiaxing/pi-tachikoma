@@ -14,7 +14,7 @@ import { createTestHarness, resolvePiRoot } from "../tests/support/harness.mts";
 import { isolatedCore } from "../tests/support/isolated-core.mts";
 if (!process.argv.includes("--run") || process.platform !== "win32") { console.log("Requires --run on Windows. Non-Windows Herdr acceptance is unimplemented."); process.exit(0); }
 const executeFile = promisify(execFile);
-const directory = resolve(process.env.PI_COCKPIT_ACCEPTANCE_DIR ?? join(tmpdir(), "pi-cockpit-r2", `acceptance-native-${Date.now()}`));
+const directory = resolve(process.env.PI_TACHIKOMA_ACCEPTANCE_DIR ?? join(tmpdir(), "pi-tachikoma-r2", `acceptance-native-${Date.now()}`));
 mkdirSync(directory, { recursive: true });
 const workspace = join(directory, "workspace"); mkdirSync(workspace, { recursive: true });
 const agentDirectory = join(directory, "agent"); mkdirSync(agentDirectory, { recursive: true });
@@ -22,7 +22,7 @@ const agentDirectory = join(directory, "agent"); mkdirSync(agentDirectory, { rec
 const sessionDirectory = join(directory, "sessions"); mkdirSync(sessionDirectory, { recursive: true });
 const harness = createTestHarness(); harness.copyExtension("agents.ts", "agents.ts");
 // Optional staged product recovery patch: overlay only the disposable harness, not either checkout.
-const recoveryOverlay = process.env.PI_COCKPIT_ACCEPTANCE_RECOVERY_OVERLAY;
+const recoveryOverlay = process.env.PI_TACHIKOMA_ACCEPTANCE_RECOVERY_OVERLAY;
 if (recoveryOverlay) {
 	const files = ["src/agents/core/recovery.ts", "src/agents/suite.ts", "src/agents/herdr/bridge.ts", "src/agents/contracts.ts"];
 	for (const file of files) assert.ok(existsSync(join(resolve(recoveryOverlay), file)), `Missing recovery overlay ${file}`);
@@ -49,7 +49,7 @@ const eventsFile = join(directory, "session-events.jsonl");
 const probe = join(directory, "acceptance-observer.ts");
 writeFileSync(probe, `import {writeFileSync,appendFileSync} from "node:fs";
 export default function(api){
- const capture=(ctx)=>{const value={observedAt:Date.now(),pid:process.pid,cwd:ctx.cwd,id:ctx.sessionManager.getSessionId(),sessionFile:ctx.sessionManager.getSessionFile(),agents:[...(globalThis.__piCockpitAgentSuites?.get(ctx.sessionManager.getSessionId())?.records?.values()??[])],agentResults:ctx.sessionManager.getBranch().filter(entry=>entry.type==="custom_message"&&entry.customType==="pi-cockpit:agent-result").map(entry=>({content:entry.content,details:entry.details}))};writeFileSync(${JSON.stringify(stateFile)},JSON.stringify(value,null,2));return value;};
+ const capture=(ctx)=>{const value={observedAt:Date.now(),pid:process.pid,cwd:ctx.cwd,id:ctx.sessionManager.getSessionId(),sessionFile:ctx.sessionManager.getSessionFile(),agents:[...(globalThis.__piTachikomaAgentSuites?.get(ctx.sessionManager.getSessionId())?.records?.values()??[])],agentResults:ctx.sessionManager.getBranch().filter(entry=>entry.type==="custom_message"&&entry.customType==="pi-tachikoma:agent-result").map(entry=>({content:entry.content,details:entry.details}))};writeFileSync(${JSON.stringify(stateFile)},JSON.stringify(value,null,2));return value;};
  api.on("session_start",(_event,ctx)=>{if(ctx.mode!=="tui"||process.env.PI_CONTEXT_METER_CORE_CHILD)return;const value=capture(ctx);appendFileSync(${JSON.stringify(eventsFile)},JSON.stringify(value)+"\\n");});
  api.registerCommand("acceptance-state",{description:"Write isolated acceptance observation",handler:(_args,ctx)=>{capture(ctx);ctx.ui.notify("ACCEPTANCE_STATE_WRITTEN","info");}});
 }`);
@@ -108,7 +108,7 @@ await executeFile("git", ["-C", workspace, "-c", "user.name=Acceptance", "-c", "
 const piRoot = resolvePiRoot();
 const cli = join(piRoot, JSON.parse(readFileSync(join(piRoot, "package.json"), "utf8")).bin.pi);
 const launcher = join(directory, "parent-launcher.mjs");
-writeFileSync(launcher, `Object.assign(process.env,${JSON.stringify({ PI_CODING_AGENT_DIR: agentDirectory, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", PI_COCKPIT_AGENT_TEAMS: "0" })});process.argv=[process.argv[0],${JSON.stringify(cli)},...process.argv.slice(2)];await import(${JSON.stringify(pathToFileURL(cli).href)});`);
+writeFileSync(launcher, `Object.assign(process.env,${JSON.stringify({ PI_CODING_AGENT_DIR: agentDirectory, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", PI_TACHIKOMA_AGENT_TEAMS: "0" })});process.argv=[process.argv[0],${JSON.stringify(cli)},...process.argv.slice(2)];await import(${JSON.stringify(pathToFileURL(cli).href)});`);
 const supervisor = join(directory, "parent-supervisor.mjs");
 writeFileSync(supervisor, `import {spawn} from "node:child_process";import {readFileSync,writeFileSync,existsSync} from "node:fs";
 let resume;for(;;){const child=spawn(process.execPath,[${JSON.stringify(launcher)},...process.argv.slice(2),...(resume?["--session",resume]:[])],{stdio:"inherit",env:process.env});await new Promise(resolve=>child.once("exit",resolve));if(!existsSync(${JSON.stringify(join(directory, "restart-request.json"))}))break;const request=JSON.parse(readFileSync(${JSON.stringify(join(directory, "restart-request.json"))},"utf8"));if(request.consumed)break;request.consumed=true;writeFileSync(${JSON.stringify(join(directory, "restart-request.json"))},JSON.stringify(request));resume=request.sessionFile;}`);
@@ -273,7 +273,7 @@ try {
 		while (Date.now() < deliveryDeadline && !delivered) { delivered = /RESTART_CHILD_COMPLETED/.test(await screen()); if (!delivered) await new Promise((resolve) => setTimeout(resolve, 500)); }
 		if (!delivered) {
 			const entries = readFileSync(after.sessionFile, "utf8").trim().split("\n").map((line) => JSON.parse(line));
-			delivered = entries.some((entry) => entry.type === "custom_message" && entry.customType === "pi-cockpit:agent-result" && entry.details?.agentId === watcher.id);
+			delivered = entries.some((entry) => entry.type === "custom_message" && entry.customType === "pi-tachikoma:agent-result" && entry.details?.agentId === watcher.id);
 		}
 		writeFileSync(join(directory, "restart-delivery-detection.json"), JSON.stringify({ delivered, screenMayCollapseResult: true }));
 		await screen("recovered-monitor-result");

@@ -8,7 +8,7 @@ import type { WorkflowAgentView, WorkflowSelectionValue, WorkflowView } from "./
 const STATUS_RUNNING_ANSI = "\x1b[38;2;255;255;255m"; // #FFFFFF
 
 export const WORKFLOW_TICK_MS = 1000;
-export const WORKFLOW_ENTRY_TYPE = "pi-cockpit:workflow-entry";
+export const WORKFLOW_ENTRY_TYPE = "pi-tachikoma:workflow-entry";
 export interface WorkflowEntryData {
 	readonly runId: string;
 	readonly record: WorkflowRecord;

@@ -4,7 +4,7 @@ import { withFileLock } from "../../../shared/file-lock.ts";
 import { writeFileAtomic } from "../../../shared/atomic-file.ts";
 import type { AgentMessage } from "../../contracts.ts";
 
-export const AGENT_MESSAGE_TYPE = "pi-cockpit:agent-message";
+export const AGENT_MESSAGE_TYPE = "pi-tachikoma:agent-message";
 /** The sender name of the conversation the user types into. */
 export const MAIN_SENDER = "main";
 

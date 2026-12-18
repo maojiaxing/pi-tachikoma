@@ -8,7 +8,7 @@ type EditorUI = Pick<ExtensionContext["ui"], "getEditorComponent" | "setEditorCo
 type Factory = NonNullable<ReturnType<EditorUI["getEditorComponent"]>>;
 type MountedEditor = EditorComponent & { getPaddingX?(): number };
 export interface PromptEditorBinding { refresh(color: string): void; dispose(): void; }
-const FACTORY = Symbol.for("pi.cockpit.prompt-editor-factory.v1");
+const FACTORY = Symbol.for("pi.tachikoma.prompt-editor-factory.v1");
 const inactive: PromptEditorBinding = { refresh() {}, dispose() {} };
 
 type Mounted = (tui: Parameters<Factory>[0]) => void;

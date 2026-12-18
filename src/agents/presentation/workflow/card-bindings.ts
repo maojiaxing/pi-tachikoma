@@ -7,7 +7,7 @@ import { buildWorkflowView, type WorkflowView } from "./view-model.ts";
 import { renderWorkflowCard, renderWorkflowEntryCard, WORKFLOW_ENTRY_TYPE, WORKFLOW_TICK_MS, type WorkflowEntryData } from "./card.ts";
 import { WorkflowCardRedraws } from "./card-updates.ts";
 
-const MODE_WIDGET_KEY = "pi-cockpit:workflow-card-mode";
+const MODE_WIDGET_KEY = "pi-tachikoma:workflow-card-mode";
 function object(value: unknown): value is Record<string, unknown> { return value !== null && typeof value === "object"; }
 function workflowRecord(value: unknown): value is WorkflowRecord {
 	return object(value) && value.version === 1 && typeof value.id === "string" && typeof value.state === "string" && object(value.meta)

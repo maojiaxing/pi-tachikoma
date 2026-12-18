@@ -15,7 +15,7 @@ export function currentRenderer(reference: TUI): TUI | undefined {
 		|| Reflect.get(candidate, "children") !== reference.children || Reflect.get(candidate, "terminal") !== reference.terminal) return;
 	return candidate as TUI;
 }
-const SELECTION_OWNER = Symbol.for("pi.cockpit.selection-owner.v1");
+const SELECTION_OWNER = Symbol.for("pi.tachikoma.selection-owner.v1");
 function bindSelection(screen: TUI): (() => void) | undefined {
 	if (typeof Reflect.get(screen, "getActiveSelectionText") !== "function" || typeof Reflect.get(screen, "getSelectionColumns") !== "function") return;
 	const prior: unknown = Reflect.get(screen, SELECTION_OWNER);

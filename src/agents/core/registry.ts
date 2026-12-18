@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { writeFileAtomic } from "../../shared/atomic-file.ts";
 import type { AgentEvent, AgentHandle, AgentOutcome, AgentRecord, AgentSpec, AgentState, BackendKind } from "../contracts.ts";
 
-const SUITES_GLOBAL_KEY = "__piCockpitAgentSuites";
+const SUITES_GLOBAL_KEY = "__piTachikomaAgentSuites";
 const TERMINAL_STATES: readonly AgentState[] = ["completed", "failed", "stopped"];
 
 export interface SuiteState {

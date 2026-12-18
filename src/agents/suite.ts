@@ -42,7 +42,7 @@ import { setBackgroundAgentCount } from "../shared/background-activity.ts";
 import { isChildSessionContext } from "../shared/child-session-context.ts";
 
 /** System prompt section that tells the model how to delegate. */
-const AGENT_PROMPT_SECTION = "pi_cockpit_agents";
+const AGENT_PROMPT_SECTION = "pi_tachikoma_agents";
 const PRESENTER_UPDATE_DELAY_MS = 30;
 
 export type { SpawnRequest, SpawnResult } from "./contracts.ts";
@@ -216,10 +216,11 @@ export class AgentSuite implements SuiteActions {
 			const parentMcp = caller ? caller.mcp : this.sessionMcp;
 			const boundary = parentMcp ?? (caller || this.sessionMcpRestricted ? { servers: {}, allow: [], deny: [], reach: [], resourceTools: [], resourceServers: [], inheritedTools: [], namespaces: [] } : undefined);
 			const mcp = kind === "fork" ? undefined : resolveMcpAccess(definition, mcpSession ?? snapshotMcpSession(this.extensionApi), boundary);
+			const model = request.model ?? definition.model ?? (kind === "fork" ? "inherit" : this.settings.defaultModel);
 			const spec: AgentSpec = {
 				id: registry.newId(), name: request.name ?? definition.name, kind, definitionName: definition.name,
 				description: request.description, prompt: request.prompt, instructions: definition.body || undefined,
-				model: resolveModel(context, request.model ?? definition.model, this.settings.modelAliases),
+				model: resolveModel(context, model, this.settings.modelAliases),
 				thinkingLevel: resolveThinkingLevel(request.effort ?? definition.thinking, this.extensionApi.getThinkingLevel()),
 				tools: resolveToolSet(inheritableTools(this.extensionApi).filter((name) => !caller || caller.tools.includes(name)), definition, Boolean(mcp)),
 				cwd, depth: (caller?.depth ?? 0) + 1, maxDepth: this.settings.maxDepth, parentId: caller?.id, maxTurns: definition.maxTurns, color: definition.color,
@@ -275,7 +276,7 @@ export class AgentSuite implements SuiteActions {
 			const detachCallerProgress = foreground && request.onProgress ? handle.onEvent((event) => {
 				if (event.type === "tool" || event.type === "activity" || event.type === "usage") request.onProgress!(record);
 			}) : undefined;
-			this.extensionApi.events.emit("cockpit:subagent-start", { id: record.id, name: record.name, kind, parentId: record.parentId });
+			this.extensionApi.events.emit("tachikoma:subagent-start", { id: record.id, name: record.name, kind, parentId: record.parentId });
 			if (!foreground) return { launched: true, record };
 			const stopOnAbort = (): void => { void handle.stop(); };
 			signal?.addEventListener("abort", stopOnAbort, { once: true });
@@ -470,8 +471,8 @@ export class AgentSuite implements SuiteActions {
 	}
 
 	private teammateIdle(record: AgentRecord, text: string): void {
-		this.extensionApi.events.emit("cockpit:teammate-idle", { id: record.id, name: record.name, text });
-		this.wake.send(() => this.extensionApi.sendMessage({ customType: "pi-cockpit:teammate-idle", content: `${record.name} is idle.\n\n${text}`, display: true, details: { agentId: record.id } }, { triggerTurn: true, deliverAs: "followUp" }));
+		this.extensionApi.events.emit("tachikoma:teammate-idle", { id: record.id, name: record.name, text });
+		this.wake.send(() => this.extensionApi.sendMessage({ customType: "pi-tachikoma:teammate-idle", content: `${record.name} is idle.\n\n${text}`, display: true, details: { agentId: record.id } }, { triggerTurn: true, deliverAs: "followUp" }));
 		if (record.team) {
 			const next = new TaskBoard(record.team.tasks).claimNext(record.name);
 			if (next) sendTeamMessage(record.team, TEAM_LEAD, record.id, `Task ${next.id} assigned: ${next.subject}\n\n${next.description}\n\nUse TaskUpdate to mark it completed when finished.`);
@@ -482,7 +483,7 @@ export class AgentSuite implements SuiteActions {
 		const registry = this.registry;
 		const record = registry?.get(agentId);
 		if (!registry || !record) return;
-		this.extensionApi.events.emit("cockpit:subagent-stop", { id: record.id, name: record.name, kind: record.kind, status: outcome.status });
+		this.extensionApi.events.emit("tachikoma:subagent-stop", { id: record.id, name: record.name, kind: record.kind, status: outcome.status });
 		registry.update(record, { state: outcome.status, endedAt: Date.now(), error: outcome.error, activity: undefined });
 		writeOutputFile(record, outcome);
 		const context = this.context;

@@ -27,7 +27,7 @@ export interface ActivitySpinnerRegistration {
 	snapshot(): ActivityState;
 }
 type ActivityHandler = (event: Record<string, unknown>, ctx: ExtensionContext) => void;
-const REGISTRATION_KEY = Symbol.for("pi.cockpit.activityRegistration");
+const REGISTRATION_KEY = Symbol.for("pi.tachikoma.activityRegistration");
 
 const THINKING_BUFFER_MAX_CHARS = 4_096;
 function record(value: unknown): Record<string, unknown> | undefined {

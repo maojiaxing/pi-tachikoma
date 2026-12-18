@@ -1,5 +1,5 @@
 /**
- * pi-cockpit — minimal footer
+ * pi-tachikoma — minimal footer
  *
  * Replaces pi's two-line footer with a single line:
  *

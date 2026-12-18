@@ -24,13 +24,13 @@ function repository(t: TestContext): string {
 	return root;
 }
 function record(worktree: WorktreeRecord): AgentRecord {
-	return { version: 1, id: "agent", name: "audit", kind: "subagent", backend: "in-process", definitionName: "Explore", description: "audit",
+	return { version: 1, id: "agent", name: "audit", kind: "subagent", backend: "in-process", definitionName: "Explorer", description: "audit",
 		model: "fixture/model", thinkingLevel: "off", tools: [], cwd: worktree.path, depth: 1, projectTrusted: false, directory: worktree.path,
 		outputFile: join(worktree.path, "output.md"), state: "running", startedAt: 100, foreground: false, toolCount: 0, tokenCount: 0, worktree };
 }
 
 test("WT-01 AgentView copies its readonly workspace identity without changing record ownership", () => {
-	const workspace: WorktreeRecord = { path: "C:\\项目 with spaces\\worktree", branch: "cockpit/audit", repository: "C:\\项目 with spaces", baseCommit: "base", state: "active" };
+	const workspace: WorktreeRecord = { path: "C:\\项目 with spaces\\worktree", branch: "tachikoma/audit", repository: "C:\\项目 with spaces", baseCommit: "base", state: "active" };
 	const source = record(workspace);
 	const view = buildSnapshot([source]).agents[0].worktree!;
 	assert.notEqual(view, workspace);
@@ -146,7 +146,7 @@ test("pure worktree render helpers use cached data after removal, preserving cop
 
 test("WT-05 workflow workspace facts never enter StructuredOutput/result.value or mutate launcher records", async (t) => {
 	const directory = mkdtempSync(join(tmpdir(), "pi-worktree-schema-"));
-	const workspace: WorktreeRecord = { path: join(directory, "workspace"), branch: "cockpit/audit", repository: directory, baseCommit: "base", state: "retained" };
+	const workspace: WorktreeRecord = { path: join(directory, "workspace"), branch: "tachikoma/audit", repository: directory, baseCommit: "base", state: "retained" };
 	const value = { answer: 42 };
 	const engine = new WorkflowEngine({ sessionId: "workspace-isolation", directory, script: 'export const meta={name:"isolation",description:"fixture"}; return await agent("check",{schema:{type:"object",properties:{answer:{type:"number"}},required:["answer"],additionalProperties:false}});',
 		launch: async (_prompt, _options, _signal, progress) => { progress({ worktree: workspace }); return { value }; } });
@@ -157,7 +157,7 @@ test("WT-05 workflow workspace facts never enter StructuredOutput/result.value o
 	assert.deepEqual(result.agents[0].result, value);
 	assert.deepEqual(result.result, value);
 	assert.notEqual(result.agents[0].worktree, workspace);
-	assert.doesNotMatch(JSON.stringify(result.result), /worktree|retained|cockpit/);
+	assert.doesNotMatch(JSON.stringify(result.result), /worktree|retained|tachikoma/);
 	workspace.state = "removed";
 	assert.equal(result.agents[0].worktree!.state, "retained");
 });

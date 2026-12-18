@@ -53,7 +53,7 @@ function themeFixture(light = false) {
 }
 
 function settingsFixture(t: TestContext, settings: SettingsFile & { theme?: string } = {}) {
-	const root = mkdtempSync(join(tmpdir(), "cockpit-palette-"));
+	const root = mkdtempSync(join(tmpdir(), "tachikoma-palette-"));
 	const cwd = join(root, "project");
 	const user = join(root, "agent", "settings.json");
 	mkdirSync(join(cwd, ".pi"), { recursive: true }); mkdirSync(dirname(user), { recursive: true });

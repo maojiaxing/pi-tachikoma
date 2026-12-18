@@ -13,14 +13,14 @@ function defineAgent(directory: string, name: string, frontmatter: string[], bod
 test("/agents lists built-in and user agent types with where each comes from", async (testContext) => {
 	const fixture = await createSuiteFixture(testContext);
 	defineAgent(join(process.env.PI_CODING_AGENT_DIR!, "agents"), "reviewer", ["description: Reviews a change for bugs"]);
-	defineAgent(join(process.env.PI_CODING_AGENT_DIR!, "agents"), "Explore", ["description: A cheaper explorer", "model: suite-fixture/fixture"]);
+	defineAgent(join(process.env.PI_CODING_AGENT_DIR!, "agents"), "Explorer", ["description: A cheaper explorer", "model: suite-fixture/fixture"]);
 	defineAgent(join(process.env.PI_CODING_AGENT_DIR!, "agents"), "internal", ["description: Not for the model", "disable-model-invocation: true"]);
 	const output = await fixture.command("/agents");
-	assert.match(output, /^Agent types \(\d+\):\n(?:.*\n)*?  general-purpose  ·  built-in\n/);
-	assert.match(output, /^  Plan  ·  built-in\n/m);
+	assert.match(output, /^Agent types \(\d+\):\n(?:.*\n)*?  Generalist  ·  built-in\n/);
+	assert.match(output, /^  Planner  ·  built-in\n/m);
 	assert.match(output, /^  reviewer  ·  user \(~\/\.pi\/agent\/agents\)\n    Reviews a change for bugs$/m);
-	assert.match(output, /^  Explore  ·  user \(~\/\.pi\/agent\/agents\)\n    A cheaper explorer$/m, "a user file named like a built-in type replaces it");
-	assert.equal(output.match(/^  Explore  ·  /gm)?.length, 1);
+	assert.match(output, /^  Explorer  ·  user \(~\/\.pi\/agent\/agents\)\n    A cheaper explorer$/m, "a user file named like a built-in type replaces it");
+	assert.equal(output.match(/^  Explorer  ·  /gm)?.length, 1);
 	assert.doesNotMatch(output, /internal  ·/, "types that disable model invocation are not offered");
 	assert.match(output, /\n\nAsk Pi to create or update agent types for you, or edit the files directly:\n  • \.pi\/agents\/ +\(this project, when trusted\)\n  • ~\/\.pi\/agent\/agents\/ +\(all projects\)$/);
 	assert.equal(fixture.agentRequests.length, 0, "a command does not start a model turn");
@@ -53,7 +53,7 @@ test("/list-agents and /peers name each agent with the id, type, state and backe
 	await fixture.call({ name: "Agent", parameters: { description: "long task", prompt: "WAIT for release", name: "waiter" } });
 	await waitFor(() => fixture.agentRequests.length === 1, "the agent's first request");
 	for (const name of ["/list-agents", "/peers"]) {
-		assert.match(await fixture.command(name), /^Agents \(1\):\n  \[running\]  ·  waiter \([0-9a-f]{8}\)  ·  general-purpose  ·  in-process  ·  long task$/);
+		assert.match(await fixture.command(name), /^Agents \(1\):\n  \[running\]  ·  waiter \([0-9a-f]{8}\)  ·  Generalist  ·  in-process  ·  long task$/);
 	}
 });
 
@@ -62,13 +62,13 @@ test("/tasks prints the background entries when the UI host cannot show the inte
 	assert.equal(await fixture.command("/tasks"), "No tasks currently running");
 	await fixture.call({ name: "Agent", parameters: { description: "long task", prompt: "WAIT for release", name: "waiter" } });
 	await waitFor(() => fixture.agentRequests.length === 1, "the agent's first request");
-	assert.match(await fixture.command("/tasks"), /^Background agents \(1\):\n  \[running\]  ·  waiter \([0-9a-f]{8}\)  ·  general-purpose  ·  in-process  ·  long task$/);
-	await waitFor(() => Array.isArray(fixture.widgets.get("pi-cockpit:agent-panel")), "the panel's plain-text lines");
-	assert.deepEqual(fixture.widgets.get("pi-cockpit:agent-panel"), ["running waiter · long task"], "a host without components gets the panel as plain lines");
+	assert.match(await fixture.command("/tasks"), /^Background agents \(1\):\n  \[running\]  ·  waiter \([0-9a-f]{8}\)  ·  Generalist  ·  in-process  ·  long task$/);
+	await waitFor(() => Array.isArray(fixture.widgets.get("pi-tachikoma:agent-panel")), "the panel's plain-text lines");
+	assert.deepEqual(fixture.widgets.get("pi-tachikoma:agent-panel"), ["running waiter · long task"], "a host without components gets the panel as plain lines");
 	fixture.releaseWaiting();
 	await waitFor(() => fixture.resultMessages().length === 1, "the agent's result");
-	await waitFor(() => !fixture.widgets.has("pi-cockpit:agent-panel"), "the panel to clear once nothing is running");
-	assert.match(await fixture.command("/tasks"), /^  \[completed\]  ·  waiter \([0-9a-f]{8}\)  ·  general-purpose  ·  in-process/m);
+	await waitFor(() => !fixture.widgets.has("pi-tachikoma:agent-panel"), "the panel to clear once nothing is running");
+	assert.match(await fixture.command("/tasks"), /^  \[completed\]  ·  waiter \([0-9a-f]{8}\)  ·  Generalist  ·  in-process/m);
 });
 
 test("agent list commands do not create UI state or model calls in print mode", async (testContext) => {
@@ -84,10 +84,10 @@ test("agent list commands do not create UI state or model calls in print mode", 
 test("a reopened conversation restores completed agent history and permits a fresh foreground run", async (testContext) => {
 	const fixture = await createSuiteFixture(testContext);
 	await fixture.call({ name: "Agent", parameters: { description: "saved history", prompt: "finish", name: "saved", run_in_background: false } });
-	const state = globalThis as unknown as { __piCockpitAgentSuites: Map<string, { records: Map<string, { id: string; sessionFile?: string }> }> };
+	const state = globalThis as unknown as { __piTachikomaAgentSuites: Map<string, { records: Map<string, { id: string; sessionFile?: string }> }> };
 	const sessionId = fixture.session.sessionId;
-	const old = [...state.__piCockpitAgentSuites.get(sessionId)!.records.values()][0];
-	state.__piCockpitAgentSuites.delete(sessionId);
+	const old = [...state.__piTachikomaAgentSuites.get(sessionId)!.records.values()][0];
+	state.__piTachikomaAgentSuites.delete(sessionId);
 	await fixture.session.reload();
 	assert.match(await fixture.command("/list-agents"), new RegExp(`saved \\(${old.id}\\)`));
 	await fixture.call({ name: "SendMessage", parameters: { to: old.id, message: "continue after restart" } });
@@ -102,16 +102,16 @@ test("legacy persisted Herdr process records restore as read-only stopped and ca
 	const legacyId = "deadbeef";
 	writeFileSync(join(directory, `agent-${legacyId}.meta.json`), JSON.stringify({
 		version: 1, id: legacyId, name: "legacy-worker", kind: "subagent", backend: "herdr",
-		definitionName: "general-purpose", description: "old process job", model: "suite-fixture/fixture",
+		definitionName: "Generalist", description: "old process job", model: "suite-fixture/fixture",
 		thinkingLevel: "off", tools: ["read"], cwd: fixture.harness.directory, depth: 1, projectTrusted: false,
 		directory, outputFile: join(directory, `agent-${legacyId}.output.md`),
 		state: "running", startedAt: 1, foreground: false, toolCount: 0, tokenCount: 0,
 	}));
-	const state = globalThis as unknown as { __piCockpitAgentSuites: Map<string, unknown> };
-	state.__piCockpitAgentSuites.delete(sessionId);
+	const state = globalThis as unknown as { __piTachikomaAgentSuites: Map<string, unknown> };
+	state.__piTachikomaAgentSuites.delete(sessionId);
 	await fixture.session.reload();
 	const list = await fixture.command("/list-agents");
-	assert.match(list, /\[stopped\]  ·  legacy-worker \(deadbeef\)  ·  general-purpose  ·  herdr \(legacy\)  ·  old process job/);
+	assert.match(list, /\[stopped\]  ·  legacy-worker \(deadbeef\)  ·  Generalist  ·  herdr \(legacy\)  ·  old process job/);
 	await fixture.call({ name: "SendMessage", parameters: { to: legacyId, message: "try resume" } });
 	const sendResult = fixture.toolResults("SendMessage").at(-1);
 	assert.equal(sendResult?.isError, true);
@@ -119,7 +119,7 @@ test("legacy persisted Herdr process records restore as read-only stopped and ca
 });
 
 test("/subtask forks the active branch and returns its result to the original session", async (testContext) => {
-	const fixture = await createSuiteFixture(testContext);
+	const fixture = await createSuiteFixture(testContext, { settings: { tachikoma: { agents: { defaultModel: "missing/model" } } } });
 	await fixture.session.prompt("parent context marker");
 	const parentId = fixture.session.sessionManager.getSessionId();
 	assert.match(await fixture.command("/subtask read the inherited context"), /^⑂ forked \S+ \([0-9a-f]{8}\)$/);
@@ -130,7 +130,7 @@ test("/subtask forks the active branch and returns its result to the original se
 });
 
 test("/tasks uses the shared task board in an enabled non-terminal host", async (t) => {
-	const fixture = await createSuiteFixture(t, { mode: 'rpc', environment: { PI_COCKPIT_AGENT_TEAMS: '1' } });
+	const fixture = await createSuiteFixture(t, { mode: 'rpc', environment: { PI_TACHIKOMA_AGENT_TEAMS: '1' } });
 	assert.equal(await fixture.command('/tasks'), 'No tasks found');
 	await fixture.call({ name: 'TaskCreate', parameters: { subject: '检查接口', description: '验证公开方法' } });
 	assert.match(await fixture.command('/tasks'), /^Tasks \(1\):\n  \[pending\]  ·  #1 检查接口$/);

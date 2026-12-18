@@ -12,16 +12,16 @@ import type { WorktreeView } from "../../../src/agents/presentation/worktree/vie
 import { createTestHarness } from "../../support/harness.mts";
 
 const theme = { fg: (_color: string, text: string) => text } as unknown as Theme;
-const KEY = "pi-cockpit:worktree-session";
-const UI_KEY = Symbol.for("pi-cockpit:worktree-current-context");
+const KEY = "pi-tachikoma:worktree-session";
+const UI_KEY = Symbol.for("pi-tachikoma:worktree-current-context");
 const git = (cwd: string, ...args: string[]): string => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", windowsHide: true }).trim();
 
 function agent(worktree?: AgentView["worktree"]): AgentView {
-	return { id: "a", name: "reviewer", backend: "in-process", kind: "subagent", definitionName: "Explore", description: "review files", model: "fixture/model",
+	return { id: "a", name: "reviewer", backend: "in-process", kind: "subagent", definitionName: "Explorer", description: "review files", model: "fixture/model",
 		depth: 1, descendantCount: 0, state: "running", toolCount: 1, tokenCount: 0, startedAt: Date.now(), ...(worktree ? { worktree } : {}) };
 }
 function identity(path = "C:\\项目 with spaces\\worktree"): NonNullable<AgentView["worktree"]> {
-	return { path, branch: "cockpit/reviewer", repository: "C:\\项目 with spaces", baseRef: "base", recordState: "retained" };
+	return { path, branch: "tachikoma/reviewer", repository: "C:\\项目 with spaces", baseRef: "base", recordState: "retained" };
 }
 async function load(t: TestContext) {
 	const harness = createTestHarness();

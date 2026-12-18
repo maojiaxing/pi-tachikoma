@@ -6,8 +6,8 @@ import type { AgentSuite } from "../suite.ts";
 const AGENT_INPUT_SCHEMA = Type.Object({
 	description: Type.String({ minLength: 1, description: "A short (3-5 word) description of the task." }),
 	prompt: Type.String({ minLength: 1, description: "The task for the agent. It starts with no knowledge of this conversation, so include everything it needs." }),
-	subagent_type: Type.Optional(Type.String({ description: "The agent type to use. Defaults to general-purpose." })),
-	model: Type.Optional(Type.String({ description: "\"inherit\", an exact provider/model-id, or a configured alias. Defaults to the agent type's model, then this conversation's." })),
+	subagent_type: Type.Optional(Type.String({ description: "The agent type to use. Defaults to Generalist." })),
+	model: Type.Optional(Type.String({ description: "\"inherit\", an exact provider/model-id, or a configured alias. Omit to use the agent type's model, then the configured subagent default, then the caller's model." })),
 	effort: Type.Optional(Type.String({ description: "Reasoning effort: off, minimal, low, medium, high, xhigh or max. Defaults to the agent type's, then this conversation's." })),
 	run_in_background: Type.Optional(Type.Boolean({ description: "Defaults to true: return at once and receive the result later as a message. Set false to wait for the result." })),
 	isolation: Type.Optional(Type.Literal("worktree", { description: "Run in a Git worktree. Changed worktrees are retained and returned in the result." })),

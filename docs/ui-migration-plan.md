@@ -13,7 +13,7 @@
 
 ## 1. 工作方式与阶段依赖
 
-开发只在 `pi-cockpit-dev` 的 `feature/unified-subagents` 分支进行，不直接改正在加载的 `~/.pi/agent/extensions/pi-cockpit`。不覆盖已有未跟踪的 `docs/eli5-pi-subagents-cc-ui.html`。
+开发只在 `pi-tachikoma-dev` 的 `feature/unified-subagents` 分支进行，不直接改正在加载的 `~/.pi/agent/extensions/pi-tachikoma`。不覆盖已有未跟踪的 `docs/eli5-pi-subagents-cc-ui.html`。
 
 入口与目录按新命名实施：`extensions/transcript.ts` → `src/transcript/`，`extensions/spinner.ts` → `src/activity/`；当前 `src/agents/domain/` 整体迁为 `src/agents/core/`，下文核心文件均使用目标路径。`/cc-tools`、`/cc-theme`、`/cc-spinner` 及其子命令不迁入，只保留配置项；不增加同义命令。
 

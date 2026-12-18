@@ -263,7 +263,7 @@ test("duplicate/reloaded bindings share one row wrapper and release only their o
 	assert.equal(row.render, render); assert.match(f.plain(row), /●.*One answer/);
 	two.dispose();
 	assert.equal(row.render, original); assert.doesNotMatch(f.plain(row), /●/);
-	assert.equal(Object.getOwnPropertyDescriptor(row, Symbol.for("pi.cockpit.messageRowBinding.v1")), undefined);
+	assert.equal(Object.getOwnPropertyDescriptor(row, Symbol.for("pi.tachikoma.messageRowBinding.v1")), undefined);
 });
 
 test("the newest lease supplies current palette and release restores the still-active owner", async (t) => {

@@ -15,7 +15,7 @@ const theme = { fg: (_key: string, text: string) => text, bold: (text: string) =
 function record(id = "run-1", state: WorkflowRecord["state"] = "running"): WorkflowRecord {
 	return { version: 1, id, taskId: "workflow-" + id, sessionId: "session", ownerPid: 1, state, directory: "/fixture", scriptPath: "/fixture/script.js", args: null, startedAt: 1000,
 		meta: { name: "audit-routes", description: "Audit auth", phases: ["Discover", "Audit", "Verify"] }, logs: [{ at: 1000, text: "Found 41 routes" }],
-		agents: [{ index: 7, label: "auth", prompt: "Read auth", phase: "Audit", state: "running", options: { agentType: "Explore" }, toolCount: 4, tokenCount: 8200, startedAt: 1000, attempts: 2 }] };
+		agents: [{ index: 7, label: "auth", prompt: "Read auth", phase: "Audit", state: "running", options: { agentType: "Explorer" }, toolCount: 4, tokenCount: 8200, startedAt: 1000, attempts: 2 }] };
 }
 function suite(runs: WorkflowRecord[], live = true): WorkflowDialogSuite {
 	return { list: () => runs, find: () => live ? {} as NonNullable<ReturnType<WorkflowDialogSuite["find"]>> : undefined, subscribe: () => () => {}, transcriptSource: () => undefined };

@@ -4,7 +4,7 @@ import crossSpawn from 'cross-spawn'
 import { z } from 'zod'
 import { getPiCommand, resolveWindowsLauncher, shouldUseShellForPiCommand } from './command.ts'
 import { getPiChildEnv } from './environment.ts'
-import { PI_ACP_MCP_DESCRIPTOR_ENV, type McpInjectionPlan } from './mcp-injection.ts'
+import { PI_ACP_MCP_DESCRIPTOR_ENV, type McpInjectionPlanner } from './mcp-injection.ts'
 import { canInjectMcpWithPi } from './version.ts'
 import { fileURLToPath } from 'node:url'
 
@@ -157,7 +157,7 @@ type SpawnParams = {
   /** If set, pi branches the given session file into a new session (via `--fork <path>`). */
   forkSessionPath?: string
   /** Client-provided MCP servers to inject into pi. */
-  mcpInjection?: McpInjectionPlan
+  mcpInjection?: McpInjectionPlanner
 }
 
 function resolveBootstrapPath(): string | null {
@@ -191,12 +191,12 @@ export class PiRpcProcess implements PiRpc {
   private readonly pending = new Map<string, { resolve: (v: PiRpcResponse) => void; reject: (e: unknown) => void }>()
   private eventHandlers: Array<(ev: PiRpcEvent) => void> = []
   private readonly preludeLines: string[] = []
-  private readonly mcpInjection: McpInjectionPlan | null
+  private readonly mcpInjection: McpInjectionPlanner | null
   private startupEvents: PiRpcEvent[] | null = []
   private startupEventBytes = 0
   private terminalError: Error | undefined
 
-  private constructor(child: ChildProcessWithoutNullStreams, mcpInjection: McpInjectionPlan | null) {
+  private constructor(child: ChildProcessWithoutNullStreams, mcpInjection: McpInjectionPlanner | null) {
     this.child = child
     this.mcpInjection = mcpInjection
 

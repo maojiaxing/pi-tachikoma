@@ -3,7 +3,7 @@ import { truncateHead, type ExtensionAPI } from "@earendil-works/pi-coding-agent
 import { writeFileAtomic } from "../../shared/atomic-file.ts";
 import type { AgentOutcome, AgentRecord } from "../contracts.ts";
 
-export const AGENT_RESULT_MESSAGE_TYPE = "pi-cockpit:agent-result";
+export const AGENT_RESULT_MESSAGE_TYPE = "pi-tachikoma:agent-result";
 const SUMMARY_LIMIT_BYTES = 16_000;
 const SUMMARY_LIMIT_LINES = 1000;
 

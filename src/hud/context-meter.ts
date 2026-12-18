@@ -1,5 +1,5 @@
 /**
- * pi-cockpit — context meter
+ * pi-tachikoma — context meter
  *
  * Floats the current conversation context usage alongside the active model and
  * thinking level on the right end of the input box's top border, like a box

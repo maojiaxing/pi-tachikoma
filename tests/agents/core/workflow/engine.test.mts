@@ -11,7 +11,7 @@ const header = 'export const meta={name:"fixture",description:"Workflow fixture"
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 async function waitFor(condition: () => boolean, label: string) { const deadline = Date.now() + 5000; while (!condition()) { if (Date.now() > deadline) throw new Error("Timed out: " + label); await delay(10); } }
 function fixture(t: TestContext, launch: WorkflowAgentLauncher, body: string, extra: Partial<ConstructorParameters<typeof WorkflowEngine>[0]> = {}) {
-	const directory = mkdtempSync(join(tmpdir(), "pi-cockpit-workflow-"));
+	const directory = mkdtempSync(join(tmpdir(), "pi-tachikoma-workflow-"));
 	const engine = new WorkflowEngine({ sessionId: "session-fixture", directory, script: header + body, launch, ...extra });
 	t.after(async () => { await engine.stop(); rmSync(directory, { recursive: true, force: true }); });
 	return engine;

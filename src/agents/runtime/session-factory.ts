@@ -68,8 +68,8 @@ function agentPolicy(tools: string[], maxTurns: number | undefined, limit: { rea
 		extensionApi.on("before_agent_start", (event) => {
 			event.systemPromptOptions.selectedTools = restrict();
 			applyAgentPrompt(event.systemPromptOptions, { ...options, forkSystemPrompt: options.forkContext?.systemPrompt ?? options.forkSystemPrompt });
-			if (options.mcp) event.systemPromptOptions.sections.pi_cockpit_mcp = mcpPromptSection(options.mcp);
-			if (options.childBinding?.canDelegate()) event.systemPromptOptions.sections.pi_cockpit_child_agents = "You may use Agent for a bounded nested task. Nested calls return their result directly; they cannot create a team or fork. Existing parent tool permissions still apply.";
+			if (options.mcp) event.systemPromptOptions.sections.pi_tachikoma_mcp = mcpPromptSection(options.mcp);
+			if (options.childBinding?.canDelegate()) event.systemPromptOptions.sections.pi_tachikoma_child_agents = "You may use Agent for a bounded nested task. Nested calls return their result directly; they cannot create a team or fork. Existing parent tool permissions still apply.";
 		});
 		extensionApi.on("turn_start", () => { restrict(); });
 		extensionApi.on("tool_result", () => { restrict(); });
@@ -121,17 +121,17 @@ export async function createChildSession(options: ChildSessionOptions): Promise<
 		{ name: "codemode", factory: createCodemodeExtension(), builtin: true, replaceable: true },
 		{ name: "tool-search", factory: createToolSearchExtension(), builtin: true, replaceable: true },
 		{ name: "mcp", factory: createMcpExtension(), builtin: true, replaceable: true },
-		{ name: "pi-cockpit-agent-policy", factory: agentPolicy(options.tools, options.maxTurns, limit, options) },
+		{ name: "pi-tachikoma-agent-policy", factory: agentPolicy(options.tools, options.maxTurns, limit, options) },
 	];
 	if (options.team) {
 		const team = options.team;
-		extensionFactories.push({ name: "pi-cockpit-team", factory: (api) => {
+		extensionFactories.push({ name: "pi-tachikoma-team", factory: (api) => {
 			registerTeammateTools(api, team, options.teamMemberName ?? TEAM_LEAD);
 		} });
 	}
 	if (options.childBinding?.canDelegate()) {
 		const binding = options.childBinding;
-		extensionFactories.push({ name: "pi-cockpit-nested-agent", factory: (api) => {
+		extensionFactories.push({ name: "pi-tachikoma-nested-agent", factory: (api) => {
 			registerAgentTool(api, { spawn: (request, context, signal) => binding.spawn(request, context, signal, snapshotMcpSession(api)) });
 		} });
 	}
@@ -140,11 +140,11 @@ export async function createChildSession(options: ChildSessionOptions): Promise<
 	let mcpFailure: string | undefined;
 	if (options.mcp) {
 		const access = options.mcp;
-		extensionFactories.push({ name: "pi-cockpit-mcp-servers", factory: (api) => { mcpFailure = registerInlineServers(api, access); } });
+		extensionFactories.push({ name: "pi-tachikoma-mcp-servers", factory: (api) => { mcpFailure = registerInlineServers(api, access); } });
 	}
 	if (options.outputSchema) {
 		const schema = compileOutputSchema(options.outputSchema);
-		extensionFactories.push({ name: "pi-cockpit-structured-output", factory: (api) => {
+		extensionFactories.push({ name: "pi-tachikoma-structured-output", factory: (api) => {
 			api.registerTool({ name: "StructuredOutput", label: "Structured output", description: "Return the final JSON value matching this schema: " + JSON.stringify(schema.source),
 				parameters: Type.Object({ value: Type.Unknown() }, { additionalProperties: false }),
 				async execute(_id, { value }) {

@@ -22,12 +22,12 @@ const parentFlag = "--isolated-parent";
 const evidenceFlag = "--evidence=";
 let evidence = process.argv.find((arg) => arg.startsWith(evidenceFlag))?.slice(evidenceFlag.length);
 if (!process.argv.includes(parentFlag)) {
-	evidence = mkdtempSync(join(tmpdir(), "cockpit-worktree-isolation-"));
+	evidence = mkdtempSync(join(tmpdir(), "tachikoma-worktree-isolation-"));
 	const environment = isolatedPiEnvironment(evidence, join(evidence, "agent"));
 	mkdirSync(environment.PI_CODING_AGENT_DIR!, { recursive: true });
 	const gitConfig = join(evidence, "gitconfig"); writeFileSync(gitConfig, "");
 	Object.assign(environment, { PI_PKG_ROOT: resolvePiRoot(),
-		PI_COCKPIT_MAX_SUBAGENT_DEPTH: "1", PI_COCKPIT_AGENT_TEAMS: "0", GIT_CONFIG_GLOBAL: gitConfig, GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" });
+		PI_TACHIKOMA_MAX_SUBAGENT_DEPTH: "1", PI_TACHIKOMA_AGENT_TEAMS: "0", GIT_CONFIG_GLOBAL: gitConfig, GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" });
 	assert.equal(environment.PI_CONTEXT_METER_CORE_CHILD, undefined);
 	for (const key of ["HOME", "USERPROFILE", "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"]) {
 		assert.ok(environment[key]?.startsWith(evidence), `${key} must be isolated before creating the parent`);
@@ -209,7 +209,7 @@ await scenario("workflow-isolation-schema", async (t, f) => {
 	const details = launched.details; workflowLaunchDetails(details);
 	assert.equal(details.status, "async_launched"); inside(f.harness.directory, details.transcriptDir);
 	const journalPath = join(details.transcriptDir, "run.json");
-	await waitFor(() => f.session.messages.some((message) => message.role === "custom" && message.customType === "pi-cockpit:workflow-result"
+	await waitFor(() => f.session.messages.some((message) => message.role === "custom" && message.customType === "pi-tachikoma:workflow-result"
 		&& object(message.details) && message.details.runId === details.runId), "real isolated Workflow completion", 90000);
 	await f.session.waitForIdle();
 	const journal: WorkflowRecord = JSON.parse(readFileSync(journalPath, "utf8"));
@@ -224,7 +224,7 @@ await scenario("workflow-isolation-schema", async (t, f) => {
 	cpSync(join(record.cwd, workflowFile), join(artifactRoot, workflowFile));
 	const viewModule: typeof import("../src/agents/presentation/workflow/view-model.ts") = await import(pathToFileURL(join(f.harness.directory, "src/agents/presentation/workflow/view-model.ts")).href);
 	const dialogModule: typeof import("../src/agents/presentation/workflow/dialog.ts") = await import(pathToFileURL(join(f.harness.directory, "src/agents/presentation/workflow/dialog.ts")).href);
-	const deliveries = f.session.messages.filter((message) => message.role === "custom" && message.customType === "pi-cockpit:workflow-result"
+	const deliveries = f.session.messages.filter((message) => message.role === "custom" && message.customType === "pi-tachikoma:workflow-result"
 		&& object(message.details) && message.details.runId === details.runId);
 	assert.equal(deliveries.length, 1);
 	const delivered = deliveries[0]; assert.equal(delivered.role, "custom");
@@ -235,7 +235,7 @@ await scenario("workflow-isolation-schema", async (t, f) => {
 	const view = viewModule.buildWorkflowView(journal, Date.now()); save("workflow-view.json", view);
 	assert.equal(view.agents[0].worktree?.path, workspace.path); assert.equal(view.agents[0].worktree?.recordState, "retained");
 	assert.deepEqual(view.result, schemaValue); assert.deepEqual(view.agents[0].result, schemaValue);
-	assert.doesNotMatch(JSON.stringify(journal.result), /worktree|retained|cockpit|branch|repository/);
+	assert.doesNotMatch(JSON.stringify(journal.result), /worktree|retained|tachikoma|branch|repository/);
 	// The SDK execution above is real. Only this static UI host adapter supplies the completed journal to the real inspector.
 	const dialog = new dialogModule.WorkflowDialog({ runId: journal.id, suite: { list: () => [journal], find: () => undefined,
 		subscribe: () => () => {}, transcriptSource: () => undefined }, theme: { fg: (_color: string, text: string) => text, bold: (text: string) => text } as unknown as Theme,

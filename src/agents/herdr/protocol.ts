@@ -191,7 +191,7 @@ export function buildDesiredLabels(input: DesiredLabelsInput): Map<string, strin
 			kind: agent.kind,
 			id: agent.id,
 			name: clip(agent.name, MAX_NAME_LEN) ?? agent.id,
-			role: clip(agent.definitionName, MAX_NAME_LEN) ?? "general-purpose",
+			role: clip(agent.definitionName, MAX_NAME_LEN) ?? "Generalist",
 			...(clip(agent.description, MAX_DESC_LEN) ? { desc: clip(agent.description, MAX_DESC_LEN) } : {}),
 			state: agent.state as Exclude<AgentState, "completed" | "failed" | "stopped">,
 			...(agent.parentId ? { parent: agent.parentId } : {}),

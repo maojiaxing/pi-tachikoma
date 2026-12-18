@@ -37,7 +37,7 @@ export class BashRewrites {
 
 type Notify = ExtensionContext["ui"]["notify"];
 interface NoticeLayer { intercept?: (message: string) => boolean; }
-const NOTICE_LAYER = Symbol.for("pi.cockpit.bash-rewrite-notice.v1");
+const NOTICE_LAYER = Symbol.for("pi.tachikoma.bash-rewrite-notice.v1");
 /** Reuse the same wrapper across reload. An outer wrapper installed by someone else is never removed. */
 export function bindRewriteNotices(ui: Pick<ExtensionContext["ui"], "notify">, rewrites: BashRewrites): () => void {
 	const previous = ui.notify;

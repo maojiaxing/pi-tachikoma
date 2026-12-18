@@ -1,4 +1,4 @@
-/** Agent settings: environment variables first, then the `cockpit.agents` block of Pi's settings, then defaults. */
+/** Agent settings: environment variables first, then the `tachikoma.agents` block of Pi's settings, then defaults. */
 
 export interface AgentSettings {
 	teams: boolean;
@@ -6,6 +6,7 @@ export interface AgentSettings {
 	/** Agent layers allowed below the main conversation. */
 	maxDepth: number;
 	maxConcurrentAgents: number;
+	defaultModel: string;
 	/** Short model names accepted by the Agent tool, mapped to exact `provider/model-id` values. */
 	modelAliases: Record<string, string>;
 }
@@ -26,14 +27,15 @@ function positiveInteger(...candidates: unknown[]): number | undefined {
 }
 
 export function readAgentSettings(environment: NodeJS.ProcessEnv, piSettings?: unknown): AgentSettings {
-	const cockpit = isRecord(piSettings) && isRecord(piSettings.cockpit) ? piSettings.cockpit : undefined;
-	const stored = cockpit && isRecord(cockpit.agents) ? cockpit.agents : {};
+	const tachikoma = isRecord(piSettings) && isRecord(piSettings.tachikoma) ? piSettings.tachikoma : undefined;
+	const stored = tachikoma && isRecord(tachikoma.agents) ? tachikoma.agents : {};
 	const aliases = isRecord(stored.modelAliases) ? stored.modelAliases : {};
 	return {
-		teams: environment.PI_COCKPIT_AGENT_TEAMS === undefined ? stored.teams === true : environment.PI_COCKPIT_AGENT_TEAMS === "1",
+		teams: environment.PI_TACHIKOMA_AGENT_TEAMS === undefined ? stored.teams === true : environment.PI_TACHIKOMA_AGENT_TEAMS === "1",
 		tasks: stored.tasks === true,
-		maxDepth: positiveInteger(environment.PI_COCKPIT_MAX_SUBAGENT_DEPTH, stored.maxDepth) ?? DEFAULT_MAX_DEPTH,
-		maxConcurrentAgents: positiveInteger(environment.PI_COCKPIT_MAX_CONCURRENT_SUBAGENTS, stored.maxConcurrentAgents) ?? DEFAULT_MAX_CONCURRENT_AGENTS,
+		maxDepth: positiveInteger(environment.PI_TACHIKOMA_MAX_SUBAGENT_DEPTH, stored.maxDepth) ?? DEFAULT_MAX_DEPTH,
+		maxConcurrentAgents: positiveInteger(environment.PI_TACHIKOMA_MAX_CONCURRENT_SUBAGENTS, stored.maxConcurrentAgents) ?? DEFAULT_MAX_CONCURRENT_AGENTS,
+		defaultModel: environment.PI_TACHIKOMA_SUBAGENT_MODEL?.trim() || (typeof stored.defaultModel === "string" && stored.defaultModel.trim()) || "inherit",
 		modelAliases: Object.fromEntries(Object.entries(aliases).filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[1].includes("/"))),
 	};
 }

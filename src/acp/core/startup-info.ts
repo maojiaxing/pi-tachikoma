@@ -2,7 +2,7 @@ import type { ChildProcess } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { join, basename } from 'node:path'
 import crossSpawn from 'cross-spawn'
-import type { McpInjectionPlan } from './mcp-descriptor.ts'
+import type { McpInjectionPlanner } from './mcp-descriptor.ts'
 import { getPiAgentDir } from './paths.ts'
 import { getPiCommand, resolveWindowsLauncher } from '../../pi-rpc/command.ts'
 import { getPiChildEnv } from '../../pi-rpc/environment.ts'
@@ -86,7 +86,7 @@ function compareSemver(a: string, b: string): number {
   return 0
 }
 
-export function buildMcpStartupSection(plan: McpInjectionPlan | null | undefined): string {
+export function buildMcpStartupSection(plan: McpInjectionPlanner | null | undefined): string {
   if (!plan || (!plan.serverNames.length && !plan.warnings.length)) return ''
 
   const lines = ['## MCP', '']

@@ -8,7 +8,7 @@ import {
   type PiRpcEvent,
   type PiSessionStats
 } from '../../pi-rpc/process.ts'
-import type { McpInjectionPlan } from './mcp-descriptor.ts'
+import type { McpInjectionPlanner } from './mcp-descriptor.ts'
 import { maybeAuthRequiredError } from './auth-required.ts'
 import { expandSlashCommand, type FileSlashCommand } from './slash-commands.ts'
 import { toolResultToContent } from './translate/pi-tools.ts'
@@ -102,7 +102,7 @@ export class PiAcpSession {
   readonly sessionId: string
   readonly cwd: string
   readonly mcpServers: McpServer[]
-  readonly mcpInjection: McpInjectionPlan | null
+  readonly mcpInjection: McpInjectionPlanner | null
   private readonly clientCapabilities: ClientCapabilities
 
   private startupInfo: string | null = null
@@ -160,7 +160,7 @@ export class PiAcpSession {
     conn: AcpClient
     fileCommands?: FileSlashCommand[]
     autoTitle?: boolean
-    mcpInjection?: McpInjectionPlan | null
+    mcpInjection?: McpInjectionPlanner | null
     clientCapabilities?: ClientCapabilities
   }) {
     this.sessionId = opts.sessionId

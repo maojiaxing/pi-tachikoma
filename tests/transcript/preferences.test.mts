@@ -12,7 +12,7 @@ import {
 } from "../../src/transcript/preferences.ts";
 
 function settingsFixture(t: TestContext) {
-	const directory = mkdtempSync(join(tmpdir(), "cockpit-preferences-"));
+	const directory = mkdtempSync(join(tmpdir(), "tachikoma-preferences-"));
 	const cwd = join(directory, "project");
 	const project = join(cwd, ".pi", "settings.json");
 	const user = join(directory, "agent", "settings.json");
@@ -146,7 +146,7 @@ test("reload/revision invalidation refreshes independent entry caches without wa
 	invalidateSettingsRevision(fixture.host);
 	assert.equal(first.snapshot().previewLines, 5);
 	assert.equal(second.snapshot().previewLines, 5);
-	assert.equal(SETTINGS_REVISION_SYMBOL, Symbol.for("pi.cockpit.settingsRevision"));
+	assert.equal(SETTINGS_REVISION_SYMBOL, Symbol.for("pi.tachikoma.settingsRevision"));
 });
 
 test("source changes discovered by one expired cache invalidate a different entry's still-hot cache", (t) => {
@@ -236,7 +236,7 @@ test("all M1 leaf modules import cold without timers, input/exit hooks, or revis
 	const root = new URL("../../src/transcript/", import.meta.url).href;
 	const output = execFileSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", `
 const before = { input: process.stdin.listenerCount("data"), exit: process.listenerCount("exit") };
-const revisionKey = Symbol.for("pi.cockpit.settingsRevision");
+const revisionKey = Symbol.for("pi.tachikoma.settingsRevision");
 const revision = globalThis[revisionKey];
 let timers = 0;
 const timeout = globalThis.setTimeout;

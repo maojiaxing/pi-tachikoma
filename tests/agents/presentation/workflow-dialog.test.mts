@@ -184,7 +184,7 @@ test("WF-07: historical runs remain readable and hints never advertise missing a
 
 test("WF-02/06: dialog Activity pairs calls/results and separate Outcome/Workspace keep structured output pristine", () => {
 	const outcome = { answer: "safe" };
-	const run = record([agent(7, { state: "completed", result: outcome, worktree: { repository: "C:/项目 dir", path: "C:/项目 dir/工作 副本", branch: "cockpit/change", baseCommit: "base", state: "retained" } })]);
+	const run = record([agent(7, { state: "completed", result: outcome, worktree: { repository: "C:/项目 dir", path: "C:/项目 dir/工作 副本", branch: "tachikoma/change", baseCommit: "base", state: "retained" } })]);
 	let value = press(input(run), ENTER, RIGHT);
 	value = { ...value, bodyRows: 60, width: 150, transcript: ready({ activity: [{ kind: "tool", head: "read(src/auth.ts)", toolName: "read", toolCallId: "call-1", body: ["auth result"], settled: true, truncated: false }], activityCount: 1, toolCallCount: 1 }) };
 	const text = plain(value).join("\n");
@@ -211,7 +211,7 @@ test("WF-09: component renders do no suite/transcript/Git I/O; refreshes cache a
 	t.mock.timers.enable({ apis: ["setInterval", "Date"], now: 73000 });
 	let reads = 0, inspections = 0, renders = 0;
 	const source: TranscriptSource = { refresh: async () => { reads++; return ready(); }, snapshot: () => ready() };
-	const run = record([agent(7, { state: "running", transcriptFile: "/fixture/a.jsonl", worktree: { path: "/fixture/worktree", repository: "/fixture", branch: "cockpit/test", baseCommit: "base", state: "active" } })]);
+	const run = record([agent(7, { state: "running", transcriptFile: "/fixture/a.jsonl", worktree: { path: "/fixture/worktree", repository: "/fixture", branch: "tachikoma/test", baseCommit: "base", state: "active" } })]);
 	const f = fixture([run], true, new Map([[7, source]]));
 	const dialog = new WorkflowDialog({ suite: f.suite, runId: run.id, theme, actions: { openConversation() {} }, onClose() {}, terminalRows: () => 40,
 		requestRender: () => { renders++; }, inspectWorkspace: async (worktree) => { inspections++; return { ...("recordState" in worktree ? worktree : { path: worktree.path, repository: worktree.repository, branch: worktree.branch, baseRef: worktree.baseCommit, recordState: worktree.state }), availability: "available", changeSummary: "dirty", dirtyCount: 2 }; } });

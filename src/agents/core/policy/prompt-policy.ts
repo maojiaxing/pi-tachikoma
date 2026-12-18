@@ -12,6 +12,6 @@ export function applyAgentPrompt(options: NormalizedBuildSystemPromptOptions, po
 		if (!skill) throw new Error(`Agent skill "${name}" was not found among Pi's loaded skills.`);
 		return `Skill ${name} (base directory: ${skill.baseDir})\n${readFileSync(skill.filePath, "utf8")}`;
 	});
-	if (bodies.length) options.sections.pi_cockpit_preloaded_skills = bodies.join("\n\n");
+	if (bodies.length) options.sections.pi_tachikoma_preloaded_skills = bodies.join("\n\n");
 	if (policy.forkSystemPrompt) options.forceSystemPrompt = [policy.forkSystemPrompt, AGENT_NOTICE, policy.instructions, ...bodies].filter(Boolean).join("\n\n");
 }

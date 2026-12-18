@@ -78,7 +78,7 @@ export interface PreferencesSnapshot {
 
 export const SETTINGS_CACHE_TTL_MS = 5_000;
 /** The only cross-entry state: a revision, not a session, cache, listener, or timer. */
-export const SETTINGS_REVISION_SYMBOL = Symbol.for("pi.cockpit.settingsRevision");
+export const SETTINGS_REVISION_SYMBOL = Symbol.for("pi.tachikoma.settingsRevision");
 export type SettingsRevisionHost = { [key: symbol]: unknown };
 export type PersistedSettingsKey = "extraToolOutputExpanded" | "terminalThemePrevious";
 

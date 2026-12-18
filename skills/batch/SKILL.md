@@ -24,7 +24,7 @@ Fewer than 5 independent units means the change is too small or too entangled fo
 
 Done when every affected file from step 1 belongs to exactly one unit.
 
-## 3. Plan and wait
+## 3. Planner and wait
 
 Present the plan: a numbered list of units, each with its files and its verification command, then the conventions every unit follows. End your turn there. Launching waits for the user's approval; apply the changes they ask for and present the plan again.
 

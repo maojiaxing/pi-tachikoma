@@ -1,4 +1,4 @@
-# pi-cockpit 对话 UI、Spinner、Worktree 与 Workflow UI 迁移设计
+# pi-tachikoma 对话 UI、Spinner、Worktree 与 Workflow UI 迁移设计
 
 状态：**开发分支已实施，自动回归与双版本 CLI/PTY 已通过，未改线上安装。** 本文描述目标行为、模块接口和兼容取舍；实际进度见[迁移计划](ui-migration-plan.md)，来源见[源码证据](ui-migration-evidence.md)，运行结果及未验收的平台见[终端](ui-migration-terminal-verification.md)、[Workflow](ui-migration-workflow-verification.md)与[真实 CLI/PTY](ui-migration-pty.md)记录。
 
@@ -54,7 +54,7 @@ extensions/
   transcript.ts            消息、工具、diff、主题与终端交互
   spinner.ts                活动状态；允许独立加载
 src/
-  presentation.ts           装配对话 UI 与 cockpit 工具展示策略
+  presentation.ts           装配对话 UI 与 tachikoma 工具展示策略
   transcript/
     register.ts             注册工具、展开快捷键、生命周期
     session.ts              当前 TUI 会话的状态和资源所有权
@@ -176,10 +176,10 @@ Pi 1.6.1 已有 `registerToolRenderer`，可以按工具名选择 renderer，且
 
 | 工具 | 显示所有者 | 协作规则 |
 | --- | --- | --- |
-| `Agent` | cockpit 的 Agent 语义适配，使用统一工具行风格 | 直接理解本项目状态/统计，兼容上游历史形状 |
+| `Agent` | tachikoma 的 Agent 语义适配，使用统一工具行风格 | 直接理解本项目状态/统计，兼容上游历史形状 |
 | `Workflow` | workflow 卡片 | 通用工具渲染器委托，不当成普通结果文本、不并入普通工具组 |
 | Enter/ExitWorktree | worktree 结果展示 | 显示实际工作区与会话切换结果 |
-| 其余 cockpit 控制工具 | 通用工具样式或明确注册的卡片 | 遵循显式的展示策略 |
+| 其余 tachikoma 控制工具 | 通用工具样式或明确注册的卡片 | 遵循显式的展示策略 |
 | 普通自定义/MCP/OpenAI 风格工具 | 迁入的通用样式 | 保留上游接管范围与摘要行为 |
 
 渲染 resolver 是按扩展加载顺序组成的链。设计必须让每个工具只有一个明确的语义所有者：通用层对专用工具调用 `next()`；Agent 默认卡片可以委托到已注册的统一展示，否则提供 fallback。两种入口加载顺序都要验证。
@@ -221,7 +221,7 @@ Spinner 拆成活动状态归并、token 计数/插值、文案与主题、Pi �
 
 ```text
 Workspace
-  Branch   cockpit/refactor-7c82a210
+  Branch   tachikoma/refactor-7c82a210
   Path     C:\project\.pi\worktrees\refactor-7c82a210
   State    Retained · uncommitted changes
 ```
@@ -242,7 +242,7 @@ Workspace
 Workflow  review-changes                         3/7 agents · 1m12s
 Review changed files and verify findings
 ╭ Phases ─────────────┬ Verify · 1 agent ───────────────────────╮
-│ ✔ Review      3/3   │ ⟳ verify:auth.ts · Explore              │
+│ ✔ Review      3/3   │ ⟳ verify:auth.ts · Explorer              │
 │ ❯ Verify      0/1   │   4 tools · 8.2k tokens · 21s            │
 │   Report      0/0   │                                        │
 ╰────────────────────┴────────────────────────────────────────╯
@@ -316,7 +316,7 @@ Review changed files and verify findings
 ### 数据与依赖
 
 - 已写入结果的 `fileEdits`、`_type`、`preview`、`editLine` 等继续可读；历史 diff 从保存结果恢复，不能依赖文件现在仍存在。
-- 已有 cockpit worktree/session custom entry、Agent/Workflow 通知类型、运行 ID、journal 路径不重命名。
+- 已有 tachikoma worktree/session custom entry、Agent/Workflow 通知类型、运行 ID、journal 路径不重命名。
 - 首轮依赖按上游 lock 固定：`diff@9.0.0`、`@shikijs/cli@4.0.2`、相匹配的 Shiki 类型。当前已安装包中的 Shiki 是 4.5.0，应另作环境矩阵，不能误当上游 lock。
 - `shiki` 若保留直接 type import，就显式声明相应直接依赖，避免靠 npm 提升；高亮仍按需加载并有失败降级。
 - 不为 UI 导入 pi-subagents 的 `croner`、`nanoid` 或整套 devDependencies；继续使用当前 Pi、typebox 和现有测试框架。

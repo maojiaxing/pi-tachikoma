@@ -13,7 +13,7 @@ test("Workflow fans out real SDK agents and resume reuses every successful resul
 	assert.equal(launched.isError, false);
 	const details = launched.details as { runId: string; transcriptDir: string; status: string };
 	assert.equal(details.status, "async_launched");
-	await waitFor(() => fixture.session.messages.some((m) => m.role === "custom" && m.customType === "pi-cockpit:workflow-result"), "workflow result", 30000);
+	await waitFor(() => fixture.session.messages.some((m) => m.role === "custom" && m.customType === "pi-tachikoma:workflow-result"), "workflow result", 30000);
 	const record = JSON.parse(readFileSync(join(details.transcriptDir, "run.json"), "utf8"));
 	assert.equal(record.state, "completed");
 	assert.equal(record.agents.length, 4);
@@ -22,7 +22,7 @@ test("Workflow fans out real SDK agents and resume reuses every successful resul
 	await fixture.call({ name: "Workflow", parameters: { script: header + 'phase("Audit"); const findings=await parallel(args, item=>agent("AUDIT "+item)); await agent("SUMMARIZE "+JSON.stringify(findings));', args: ["a", "b", "c"], resumeFromRunId: details.runId } });
 	const resumed = fixture.toolResults("Workflow").at(-1)!;
 	assert.equal(resumed.isError, false);
-	await waitFor(() => fixture.session.messages.filter((m) => m.role === "custom" && m.customType === "pi-cockpit:workflow-result").length === 2, "resumed workflow result", 10000);
+	await waitFor(() => fixture.session.messages.filter((m) => m.role === "custom" && m.customType === "pi-tachikoma:workflow-result").length === 2, "resumed workflow result", 10000);
 	assert.equal(fixture.agentRequests.length, count);
 	assert.deepEqual(fixture.extensionErrors, []);
 });
@@ -35,7 +35,7 @@ test("a workflow structured result must come from the validated StructuredOutput
 	const launched = fixture.toolResults("Workflow").at(-1)!;
 	assert.equal(launched.isError, false);
 	const details = launched.details as { transcriptDir: string };
-	await waitFor(() => fixture.session.messages.some((m) => m.role === "custom" && m.customType === "pi-cockpit:workflow-result"), "structured result", 30000);
+	await waitFor(() => fixture.session.messages.some((m) => m.role === "custom" && m.customType === "pi-tachikoma:workflow-result"), "structured result", 30000);
 	const record = JSON.parse(readFileSync(join(details.transcriptDir, "run.json"), "utf8"));
 	assert.equal(record.state, "completed");
 	assert.deepEqual(record.result, { ok: true, routes: 3 });
@@ -72,7 +72,7 @@ test("Workflow keeps its live agent across reload and TaskStop waits for cancell
 });
 
 test("Workflow environment disable does not register the orchestration tool", async (t) => {
- const fixture=await createSuiteFixture(t,{environment:{PI_COCKPIT_DISABLE_WORKFLOWS:"1"}});
+ const fixture=await createSuiteFixture(t,{environment:{PI_TACHIKOMA_DISABLE_WORKFLOWS:"1"}});
  assert.ok(!fixture.activeTools().includes("Workflow"));
 });
 
@@ -84,13 +84,13 @@ test("later workflow stages rebind to the new suite after reload", async (t) => 
  await fixture.session.reload();
  fixture.releaseWaiting();
  await waitFor(()=>fixture.agentRequests.some(r=>r.userTexts.includes("SECOND_STAGE")),"second stage uses reloaded suite",15000);
- await waitFor(()=>fixture.session.messages.some(m=>m.role==="custom"&&m.customType==="pi-cockpit:workflow-result"),"reloaded workflow result",10000);
+ await waitFor(()=>fixture.session.messages.some(m=>m.role==="custom"&&m.customType==="pi-tachikoma:workflow-result"),"reloaded workflow result",10000);
  assert.deepEqual(fixture.extensionErrors,[]);
 });
 
 
 test("Workflow Pi settings disable excludes the tool without widening other tools", async (t)=>{
- const fixture=await createSuiteFixture(t,{settings:{cockpit:{workflows:{enabled:false}}},tools:["read","Workflow"]});
+ const fixture=await createSuiteFixture(t,{settings:{tachikoma:{workflows:{enabled:false}}},tools:["read","Workflow"]});
  assert.deepEqual(fixture.activeTools(),["read"]);
 });
 
@@ -99,11 +99,11 @@ test("disabling new workflows during reload still lets an existing run finish", 
  const fixture=await createSuiteFixture(t);
  await fixture.call({name:"Workflow",parameters:{script:header+'await agent("WAIT first-stage"); await agent("AFTER_DISABLE");'}});
  await waitFor(()=>fixture.agentRequests.length===1,"running before disable");
- process.env.PI_COCKPIT_DISABLE_WORKFLOWS="1";
+ process.env.PI_TACHIKOMA_DISABLE_WORKFLOWS="1";
  await fixture.session.reload();
  assert.ok(!fixture.activeTools().includes("Workflow"));
  fixture.releaseWaiting();
  await waitFor(()=>fixture.agentRequests.some(r=>r.userTexts.includes("AFTER_DISABLE")),"existing run continues",30000);
- await waitFor(()=>fixture.session.messages.some(m=>m.role==="custom"&&m.customType==="pi-cockpit:workflow-result"),"disabled reload result",10000);
+ await waitFor(()=>fixture.session.messages.some(m=>m.role==="custom"&&m.customType==="pi-tachikoma:workflow-result"),"disabled reload result",10000);
  assert.deepEqual(fixture.extensionErrors,[]);
 });
