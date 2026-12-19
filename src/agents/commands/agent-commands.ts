@@ -1,8 +1,10 @@
 /** Slash commands of the agent suite, named as in Claude Code. */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { AgentDefinition } from "../core/policy/definitions.ts";
 import type { AgentSuite } from "../suite.ts";
 
 const SOURCE_LABELS = { builtin: "built-in", user: "user (~/.pi/agent/agents)", project: "project (.pi/agents)", cli: "this session (--agents)" };
+const sourceLabel = (definition: AgentDefinition): string => definition.source === "project" && definition.sourceDir ? `project (${definition.sourceDir})` : SOURCE_LABELS[definition.source];
 const SEPARATOR = "  ·  ";
 /** A titled, counted list, laid out as Claude Code's /list-agents prints one. */
 const listing = (title: string, rows: string[]): string => `${title} (${rows.length}):\n${rows.map((row) => `  ${row}`).join("\n")}`;
@@ -15,11 +17,12 @@ export function registerAgentCommands(extensionApi: ExtensionAPI, suite: AgentSu
 	extensionApi.registerCommand("agents", {
 		description: "List available agent types and where each is defined",
 		handler: async (_arguments, context) => {
-			const rows = suite.definitions(context).map((definition) => `${definition.name}${SEPARATOR}${SOURCE_LABELS[definition.source]}\n    ${definition.description || "(no description)"}`);
+			const rows = suite.definitions(context).map((definition) => `${definition.name}${SEPARATOR}${sourceLabel(definition)}\n    ${definition.description || "(no description)"}`);
 			context.ui.notify([
 				listing("Agent types", rows), "",
 				"Ask Pi to create or update agent types for you, or edit the files directly:",
 				"  • .pi/agents/          (this project, when trusted)",
+				"  • .agents/bots/        (this project, when trusted)",
 				"  • ~/.pi/agent/agents/  (all projects)",
 			].join("\n"), "info");
 		},

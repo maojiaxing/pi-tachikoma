@@ -1,4 +1,4 @@
-/** Agent definitions from the global agent directory, the trusted project's .pi/agents and `--agents`. */
+/** Agent definitions from the global agent directory, the trusted project's .pi/agents and .agents/bots, and `--agents`. */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { getAgentDir, parseFrontmatter, type ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -8,6 +8,8 @@ import { parseMcpServers, type McpServerEntry } from "../mcp/access.ts";
 
 export interface AgentDefinition {
 	name: string; description: string; body: string; hidden: boolean; source: DefinitionSource;
+	/** Project-level directory the definition came from, for the `/agents` source label. */
+	sourceDir?: string;
 	model?: string; thinking?: string; tools?: string[]; disallowedTools?: string[]; cwd?: string;
 	maxTurns?: number; background?: boolean; color?: string;
 	isolation?: "worktree"; skills?: string[]; omitContextFiles?: boolean;
@@ -33,7 +35,7 @@ function nameList(value: unknown): string[] | undefined {
 }
 
 /** One definition from its fields, spelled as in a definition file's frontmatter, and its body. */
-function definitionFrom(name: string, fields: Record<string, unknown>, body: string, source: DefinitionSource): AgentDefinition {
+function definitionFrom(name: string, fields: Record<string, unknown>, body: string, source: DefinitionSource, sourceDir?: string): AgentDefinition {
 	const effort = typeof fields.effort === "string" ? fields.effort : fields.thinking;
 	let mcpServers: McpServerEntry[] | undefined;
 	let mcpServersError: string | undefined;
@@ -42,7 +44,7 @@ function definitionFrom(name: string, fields: Record<string, unknown>, body: str
 		catch (error) { mcpServersError = error instanceof Error ? error.message : String(error); }
 	}
 	return {
-		name, body, source, description: typeof fields.description === "string" ? fields.description : "",
+		name, body, source, sourceDir, description: typeof fields.description === "string" ? fields.description : "",
 		mcpServers, mcpServersError,
 		hidden: fields["disable-model-invocation"] === true,
 		model: typeof fields.model === "string" ? fields.model : undefined,
@@ -63,16 +65,19 @@ function definitionFrom(name: string, fields: Record<string, unknown>, body: str
 /** Definitions written as files. The project's definition replaces a user definition of the same name. */
 export function discoverDefinitions(context: ExtensionContext): AgentDefinition[] {
 	const definitions = new Map<string, AgentDefinition>();
-	const directories: Array<[string, DefinitionSource]> = [[join(getAgentDir(), "agents"), "user"]];
-	if (context.isProjectTrusted()) directories.push([join(context.cwd, ".pi", "agents"), "project"]);
-	for (const [directory, source] of directories) {
+	const directories: Array<[string, DefinitionSource, string?]> = [[join(getAgentDir(), "agents"), "user"]];
+	if (context.isProjectTrusted()) directories.push(
+		[join(context.cwd, ".pi", "agents"), "project", ".pi/agents"],
+		[join(context.cwd, ".agents", "bots"), "project", ".agents/bots"],
+	);
+	for (const [directory, source, sourceDir] of directories) {
 		if (!existsSync(directory)) continue;
 		for (const filename of readdirSync(directory).filter((name) => name.endsWith(".md"))) {
 			try {
 				const { frontmatter, body } = parseFrontmatter(readFileSync(join(directory, filename), "utf8"));
 				const name = typeof frontmatter.name === "string" ? frontmatter.name : filename.slice(0, -3);
 				if (!NAME.test(name)) continue;
-				definitions.set(name, definitionFrom(name, frontmatter, body, source));
+				definitions.set(name, definitionFrom(name, frontmatter, body, source, sourceDir));
 			} catch { /* One unreadable or malformed file must not break agent discovery. */ }
 		}
 	}

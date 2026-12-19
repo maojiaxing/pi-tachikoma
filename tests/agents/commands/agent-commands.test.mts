@@ -22,7 +22,7 @@ test("/agents lists built-in and user agent types with where each comes from", a
 	assert.match(output, /^  Explorer  ·  user \(~\/\.pi\/agent\/agents\)\n    A cheaper explorer$/m, "a user file named like a built-in type replaces it");
 	assert.equal(output.match(/^  Explorer  ·  /gm)?.length, 1);
 	assert.doesNotMatch(output, /internal  ·/, "types that disable model invocation are not offered");
-	assert.match(output, /\n\nAsk Pi to create or update agent types for you, or edit the files directly:\n  • \.pi\/agents\/ +\(this project, when trusted\)\n  • ~\/\.pi\/agent\/agents\/ +\(all projects\)$/);
+	assert.match(output, /\n\nAsk Pi to create or update agent types for you, or edit the files directly:\n  • \.pi\/agents\/ +\(this project, when trusted\)\n  • \.agents\/bots\/ +\(this project, when trusted\)\n  • ~\/\.pi\/agent\/agents\/ +\(all projects\)$/);
 	assert.equal(fixture.agentRequests.length, 0, "a command does not start a model turn");
 });
 
@@ -43,6 +43,26 @@ for (const projectTrusted of [true, false]) {
 		}
 		assert.equal(output.match(/^  reviewer  ·  /gm)?.length, 1);
 		await fixture.call({ name: "Agent", parameters: { description: "x", prompt: "y", subagent_type: "project-only", run_in_background: false } });
+		assert.equal(fixture.toolResults("Agent")[0].isError, !projectTrusted, "the Agent tool offers exactly the types that /agents lists");
+	});
+}
+
+for (const projectTrusted of [true, false]) {
+	test(`project .agents/bots definitions follow Pi's own trust decision and override .pi/agents: ${projectTrusted ? "trusted" : "not trusted"}`, async (testContext) => {
+		const fixture = await createSuiteFixture(testContext, { projectTrusted });
+		defineAgent(join(fixture.harness.directory, ".pi", "agents"), "shared", ["description: From .pi/agents"]);
+		defineAgent(join(fixture.harness.directory, ".agents", "bots"), "shared", ["description: From .agents/bots"]);
+		defineAgent(join(fixture.harness.directory, ".agents", "bots"), "bots-only", ["description: Defined in .agents/bots"]);
+		const output = await fixture.command("/agents");
+		if (projectTrusted) {
+			assert.match(output, /^  shared  ·  project \(\.agents\/bots\)\n    From \.agents\/bots$/m);
+			assert.match(output, /^  bots-only  ·  project \(\.agents\/bots\)\n    Defined in \.agents\/bots$/m);
+			assert.doesNotMatch(output, /project \(\.pi\/agents\)/);
+		} else {
+			assert.doesNotMatch(output, /bots-only/);
+			assert.doesNotMatch(output, /shared/);
+		}
+		await fixture.call({ name: "Agent", parameters: { description: "x", prompt: "y", subagent_type: "bots-only", run_in_background: false } });
 		assert.equal(fixture.toolResults("Agent")[0].isError, !projectTrusted, "the Agent tool offers exactly the types that /agents lists");
 	});
 }

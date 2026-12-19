@@ -7,6 +7,7 @@ import { createAgentExecutor } from "./runtime/executor.ts";
 import { registerConversationCards } from "./presentation/conversation-cards.ts";
 import { createAgentPresenter } from "./presentation/presenter.ts";
 import { registerAgentCommands } from "./commands/agent-commands.ts";
+import { registerAgentMentions } from "./commands/agent-mentions.ts";
 import type {
 	AgentExecutor, McpAccess, McpSessionSnapshot, AgentMessage, AgentOutcome, AgentPresenter, AgentRecord, AgentSpec, ChildAgentBinding, SpawnRequest, SpawnResult, TeamContent, TeamContext, SuiteActions, SuiteSnapshot, ViewTarget,
 } from "./contracts.ts";
@@ -645,6 +646,7 @@ export function registerAgentSuite(extensionApi: ExtensionAPI, settings: AgentSe
 	registerTaskStopTool(extensionApi, suite, workflows);
 	registerListAgentsTool(extensionApi, suite);
 	registerAgentCommands(extensionApi, suite);
+	if (!origin) registerAgentMentions(extensionApi, suite);
 	if (!origin) registerWorktreeTools(extensionApi);
 	if (!origin) registerBatchCommand(extensionApi);
 	// Last, so its session_start handler sees the tools the handlers above activate.

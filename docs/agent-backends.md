@@ -33,7 +33,9 @@ pi-tachikoma 自带 agent 运行时。所有环境使用 `Agent`、`SendMessage`
 
 后台结果自动唤醒父会话，每次运行仅送达一次。Pi 在一次运行结束前最后查看一次消息队列，之后入队的消息要到用户下一次输入才会被处理；因此从运行的最后一轮到运行结算（或继续）之间到达的结果、teammate 通知和 workflow 结果先由 `domain/parent-wake.ts` 暂存，结算后立刻送出。无 UI 的 print 会话默认等待结果；定义明确要求后台时仍遵守定义。`run_in_background: false` 可显式等待。结果正文最多 16 KB，完整输出另存文件。用户在界面里停止的 agent 不会被模型发消息自动恢复；用户本人可以继续它。
 
-内置类型为 `Generalist`、`Explorer`、`Planner`。定义来自 `~/.pi/agent/agents/*.md`、Pi 判定受信任项目的 `.pi/agents/*.md` 和本次会话的 `--agents`；同名时 `--agents` 覆盖项目，项目覆盖用户，用户覆盖内置。定义支持 `tools`、`disallowedTools`、`model`、`effort`、`maxTurns`、`background`、`color`、`initialPrompt` 等字段。`disable-model-invocation: true` 的定义不提供给模型。
+内置类型为 `Generalist`、`Explorer`、`Planner`。定义来自 `~/.pi/agent/agents/*.md`、Pi 判定受信任项目的 `.pi/agents/*.md` 与 `.agents/bots/*.md`，以及本次会话的 `--agents`；同名时 `--agents` 覆盖项目，项目内 `.agents/bots` 覆盖 `.pi/agents`，项目覆盖用户，用户覆盖内置。定义支持 `tools`、`disallowedTools`、`model`、`effort`、`maxTurns`、`background`、`color`、`initialPrompt` 等字段。`disable-model-invocation: true` 的定义不提供给模型。
+
+在终端输入框里输入 `@` 会在 Pi 的文件补全旁列出可用的 agent 类型；提交含 `@Name`（或 Claude Code 写法 `@agent-Name`）的交互提示时，发给模型的文本会附加一句要求它调用 `Agent` 工具启动该类型。`@path` 仍是 Pi 的文件引用，未知名字、邮箱和隐藏类型（`disable-model-invocation: true`）不改写；非交互输入、斜杠命令或会话未启用 `Agent` 工具时也不改写。用户仍可用 `/subtask` 直接分叉；对话流里的 `@name` 只是名字展示。
 
 工具名匹配大小写不敏感，并接受常见 Claude Code 工具名到 Pi 工具名的对应。模型可用 `inherit`、精确的 `provider/model-id` 或 `tachikoma.agents.modelAliases` 中的别名。没有自动换模型或失败重试。
 
