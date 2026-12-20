@@ -9,16 +9,26 @@ function fixture() {
 	class Editor {
 		padding = 1;
 		paddingWrites = 0;
+		history: string[] = [];
 		getText() { return "draft"; }
 		setText(_text: string) {}
 		handleInput(_data: string) {}
 		invalidate() {}
+		addToHistory(text: string) {
+			const trimmed = text.trim();
+			if (!trimmed) return;
+			const existing = this.history.indexOf(trimmed);
+			if (existing !== -1) this.history.splice(existing, 1);
+			this.history.unshift(trimmed);
+			if (this.history.length > 100) this.history.pop();
+		}
 		getPaddingX() { return this.padding; }
 		setPaddingX(value: number) { this.paddingWrites++; this.padding = value; }
 		render(_width: number): readonly string[] { return Object.freeze(["border", " ".repeat(this.padding) + this.getText()]); }
 	}
-	const editor = new Editor();
+	let editor = new Editor();
 	const original: Factory = () => editor;
+	const tui = { requestRender() { repaints++; } };
 	let selected: Factory | undefined = original;
 	let selections = 0;
 	let repaints = 0;
@@ -28,9 +38,10 @@ function fixture() {
 	};
 	return {
 		editor, original, ui, selections: () => selections, repaints: () => repaints,
+		replaceEditor() { editor = new Editor(); },
 		mount() {
 			assert.ok(selected);
-			return selected({ requestRender() { repaints++; } } as Parameters<Factory>[0], {} as Parameters<Factory>[1], {} as Parameters<Factory>[2]);
+			return selected(tui as Parameters<Factory>[0], {} as Parameters<Factory>[1], {} as Parameters<Factory>[2]);
 		},
 	};
 }
@@ -61,6 +72,24 @@ test("overlapping root bindings share one factory; disposing either first preser
 		a.refresh(BLUE); b.refresh(BLUE);
 		assert.equal(f.repaints(), count);
 	}
+});
+test("prompt history survives editor rebuilds on the same terminal UI", () => {
+	const f = fixture();
+	const first = bindPromptEditor(f.ui, BLUE);
+	const editor = f.mount();
+	editor.addToHistory!("older");
+	editor.addToHistory!("newer");
+	first.dispose();
+	f.replaceEditor();
+	const second = bindPromptEditor(f.ui, GREEN);
+	try {
+		const rebuilt = f.mount();
+		assert.notEqual(rebuilt, editor);
+		assert.deepEqual((rebuilt as unknown as { history: string[] }).history, ["newer", "older"]);
+		rebuilt.addToHistory!("latest");
+		assert.deepEqual((rebuilt as unknown as { history: string[] }).history, ["latest", "newer", "older"]);
+	} finally { second.dispose(); }
+	assert.equal(Object.hasOwn(f.mount(), "addToHistory"), false);
 });
 test("Pi can reapply padding after construction; render is read-only and disposal restores its last request", () => {
 	const f = fixture();

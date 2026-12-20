@@ -6,16 +6,44 @@ import { replaceInstanceMember } from "./instance-method.ts";
 
 type EditorUI = Pick<ExtensionContext["ui"], "getEditorComponent" | "setEditorComponent">;
 type Factory = NonNullable<ReturnType<EditorUI["getEditorComponent"]>>;
-type MountedEditor = EditorComponent & { getPaddingX?(): number };
+type MountedEditor = EditorComponent & { getPaddingX?(): number; addToHistory?(text: string): void };
 export interface PromptEditorBinding { refresh(color: string): void; dispose(): void; }
 const FACTORY = Symbol.for("pi.tachikoma.prompt-editor-factory.v1");
+const HISTORY = Symbol.for("pi.tachikoma.prompt-editor-history.v1");
+const shared = globalThis as typeof globalThis & { [HISTORY]?: WeakMap<object, string[]> };
 const inactive: PromptEditorBinding = { refresh() {}, dispose() {} };
 
 type Mounted = (tui: Parameters<Factory>[0]) => void;
 
-function decorate(editor: MountedEditor, colors: { current: string }): () => void {
+function promptHistory(tui: object): string[] {
+	const histories = shared[HISTORY] ??= new WeakMap();
+	let history = histories.get(tui);
+	if (!history) { history = []; histories.set(tui, history); }
+	return history;
+}
+
+function remember(history: string[], text: string): void {
+	const trimmed = text.trim();
+	if (!trimmed) return;
+	const existing = history.indexOf(trimmed);
+	if (existing !== -1) history.splice(existing, 1);
+	history.push(trimmed);
+	if (history.length > 100) history.shift();
+}
+
+function decorate(editor: MountedEditor, colors: { current: string }, history: string[]): () => void {
 	if (Reflect.get(editor, PROMPT_MARKER_EDITOR_MARKER) || typeof editor.render !== "function") return () => {};
 	let active = true;
+	const addToHistory = editor.addToHistory;
+	let restoreHistory: (() => boolean) | undefined;
+	if (typeof addToHistory === "function") {
+		for (const text of history) addToHistory.call(editor, text);
+		// Pi rebuilds the editor on session replacement; replay captured prompts so Up/Down keep working.
+		restoreHistory = replaceInstanceMember(editor, "addToHistory", function (this: MountedEditor, text: string) {
+			addToHistory.call(this, text);
+			if (active) remember(history, text);
+		});
+	}
 	const render = editor.render;
 	const restoreRender = replaceInstanceMember(editor, "render", function (this: MountedEditor, width: number) {
 		const lines = render.call(this, width);
@@ -24,7 +52,7 @@ function decorate(editor: MountedEditor, colors: { current: string }): () => voi
 		result[1] = markUserPromptLine(result[1], false, colors.current);
 		return result;
 	});
-	if (!restoreRender) return () => {};
+	if (!restoreRender) { restoreHistory?.(); return () => {}; }
 	const set = editor.setPaddingX;
 	let requested: number | undefined;
 	let restorePad: (() => boolean) | undefined;
@@ -42,6 +70,7 @@ function decorate(editor: MountedEditor, colors: { current: string }): () => voi
 		if (!active) return;
 		active = false;
 		restoreRender();
+		restoreHistory?.();
 		// Don't change padding if another extension took over the setter or the value.
 		if (restorePad?.() && requested !== undefined && requested < 3 && editor.getPaddingX?.() === 3) set?.call(editor, requested);
 	};
@@ -58,7 +87,7 @@ function install(ui: EditorUI, previous: Factory | undefined, color: string, mou
 		const editor = previous ? previous(tui, theme, keybindings) : new CustomEditor(tui, theme, keybindings, { embedWorkingStatus: true });
 		if (target) {
 			releaseEditor?.();
-			releaseEditor = decorate(editor, colors);
+			releaseEditor = decorate(editor, colors, promptHistory(tui));
 			screen = tui;
 			for (const lease of owners) lease.mounted?.(tui);
 		}
