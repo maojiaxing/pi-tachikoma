@@ -1,4 +1,4 @@
-import type { AgentEvent, ToolCallContent, ToolCallLocation, ToolCallTerminal, ToolKind } from '../events.ts'
+import type { AgentEvent, Meta, ToolCallContent, ToolCallLocation, ToolCallTerminal, ToolKind } from '../events.ts'
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { isAbsolute, resolve as resolvePath } from 'node:path'
@@ -8,6 +8,67 @@ import { toolResultToContent, toolResultToText } from './pi-tools.ts'
 type ToolExecutionEvent = Record<string, unknown>
 
 type StreamedToolCall = { id?: unknown; name?: unknown; arguments?: unknown; partialArgs?: unknown }
+
+export type SubagentToolDetails = {
+  agentId: string
+  sessionFile?: string
+  outputFile?: string
+  status?: string
+  resumed?: boolean
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** Child session id is encoded in pi's `<timestamp>_<sessionId>.jsonl` transcript filename. */
+export function subagentSessionIdFromFile(file: string | undefined): string | undefined {
+  if (!file) return undefined
+  const base = file.replace(/^.*[\\/]/, '').replace(/\.jsonl$/i, '')
+  const separator = base.indexOf('_')
+  const id = separator >= 0 && separator + 1 < base.length ? base.slice(separator + 1) : base
+  return id || undefined
+}
+
+/** Reads the stable subagent identity that the Agent tool puts in its result `details`. */
+export function subagentDetailsFromResult(value: unknown): SubagentToolDetails | null {
+  const outer = isRecord(value) ? value : undefined
+  const details = outer && isRecord(outer.details) ? outer.details : undefined
+  if (!details) return null
+  const legacyAgentId = typeof details.outputFile === 'string'
+    ? details.outputFile.replace(/^.*[\\/]/, '').match(/^agent-([a-f0-9]{8})\.output\.md$/)?.[1]
+    : undefined
+  const agentId = typeof details.agentId === 'string' && details.agentId.trim() ? details.agentId.trim() : legacyAgentId
+  if (!agentId) return null
+  const string = (key: string): string | undefined => {
+    const item = details[key]
+    return typeof item === 'string' && item.trim() ? item : undefined
+  }
+  return {
+    agentId,
+    sessionFile: string('sessionFile'),
+    outputFile: string('outputFile'),
+    status: string('status'),
+    resumed: details.resumed === true
+  }
+}
+
+/** Parent-scope metadata. Never include `parentToolCallId` here or the parent tool call becomes scoped. */
+export function parentSubagentMeta(agentId: string, sessionId: string): Meta {
+  return { subagent: { agentId, sessionId } }
+}
+
+/** Child-scope metadata: both Sheepcote's legacy pointers and its standard subagent pointer. */
+export function childSubagentMeta(parentToolCallId: string, agentId: string, sessionId: string): Meta {
+  return { parentToolCallId, subagent: { parentToolCallId, agentId, sessionId } }
+}
+
+export function parentSubagentMetaFromResult(value: unknown): Meta | undefined {
+  const details = subagentDetailsFromResult(value)
+  if (!details) return undefined
+  const sessionId = subagentSessionIdFromFile(details.sessionFile) ?? details.agentId
+  return parentSubagentMeta(details.agentId, sessionId)
+}
 
 export function toToolKind(toolName: string): ToolKind {
   switch (toolName) {
@@ -300,11 +361,12 @@ export class ToolCallProjector {
       return
     }
 
+    const meta = parentSubagentMetaFromResult(partial)
     const output = toolResultToText(partial)
     const previous = this.toolOutputSnapshots.get(toolCallId) ?? ''
     const delta = output.startsWith(previous) ? output.slice(previous.length) : output
     this.toolOutputSnapshots.set(toolCallId, output)
-    if (delta) this.emit({ type: 'tool_call_content_chunk', toolCallId, content: { type: 'content', content: { type: 'text', text: delta } } })
+    if (delta) this.emit({ type: 'tool_call_content_chunk', toolCallId, content: { type: 'content', content: { type: 'text', text: delta } }, ...(meta ? { _meta: meta } : {}) })
 
     const content = this.fileMutationToolCallIds.has(toolCallId) ? [] : toolResultToContent(partial)
 
@@ -313,7 +375,8 @@ export class ToolCallProjector {
       toolCallId,
       status: 'in_progress',
       content: content.length ? content : undefined,
-      ...(this.fileMutationToolCallIds.has(toolCallId) ? {} : { rawOutput: partial })
+      ...(this.fileMutationToolCallIds.has(toolCallId) ? {} : { rawOutput: partial }),
+      ...(meta ? { _meta: meta } : {})
     })
   }
 
@@ -365,12 +428,14 @@ export class ToolCallProjector {
       if (resultContent.length) content = resultContent
     }
 
+    const meta = parentSubagentMetaFromResult(result)
     this.emit({
       type: 'tool_call_update',
       toolCallId,
       status: isError ? 'failed' : 'completed',
       content,
-      ...(hasStructuredDiff ? {} : { rawOutput: result })
+      ...(hasStructuredDiff ? {} : { rawOutput: result }),
+      ...(meta ? { _meta: meta } : {})
     })
 
     this.cleanupToolCall(toolCallId)

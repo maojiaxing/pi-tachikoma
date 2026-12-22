@@ -1,8 +1,8 @@
-import type { AgentEvent, ToolCallContent } from '../events.ts'
+import type { AgentEvent, Meta, ToolCallContent } from '../events.ts'
 import { customMessageUpdates } from './custom-messages.ts'
 import { normalizePiAssistantText, normalizePiMessageText, normalizePiThoughtText } from './pi-messages.ts'
 import { bashCommand, bashExitCode, bashResultText, isBashTool } from './bash.ts'
-import { toToolKind } from './tool-events.ts'
+import { parentSubagentMetaFromResult, toToolKind } from './tool-events.ts'
 
 export type ReplayOptions = {
   /** Allocates the stable ACP message id for user/assistant messages (must be
@@ -11,6 +11,10 @@ export type ReplayOptions = {
   /** Rich content projection for non-bash tool results. */
   richToolContent: (result: unknown) => ToolCallContent[]
   cwd: string
+  /** Metadata attached to every produced update (used for scoped subagent history). */
+  meta?: Meta
+  /** Overrides how a parent Agent tool result resolves its subagent metadata. */
+  subagentMeta?: (message: unknown) => Meta | undefined
 }
 
 /**
@@ -19,6 +23,15 @@ export type ReplayOptions = {
  * session.ts: bash terminals via translate/bash.ts, content via richToolContent.
  */
 export function piMessageToUpdates(message: unknown, opts: ReplayOptions): AgentEvent[] {
+  return withMeta(translatePiMessage(message, opts), opts.meta)
+}
+
+function withMeta(updates: AgentEvent[], meta: Meta | undefined): AgentEvent[] {
+  if (!meta) return updates
+  return updates.map(update => ({ ...update, _meta: meta }))
+}
+
+function translatePiMessage(message: unknown, opts: ReplayOptions): AgentEvent[] {
   const m = message as any
   const role = String(m?.role ?? '')
 
@@ -94,23 +107,26 @@ export function piMessageToUpdates(message: unknown, opts: ReplayOptions): Agent
 
     // Create a synthetic ACP tool call to render historic tool usage.
     const content = opts.richToolContent(m)
+    const subagentMeta = opts.subagentMeta?.(m) ?? parentSubagentMetaFromResult(m)
     return [
       {
         type: 'tool_call',
         toolCallId,
-        title: toolName,
+        title: toolName === 'Agent' && subagentMeta ? 'Agent: subagent' : toolName,
         name: toolName,
         kind: toToolKind(toolName),
         status,
         rawInput: null,
-        rawOutput: m
+        rawOutput: m,
+        ...(subagentMeta ? { _meta: subagentMeta } : {})
       },
       {
         type: 'tool_call_update',
         toolCallId,
         status,
         content: content.length ? content : null,
-        rawOutput: m
+        rawOutput: m,
+        ...(subagentMeta ? { _meta: subagentMeta } : {})
       }
     ]
   }

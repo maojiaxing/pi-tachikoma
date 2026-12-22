@@ -134,10 +134,11 @@ export function terminalUpdates(event: AgentEvent): SessionUpdate[] {
   if ((event.type !== 'tool_call' && event.type !== 'tool_call_update') || !event.terminal) return []
   const { cwd, data, exitCode } = event.terminal
   const terminalId = event.toolCallId
+  const meta = event._meta === undefined ? {} : { _meta: event._meta }
   const updates: SessionUpdate[] = []
-  if (cwd !== undefined) updates.push({ sessionUpdate: 'terminal_update', terminalId, cwd })
-  if (data) updates.push({ sessionUpdate: 'terminal_output_chunk', terminalId, data: Buffer.from(data).toString('base64') })
-  if (exitCode !== undefined) updates.push({ sessionUpdate: 'terminal_update', terminalId, exitStatus: { exitCode } })
+  if (cwd !== undefined) updates.push({ sessionUpdate: 'terminal_update', terminalId, cwd, ...meta })
+  if (data) updates.push({ sessionUpdate: 'terminal_output_chunk', terminalId, data: Buffer.from(data).toString('base64'), ...meta })
+  if (exitCode !== undefined) updates.push({ sessionUpdate: 'terminal_update', terminalId, exitStatus: { exitCode }, ...meta })
   return updates
 }
 
@@ -170,6 +171,7 @@ export function translateUpdate(event: AgentEvent, nextMessageId: () => string =
         case 'max_turn_requests': return { ...rest, stopReason, sessionUpdate: 'state_update' }
         case 'refusal': return { ...rest, stopReason, sessionUpdate: 'state_update' }
         case 'cancelled': return { ...rest, stopReason, sessionUpdate: 'state_update' }
+        case 'error': return { ...rest, stopReason, sessionUpdate: 'state_update' }
         default: return { ...rest, ...(stopReason === null ? { stopReason } : {}), sessionUpdate: 'state_update' }
       }
     }

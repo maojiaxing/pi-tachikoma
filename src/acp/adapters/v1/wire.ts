@@ -71,6 +71,11 @@ export function translateUpdate(event: AgentEvent): SessionUpdate | null {
     case 'plan_removed': return tagged(event)
     case 'compaction_summary_chunk': return tagged(event)
     case 'compaction_update': return tagged(event)
+    case 'tool_call_content_chunk': {
+      // Scoped subagent output has no native v1 chunk variant; surface it as a tool update instead of dropping it.
+      if (event._meta == null) return null
+      return { sessionUpdate: 'tool_call_update', toolCallId: event.toolCallId, content: [wireContent(event.content)], _meta: event._meta }
+    }
     default: return null // New core events are opt-in on the frozen v1 wire.
   }
 }

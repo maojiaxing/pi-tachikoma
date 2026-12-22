@@ -92,10 +92,14 @@ export class SessionManager {
         fileCommands: params.fileCommands ?? [],
         autoTitle: true,
         mcpInjection,
-        clientCapabilities: params.clientCapabilities
+        clientCapabilities: params.clientCapabilities,
+        sessionFile
       })
 
       this.sessions.set(sessionId, session)
+      if (mcpInjection?.degraded) {
+        session.emitMcpInjectionDegraded()
+      }
       return session
     } catch (error) {
       proc.dispose()
@@ -116,7 +120,7 @@ export class SessionManager {
    */
   getOrCreate(
     sessionId: string,
-    params: SessionCreateParams & { proc: PiRpcProcess; mcpInjection?: McpInjectionPlanner | null }
+    params: SessionCreateParams & { proc: PiRpcProcess; mcpInjection?: McpInjectionPlanner | null; sessionFile?: string | null }
   ): PiAcpSession {
     const existing = this.maybeGet(sessionId)
     if (existing) return existing
@@ -130,7 +134,8 @@ export class SessionManager {
       fileCommands: params.fileCommands ?? [],
       autoTitle: false,
       mcpInjection: params.mcpInjection,
-      clientCapabilities: params.clientCapabilities
+      clientCapabilities: params.clientCapabilities,
+      sessionFile: params.sessionFile
     })
 
     this.sessions.set(sessionId, session)

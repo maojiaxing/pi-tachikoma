@@ -17,6 +17,8 @@ import { customMessageUpdates, piNoticeUpdate } from './translate/custom-message
 import { handleExtensionUiRequest as translateExtensionUiRequest } from './extension-ui.ts'
 import { MessageIds, messageKey } from './translate/message-id.ts'
 import { normalizePiAssistantText, normalizePiThoughtText } from './translate/pi-messages.ts'
+import { SubagentBridge } from './subagent-bridge.ts'
+import { subagentDetailsFromResult } from './translate/tool-events.ts'
 
 export { toToolKind } from './translate/tool-events.ts'
 
@@ -114,6 +116,7 @@ export class PiAcpSession {
   readonly proc: PiRpcProcess
   private readonly conn: AcpClient
   private readonly fileCommands: FileSlashCommand[]
+  private readonly subagents: SubagentBridge
 
   // Used to map abort semantics to ACP stopReason.
   // Applies to the currently running turn.
@@ -162,6 +165,7 @@ export class PiAcpSession {
     autoTitle?: boolean
     mcpInjection?: McpInjectionPlanner | null
     clientCapabilities?: ClientCapabilities
+    sessionFile?: string | null
   }) {
     this.sessionId = opts.sessionId
     this.cwd = opts.cwd
@@ -173,6 +177,16 @@ export class PiAcpSession {
     this.fileCommands = opts.fileCommands ?? []
     this.initialTitlePending = opts.autoTitle ?? false
     this.tools = new ToolCallProjector({ emit: update => this.emit(update), cwd: this.cwd })
+    this.subagents = new SubagentBridge({
+      parentSessionFile: opts.sessionFile ?? null,
+      emit: update => this.emit(update),
+      isReplaying: () => this.replaying,
+      onBackgroundFinished: () => this.emit({
+        type: 'turn_state',
+        state: this.isTurnActive() ? 'running' : 'idle',
+        background: this.backgroundWork()
+      })
+    })
 
     this.unsubscribe = this.proc.onEvent(ev => {
       if (!this.disposed) this.handlePiEvent(ev)
@@ -255,6 +269,7 @@ export class PiAcpSession {
     this.tools.failOutstanding(reason === 'cancelled' ? 'Session closed.' : 'Pi process stopped.')
     this.disposed = true
     this.disposalReason = reason
+    this.subagents.dispose()
     this.stopKeepalive()
     this.interactions.abort()
     this.unsubscribe?.()
@@ -271,6 +286,15 @@ export class PiAcpSession {
   setStartupInfo(text: string) {
     this.startupInfo = text
     this.startupInfoSent = false
+  }
+
+  /** Surface a fallback that happened before the ACP session existed (e.g. skipped MCP servers). */
+  emitMcpInjectionDegraded(): void {
+    if (!this.mcpInjection?.degraded) return
+    this.emitNotice(
+      `MCP injection degraded (${this.mcpInjection.serverNames.length} client server(s)): ${this.mcpInjection.warnings.join('; ')}`,
+      'warning'
+    )
   }
 
   /**
@@ -421,6 +445,14 @@ export class PiAcpSession {
 
   waitForReplay(): Promise<void> {
     return this.replayFinished
+  }
+
+  backgroundWork(): Array<{ type: 'tool_call'; toolCallId: string }> {
+    return this.subagents.backgroundWork()
+  }
+
+  replaySubagent(parentToolCallId: string, result: unknown): AgentEvent[] {
+    return this.subagents.replay(parentToolCallId, result)
   }
 
   async endReplay(): Promise<void> {
@@ -778,11 +810,17 @@ export class PiAcpSession {
 
       case 'tool_execution_update': {
         this.tools.onUpdate(ev)
+        if (ev.toolName === 'Agent' && ev.toolCallId) this.subagents.onToolResult(String(ev.toolCallId), ev.partialResult)
         break
       }
 
       case 'tool_execution_end': {
+        const childCallId = ev.toolName === 'Agent' && ev.toolCallId ? String(ev.toolCallId) : null
+        const background = subagentDetailsFromResult(ev.result)?.status === 'async_launched'
+        // Drain foreground output before its parent completes; background convergence must follow the launch result.
+        if (childCallId && !background) this.subagents.onToolResult(childCallId, ev.result)
         this.tools.onEnd(ev)
+        if (childCallId && background) this.subagents.onToolResult(childCallId, ev.result)
         break
       }
 

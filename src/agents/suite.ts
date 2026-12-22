@@ -275,7 +275,7 @@ export class AgentSuite implements SuiteActions {
 			}) : undefined;
 			// The registry's own listener, attached above, has updated the record by the time this one runs.
 			const detachCallerProgress = foreground && request.onProgress ? handle.onEvent((event) => {
-				if (event.type === "tool" || event.type === "activity" || event.type === "usage") request.onProgress!(record);
+				if (event.type === "tool" || event.type === "activity" || event.type === "usage" || event.type === "session" || event.type === "state") request.onProgress!(record);
 			}) : undefined;
 			this.extensionApi.events.emit("tachikoma:subagent-start", { id: record.id, name: record.name, kind, parentId: record.parentId });
 			if (!foreground) return { launched: true, record };

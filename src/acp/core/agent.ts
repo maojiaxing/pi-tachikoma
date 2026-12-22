@@ -32,6 +32,7 @@ import {
 } from './pi-sessions.ts'
 import { deletePiSessionFiles } from './session-deletion.ts'
 import { piMessageToUpdates } from './translate/replay.ts'
+import { subagentDetailsFromResult } from './translate/tool-events.ts'
 import { promptToPiMessage, promptToSessionTitle } from './translate/prompt.ts'
 import { loadSlashCommands, parseCommandArgs, toAvailableCommands, type FileSlashCommand } from './slash-commands.ts'
 import { prepareMcpInjection } from './mcp-descriptor.ts'
@@ -97,6 +98,35 @@ function warnAdditionalDirectories(method: string, dirs: unknown): void {
     process.stderr
       .write(`[pi-acp] ${method}: additionalDirectories is not supported by pi; ignoring ${dirs.length} path(s)
 `)
+  }
+}
+
+function backgroundSnapshot(session: PiAcpSession | undefined) {
+  const background = session?.backgroundWork?.() ?? []
+  return background.length ? { background } : {}
+}
+
+async function replayMessagesWithSubagents(
+  session: PiAcpSession,
+  messages: unknown[],
+  emit: (update: import('./events.ts').AgentEvent) => Promise<void>,
+  cwd: string,
+  seedIds?: boolean
+): Promise<void> {
+  if (seedIds) session.seedMessageIds(messages)
+  for (const message of messages) {
+    const record = typeof message === 'object' && message !== null ? (message as Record<string, unknown>) : undefined
+    const details = subagentDetailsFromResult(record)
+    const updates = piMessageToUpdates(message, {
+      nextMessageId: item => session.messageIdForReplay(item),
+      richToolContent: result => session.richToolContent(result),
+      cwd
+    })
+    for (const update of updates) await emit(update)
+    if (!details || !record || record.role !== 'toolResult') continue
+    const parentToolCallId = typeof record.toolCallId === 'string' ? record.toolCallId : undefined
+    if (!parentToolCallId) continue
+    for (const update of session.replaySubagent(parentToolCallId, record)) await emit(update)
   }
 }
 
@@ -211,8 +241,10 @@ export class PiAcpAgent {
         proc,
         fileCommands,
         mcpInjection,
-        clientCapabilities: this.clientCapabilities
+        clientCapabilities: this.clientCapabilities,
+        sessionFile: stored.sessionFile
       })
+      if (mcpInjection?.degraded) session.emitMcpInjectionDegraded()
 
       try {
         this.lastSessionCwd = cwd
@@ -447,7 +479,7 @@ export class PiAcpAgent {
         // A failed notification must not replace the original prompt error.
         await this.conn.sessionUpdate({
           sessionId: params.sessionId,
-          update: { type: 'turn_state', state: 'idle', ...response }
+          update: { type: 'turn_state', state: 'idle', ...response, ...backgroundSnapshot(this.sessions.maybeGet(params.sessionId)) }
         }).catch(err => { if (response) throw err })
       }
     }
@@ -580,17 +612,12 @@ export class PiAcpAgent {
     const data = await proc.getMessages()
     const messages = piMessagesList(data)
     session.seedMessageIds([])
-
-    for (const m of messages) {
-      const updates = piMessageToUpdates(m, {
-        nextMessageId: msg => session.messageIdForReplay(msg),
-        richToolContent: result => session.richToolContent(result),
-        cwd: params.cwd
-      })
-      for (const update of updates) {
-        await this.conn.sessionUpdate({ sessionId: session.sessionId, update })
-      }
-    }
+    await replayMessagesWithSubagents(
+      session,
+      messages,
+      update => this.conn.sessionUpdate({ sessionId: session.sessionId, update }),
+      params.cwd
+    )
 
     const response = {
       configOptions,
@@ -692,15 +719,17 @@ export class PiAcpAgent {
 
     const fileCommands = loadSlashCommands(params.cwd)
     // Registers the forked session so subsequent requests address it directly.
-    this.sessions.getOrCreate(sessionId, {
+    const session = this.sessions.getOrCreate(sessionId, {
       cwd: params.cwd,
       mcpServers: params.mcpServers ?? [],
       conn: this.conn,
       proc,
       fileCommands,
       mcpInjection,
-      clientCapabilities: this.clientCapabilities
+      clientCapabilities: this.clientCapabilities,
+      sessionFile
     })
+    if (mcpInjection?.degraded) session.emitMcpInjectionDegraded()
 
     try {
       this.lastSessionCwd = params.cwd
@@ -742,15 +771,13 @@ export class PiAcpAgent {
         session.beginReplay()
         try {
           const messages = piMessagesList(await session.proc.getMessages())
-          session.seedMessageIds(messages)
-          for (const message of messages) {
-            const updates = piMessageToUpdates(message, {
-              nextMessageId: item => session.messageIdForReplay(item),
-              richToolContent: result => session.richToolContent(result),
-              cwd: session.cwd
-            })
-            for (const update of updates) await this.conn.sessionUpdate({ sessionId: session.sessionId, update })
-          }
+          await replayMessagesWithSubagents(
+            session,
+            messages,
+            update => this.conn.sessionUpdate({ sessionId: session.sessionId, update }),
+            session.cwd,
+            true
+          )
           await this.conn.sessionUpdate({ sessionId: session.sessionId, update: { type: 'replay_complete' } })
         } finally {
           await session.endReplay()
@@ -760,7 +787,7 @@ export class PiAcpAgent {
       }
       await this.conn.sessionUpdate({
         sessionId: session.sessionId,
-        update: { type: 'turn_state', state: session.isTurnActive() ? 'running' : 'idle' }
+        update: { type: 'turn_state', state: session.isTurnActive() ? 'running' : 'idle', ...backgroundSnapshot(session) }
       })
       this.lastSessionCwd = session.cwd
       return { configOptions, modes }

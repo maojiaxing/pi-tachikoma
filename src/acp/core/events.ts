@@ -97,6 +97,8 @@ export type EventUsage = {
 }
 
 export type EventStopReason = 'end_turn' | 'max_tokens' | 'max_turn_requests' | 'refusal' | 'cancelled'
+/** State-update stop reasons also cover a failed background/subagent run. */
+export type TurnStopReason = EventStopReason | 'error'
 
 type PlannerEntry = {
   content: string
@@ -113,11 +115,12 @@ export type AgentEvent =
   | { type: 'agent_thought'; messageId: string; content?: ContentBlock[] | null; _meta?: Meta }
   | { type: 'tool_call_content_chunk'; toolCallId: string; content: ToolCallContent; _meta?: Meta }
   | { type: 'user_message'; messageId: string; content?: ContentBlock[] | null; _meta?: Meta }
-  | { type: 'turn_state'; state: 'running'; _meta?: Meta }
+  | { type: 'turn_state'; state: 'running'; background?: Array<{ type: 'tool_call'; toolCallId: string }>; _meta?: Meta }
   | {
       type: 'turn_state'
       state: 'idle'
-      stopReason?: EventStopReason | null
+      stopReason?: TurnStopReason | null
+      background?: Array<{ type: 'tool_call'; toolCallId: string }>
       usage?: EventUsage | null
       _meta?: Meta
     }

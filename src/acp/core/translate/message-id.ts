@@ -11,13 +11,18 @@ export function messageKey(message: unknown): string | undefined {
 /** ACP-owned identifiers, not pi session-entry or provider response IDs. */
 export class MessageIds {
   private readonly occurrences = new Map<string, number>()
+  private readonly prefix: string
+
+  constructor(prefix = 'pi-acp') {
+    this.prefix = prefix
+  }
 
   next(message: unknown): string {
     const key = messageKey(message)
-    if (!key) return `pi-acp:${randomUUID()}`
+    if (!key) return `${this.prefix}:${randomUUID()}`
     const occurrence = (this.occurrences.get(key) ?? 0) + 1
     this.occurrences.set(key, occurrence)
-    return `pi-acp:${key}:${occurrence}`
+    return `${this.prefix}:${key}:${occurrence}`
   }
 
   seed(messages: unknown[]): void {

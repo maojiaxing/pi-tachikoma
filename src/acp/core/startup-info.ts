@@ -90,8 +90,10 @@ export function buildMcpStartupSection(plan: McpInjectionPlanner | null | undefi
   if (!plan || (!plan.serverNames.length && !plan.warnings.length)) return ''
 
   const lines = ['## MCP', '']
-  if (plan.serverNames.length) {
+  if (plan.serverNames.length && !plan.degraded) {
     lines.push(`- Injected ${plan.serverNames.length} client server(s): ${plan.serverNames.join(', ')}`)
+  } else if (plan.serverNames.length && plan.degraded) {
+    lines.push(`- Skipped ${plan.serverNames.length} client server(s): ${plan.serverNames.join(', ')}`)
   }
   for (const warning of plan.warnings) lines.push(`- ${warning}`)
   lines.push('')

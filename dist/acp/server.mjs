@@ -129,12 +129,12 @@ var require_isexe = __commonJS({
         if (typeof Promise !== "function") {
           throw new TypeError("callback not provided");
         }
-        return new Promise(function(resolve6, reject) {
+        return new Promise(function(resolve7, reject) {
           isexe(path, options || {}, function(er, is) {
             if (er) {
               reject(er);
             } else {
-              resolve6(is);
+              resolve7(is);
             }
           });
         });
@@ -200,27 +200,27 @@ var require_which = __commonJS({
         opt = {};
       const { pathEnv, pathExt, pathExtExe } = getPathInfo(cmd, opt);
       const found = [];
-      const step = (i) => new Promise((resolve6, reject) => {
+      const step = (i) => new Promise((resolve7, reject) => {
         if (i === pathEnv.length)
-          return opt.all && found.length ? resolve6(found) : reject(getNotFoundError(cmd));
+          return opt.all && found.length ? resolve7(found) : reject(getNotFoundError(cmd));
         const ppRaw = pathEnv[i];
         const pathPart = /^".*"$/.test(ppRaw) ? ppRaw.slice(1, -1) : ppRaw;
         const pCmd = path.join(pathPart, cmd);
         const p = !pathPart && /^\.[\\\/]/.test(cmd) ? cmd.slice(0, 2) + pCmd : pCmd;
-        resolve6(subStep(p, i, 0));
+        resolve7(subStep(p, i, 0));
       });
-      const subStep = (p, i, ii) => new Promise((resolve6, reject) => {
+      const subStep = (p, i, ii) => new Promise((resolve7, reject) => {
         if (ii === pathExt.length)
-          return resolve6(step(i + 1));
+          return resolve7(step(i + 1));
         const ext = pathExt[ii];
         isexe(p + ext, { pathExt: pathExtExe }, (er, is) => {
           if (!er && is) {
             if (opt.all)
               found.push(p + ext);
             else
-              return resolve6(p + ext);
+              return resolve7(p + ext);
           }
-          return resolve6(subStep(p, i, ii + 1));
+          return resolve7(subStep(p, i, ii + 1));
         });
       });
       return cb ? step(0).then((res) => cb(null, res), cb) : step(0);
@@ -620,17 +620,17 @@ function openTaskChannel() {
   return channel;
 }
 function nextTask() {
-  return new Promise((resolve6) => {
+  return new Promise((resolve7) => {
     if (typeof MessageChannel !== "function") {
       if (typeof setImmediate === "function") {
-        setImmediate(resolve6);
+        setImmediate(resolve7);
       } else {
-        setTimeout(resolve6, 0);
+        setTimeout(resolve7, 0);
       }
       return;
     }
     taskChannel ??= openTaskChannel();
-    if (tasksAwaited.push(resolve6) === 1) {
+    if (tasksAwaited.push(resolve7) === 1) {
       taskChannel.receiver.ref?.();
     }
     taskChannel.sender.postMessage(void 0);
@@ -969,11 +969,11 @@ var Connection = class {
     const id = this.nextRequestId++;
     let cancel = () => {
     };
-    const response = new Promise((resolve6, reject) => {
+    const response = new Promise((resolve7, reject) => {
       const pendingResponse = {
         resolve: (value) => {
           try {
-            resolve6(mapResponse ? mapResponse(value) : value);
+            resolve7(mapResponse ? mapResponse(value) : value);
           } catch (error2) {
             reject(error2);
           }
@@ -1051,8 +1051,8 @@ var Connection = class {
     this.stream = stream2;
     this.staticHandlers = handlers2;
     this.fallbackHandlers = [...options?.fallbackHandlers ?? []];
-    this.closedPromise = new Promise((resolve6) => {
-      this.abortController.signal.addEventListener("abort", () => resolve6());
+    this.closedPromise = new Promise((resolve7) => {
+      this.abortController.signal.addEventListener("abort", () => resolve7());
     });
     void nextTask();
     void this.receive();
@@ -7771,8 +7771,8 @@ var AsyncQueue = class {
     if (this.failed) {
       return Promise.reject(this.failure);
     }
-    return new Promise((resolve6, reject) => {
-      this.waiters.push({ resolve: resolve6, reject });
+    return new Promise((resolve7, reject) => {
+      this.waiters.push({ resolve: resolve7, reject });
     });
   }
 };
@@ -11120,13 +11120,13 @@ function cloneInitialization(initialization) {
   return structuredClone(initialization);
 }
 function deferred() {
-  let resolve6;
+  let resolve7;
   let reject;
   const promise = new Promise((resolvePromise, rejectPromise) => {
-    resolve6 = resolvePromise;
+    resolve7 = resolvePromise;
     reject = rejectPromise;
   });
-  return { promise, resolve: resolve6, reject };
+  return { promise, resolve: resolve7, reject };
 }
 var InitializationState = class {
   phase = "uninitialized";
@@ -11650,14 +11650,14 @@ var AsyncQueue2 = class {
     if (this.failed) {
       return Promise.reject(this.failure);
     }
-    return new Promise((resolve6, reject) => {
+    return new Promise((resolve7, reject) => {
       const cleanup = () => {
         signal?.removeEventListener("abort", onAbort);
       };
       const waiter = {
         resolve: (value) => {
           cleanup();
-          resolve6(value);
+          resolve7(value);
         },
         reject: (error2) => {
           cleanup();
@@ -12770,8 +12770,8 @@ var RoutedAgentConnection = class {
   constructor(stream2, startRequested, routeInitialize) {
     this.startRequested = startRequested;
     this.routeInitialize = routeInitialize;
-    this.closed = new Promise((resolve6) => {
-      this.finish = resolve6;
+    this.closed = new Promise((resolve7) => {
+      this.finish = resolve7;
     });
     this.reader = stream2.readable.getReader();
     this.writer = stream2.writable.getWriter();
@@ -13043,8 +13043,8 @@ function isJsonObject(value) {
 
 // src/acp/core/agent.ts
 import { randomUUID as randomUUID8 } from "node:crypto";
-import { isAbsolute as isAbsolute4 } from "node:path";
-import { existsSync as existsSync7, unlinkSync as unlinkSync4 } from "node:fs";
+import { isAbsolute as isAbsolute5 } from "node:path";
+import { existsSync as existsSync8, unlinkSync as unlinkSync4 } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 
 // src/acp/core/contracts.ts
@@ -13099,8 +13099,8 @@ function resolveWindowsLauncher(cmd, cwd = process.cwd()) {
   }
   if (!launcher || !/\.(cmd|bat)$/i.test(launcher)) return null;
   try {
-    const text2 = readFileSync(launcher, "utf8");
-    const match = /(?:^|[&|])\s*@?(?:"(?:%_prog%|[^"\r\n]*\bnode(?:\.exe)?)"|node(?:\.exe)?)\s+"([^"\r\n]+\.(?:c|m)?js)"\s+%\*\s*$/im.exec(text2);
+    const text3 = readFileSync(launcher, "utf8");
+    const match = /(?:^|[&|])\s*@?(?:"(?:%_prog%|[^"\r\n]*\bnode(?:\.exe)?)"|node(?:\.exe)?)\s+"([^"\r\n]+\.(?:c|m)?js)"\s+%\*\s*$/im.exec(text3);
     if (!match) return null;
     const script = match[1].replace(/%~dp0|%dp0%/gi, () => `${dirname(launcher)}${sep}`).replace(/[\\/]/g, sep);
     const scriptPath = resolve(cwd, script);
@@ -17191,8 +17191,21 @@ function getPiChildEnv() {
 // src/pi-rpc/version.ts
 var import_cross_spawn = __toESM(require_cross_spawn(), 1);
 var MIN_PI_VERSION_FOR_MCP_INJECTION = "1.0.0";
-var PI_VERSION_TIMEOUT_MS = 2e3;
+var PI_VERSION_DEFAULT_TIMEOUT_MS = 15e3;
+var PI_VERSION_KILL_TIMEOUT_MS = 2e3;
 var PI_VERSION_MAX_OUTPUT_BYTES = 64 * 1024;
+var PI_ACP_VERSION_TIMEOUT_ENV = "PI_ACP_VERSION_TIMEOUT_MS";
+var PI_ACP_MCP_STRICT_ENV = "PI_ACP_MCP_STRICT";
+function versionTimeoutMs() {
+  const raw = process.env[PI_ACP_VERSION_TIMEOUT_ENV];
+  if (!raw) return PI_VERSION_DEFAULT_TIMEOUT_MS;
+  const value = Number(raw);
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : PI_VERSION_DEFAULT_TIMEOUT_MS;
+}
+function mcpStrictMode() {
+  const raw = process.env[PI_ACP_MCP_STRICT_ENV];
+  return raw === "1" || raw?.toLowerCase() === "true";
+}
 function compareVersion(a, b) {
   const pa = a.split(".").map((part) => Number.parseInt(part, 10) || 0);
   const pb = b.split(".").map((part) => Number.parseInt(part, 10) || 0);
@@ -17224,7 +17237,7 @@ function killVersionProbeTree(child) {
       const killer = (0, import_cross_spawn.default)("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
         stdio: "ignore",
         windowsHide: true,
-        timeout: PI_VERSION_TIMEOUT_MS,
+        timeout: PI_VERSION_KILL_TIMEOUT_MS,
         killSignal: "SIGKILL"
       });
       killer.on("error", killChild);
@@ -17243,7 +17256,7 @@ function killVersionProbeTree(child) {
   }
 }
 function probePiVersion(cmd, cwd) {
-  return new Promise((resolve6, reject) => {
+  return new Promise((resolve7, reject) => {
     const launcher = resolveWindowsLauncher(cmd, cwd);
     const child = (0, import_cross_spawn.default)(launcher?.command ?? cmd, [...launcher?.args ?? [], "--version"], {
       cwd,
@@ -17258,7 +17271,7 @@ function probePiVersion(cmd, cwd) {
     let stderr = "";
     let outputBytes = 0;
     let settled = false;
-    const timer = setTimeout(() => fail(new Error("version probe timed out")), PI_VERSION_TIMEOUT_MS);
+    const timer = setTimeout(() => fail(new Error("version probe timed out")), versionTimeoutMs());
     const fail = (error2) => {
       if (settled) return;
       settled = true;
@@ -17296,25 +17309,50 @@ function probePiVersion(cmd, cwd) {
       }
       settled = true;
       clearTimeout(timer);
-      resolve6(version2);
+      resolve7(version2);
     });
   });
 }
-async function canInjectMcpWithPi(cmd, cwd) {
+var versionCache = /* @__PURE__ */ new Map();
+var versionInFlight = /* @__PURE__ */ new Map();
+function probeKey(cmd, cwd) {
+  const launcher = resolveWindowsLauncher(cmd, cwd);
+  return JSON.stringify([launcher?.command ?? cmd, launcher?.args ?? []]);
+}
+function cachedPiVersion(cmd, cwd) {
+  const key = probeKey(cmd, cwd);
+  const cached2 = versionCache.get(key);
+  if (cached2 !== void 0) return Promise.resolve(cached2);
+  const inFlight = versionInFlight.get(key);
+  if (inFlight) return inFlight;
+  const probe = probePiVersion(cmd, cwd).then((version2) => {
+    versionCache.set(key, version2);
+    return version2;
+  }).finally(() => {
+    versionInFlight.delete(key);
+  });
+  versionInFlight.set(key, probe);
+  return probe;
+}
+async function probeMcpInjectionSupport(cmd, cwd) {
   let version2;
   try {
-    version2 = await probePiVersion(cmd, cwd);
+    version2 = await cachedPiVersion(cmd, cwd);
   } catch (error2) {
     const reason = error2 instanceof Error ? error2.message : "version probe failed";
-    console.warn(`[pi-acp] MCP injection: ${reason}; skipping client MCP servers`);
-    return false;
+    if (mcpStrictMode()) {
+      throw new PiRpcSpawnError(
+        `Could not verify pi version for MCP injection: ${reason}. Unset ${PI_ACP_MCP_STRICT_ENV} to skip client MCP servers instead.`
+      );
+    }
+    return { injectable: false, reason };
   }
   if (compareVersion(version2, MIN_PI_VERSION_FOR_MCP_INJECTION) < 0) {
     throw new PiRpcSpawnError(
       `pi v${version2} does not support MCP injection: forwarding client MCP servers requires pi >= ${MIN_PI_VERSION_FOR_MCP_INJECTION}. Update pi (\`npm install -g @earendil-works/pi-coding-agent\`) or disable client MCP servers in your ACP client.`
     );
   }
-  return true;
+  return { injectable: true, version: version2 };
 }
 
 // src/pi-rpc/process.ts
@@ -17367,11 +17405,11 @@ var PiRpcProcess = class _PiRpcProcess {
   static shuttingDown = false;
   static async shutdownChildren() {
     this.shuttingDown = true;
-    await Promise.all(Array.from(this.children, (child) => new Promise((resolve6) => {
+    await Promise.all(Array.from(this.children, (child) => new Promise((resolve7) => {
       const deadline = setTimeout(() => child.kill("SIGKILL"), 2e3);
       child.once("close", () => {
         clearTimeout(deadline);
-        resolve6();
+        resolve7();
       });
       if (!child.killed) child.kill("SIGTERM");
     })));
@@ -17448,18 +17486,26 @@ var PiRpcProcess = class _PiRpcProcess {
     let mcpInjection = params.mcpInjection?.descriptorPath ? params.mcpInjection : null;
     let mcpBootstrapPath = null;
     if (mcpInjection) {
+      let probe;
       try {
-        if (await canInjectMcpWithPi(cmd, params.cwd)) {
-          mcpBootstrapPath = resolveBootstrapPath();
-          if (!mcpBootstrapPath) {
-            console.warn(
-              "[pi-acp] MCP injection: bundled pi extension not found next to the tachikoma-acp install; skipping client MCP servers"
-            );
-          }
-        }
+        probe = await probeMcpInjectionSupport(cmd, params.cwd);
       } catch (error2) {
         mcpInjection.cleanup();
         throw error2;
+      }
+      if (probe.injectable) {
+        mcpBootstrapPath = resolveBootstrapPath();
+        if (!mcpBootstrapPath) {
+          const reason = "bundled pi extension not found next to the tachikoma-acp install";
+          mcpInjection.degraded = true;
+          mcpInjection.warnings.push(reason);
+          console.warn(`[pi-acp] MCP injection: ${reason}; skipping client MCP servers`);
+        }
+      } else {
+        const reason = `version probe failed (${probe.reason})`;
+        mcpInjection.degraded = true;
+        mcpInjection.warnings.push(`skipped ${mcpInjection.serverNames.length} client MCP server(s): ${reason}`);
+        console.warn(`[pi-acp] MCP injection: ${probe.reason}; skipping client MCP servers`);
       }
       if (!mcpBootstrapPath) {
         mcpInjection.cleanup();
@@ -17488,10 +17534,10 @@ var PiRpcProcess = class _PiRpcProcess {
     this.children.add(child);
     child.once("close", () => this.children.delete(child));
     try {
-      await new Promise((resolve6, reject) => {
+      await new Promise((resolve7, reject) => {
         const onSpawn = () => {
           cleanup();
-          resolve6();
+          resolve7();
         };
         const onError = (err) => {
           cleanup();
@@ -17520,8 +17566,8 @@ var PiRpcProcess = class _PiRpcProcess {
     }
     let stderrRest = "";
     child.stderr.on("data", (chunk) => {
-      const text2 = stderrRest + chunk.toString();
-      const lines = text2.split("\n");
+      const text3 = stderrRest + chunk.toString();
+      const lines = text3.split("\n");
       stderrRest = lines.pop() ?? "";
       for (const line of lines) {
         if (line.trim()) process.stderr.write(`[pi] ${line}
@@ -17534,8 +17580,8 @@ var PiRpcProcess = class _PiRpcProcess {
       const sessionFile = typeof state?.sessionFile === "string" ? state.sessionFile : null;
       if (sessionFile) {
         const { mkdirSync: mkdirSync2 } = await import("node:fs");
-        const { dirname: dirname6 } = await import("node:path");
-        mkdirSync2(dirname6(sessionFile), { recursive: true });
+        const { dirname: dirname7 } = await import("node:path");
+        mkdirSync2(dirname7(sessionFile), { recursive: true });
       }
     } catch (error2) {
       if (error2 instanceof Error && "code" in error2 && error2.code === "ETIMEDOUT") {
@@ -17675,7 +17721,7 @@ var PiRpcProcess = class _PiRpcProcess {
     const timeoutMs = opts?.timeoutMs;
     const line = `${JSON.stringify(withId)}
 `;
-    return new Promise((resolve6, reject) => {
+    return new Promise((resolve7, reject) => {
       let timer;
       const drop = () => {
         if (timer !== void 0) {
@@ -17689,7 +17735,7 @@ var PiRpcProcess = class _PiRpcProcess {
           if (!drop()) return;
           try {
             opts?.onResponse?.(res);
-            resolve6(res);
+            resolve7(res);
           } catch (error2) {
             reject(error2);
           }
@@ -17715,7 +17761,7 @@ var PiRpcProcess = class _PiRpcProcess {
   }
   writeLine(line) {
     if (this.terminalError) return Promise.reject(this.terminalError);
-    return new Promise((resolve6, reject) => {
+    return new Promise((resolve7, reject) => {
       try {
         this.child.stdin.write(line, (error2) => {
           if (error2) {
@@ -17724,7 +17770,7 @@ var PiRpcProcess = class _PiRpcProcess {
             reject(this.terminalError ?? error2);
             return;
           }
-          resolve6();
+          resolve7();
         });
       } catch (error2) {
         reject(error2);
@@ -18113,13 +18159,13 @@ function substituteArgs(content, args) {
   });
   return result;
 }
-function expandSlashCommand(text2, fileCommands) {
-  if (!text2.startsWith("/")) return text2;
-  const spaceIndex = text2.indexOf(" ");
-  const commandName = spaceIndex === -1 ? text2.slice(1) : text2.slice(1, spaceIndex);
-  const argsString = spaceIndex === -1 ? "" : text2.slice(spaceIndex + 1);
+function expandSlashCommand(text3, fileCommands) {
+  if (!text3.startsWith("/")) return text3;
+  const spaceIndex = text3.indexOf(" ");
+  const commandName = spaceIndex === -1 ? text3.slice(1) : text3.slice(1, spaceIndex);
+  const argsString = spaceIndex === -1 ? "" : text3.slice(spaceIndex + 1);
   const cmd = fileCommands.find((c) => c.name === commandName);
-  if (!cmd) return text2;
+  if (!cmd) return text3;
   const args = parseCommandArgs(argsString);
   return substituteArgs(cmd.content, args);
 }
@@ -18189,8 +18235,8 @@ var zToolCallContent3 = external_exports.discriminatedUnion("type", [
   external_exports.object({ type: external_exports.literal("terminal"), terminalId: external_exports.string(), _meta: zMeta }).passthrough()
 ]);
 var omittedContent = "[Unsupported or malformed tool content omitted.]";
-function textContent(text2) {
-  return text2 ? [{ type: "content", content: { type: "text", text: text2 } }] : [];
+function textContent(text3) {
+  return text3 ? [{ type: "content", content: { type: "text", text: text3 } }] : [];
 }
 function toolResultToContent(result, opts) {
   if (!result) return [];
@@ -18242,25 +18288,25 @@ function boundedFallback(result) {
 function piResultParts(result) {
   const record4 = result ?? {};
   const details = record4.details ?? {};
-  const text2 = (value) => typeof value === "string" ? value : void 0;
+  const text3 = (value) => typeof value === "string" ? value : void 0;
   const number3 = (value) => typeof value === "number" ? value : void 0;
   if (Array.isArray(record4.content)) {
     const texts = record4.content.map(
-      (block) => block && typeof block === "object" && "type" in block && "text" in block && block.type === "text" ? text2(block.text) : ""
+      (block) => block && typeof block === "object" && "type" in block && "text" in block && block.type === "text" ? text3(block.text) : ""
     ).filter(Boolean);
     if (texts.length) return { contentText: texts.join("") };
   }
   return {
-    stdout: text2(details.stdout) ?? text2(record4.stdout) ?? text2(details.output) ?? text2(record4.output),
-    stderr: text2(details.stderr) ?? text2(record4.stderr),
+    stdout: text3(details.stdout) ?? text3(record4.stdout) ?? text3(details.output) ?? text3(record4.output),
+    stderr: text3(details.stderr) ?? text3(record4.stderr),
     exitCode: number3(details.exitCode) ?? number3(record4.exitCode) ?? number3(details.code) ?? number3(record4.code),
     contentText: void 0
   };
 }
-function boundedText(text2) {
+function boundedText(text3) {
   const limit = 16e3;
-  return text2.length > limit ? `${text2.slice(0, limit)}
-[Tool result truncated.]` : text2;
+  return text3.length > limit ? `${text3.slice(0, limit)}
+[Tool result truncated.]` : text3;
 }
 function toolResultToText(result) {
   if (!result) return "";
@@ -18314,6 +18360,47 @@ function bashOutputDelta(previous, next) {
 }
 
 // src/acp/core/translate/tool-events.ts
+function isRecord2(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function subagentSessionIdFromFile(file) {
+  if (!file) return void 0;
+  const base = file.replace(/^.*[\\/]/, "").replace(/\.jsonl$/i, "");
+  const separator = base.indexOf("_");
+  const id = separator >= 0 && separator + 1 < base.length ? base.slice(separator + 1) : base;
+  return id || void 0;
+}
+function subagentDetailsFromResult(value) {
+  const outer = isRecord2(value) ? value : void 0;
+  const details = outer && isRecord2(outer.details) ? outer.details : void 0;
+  if (!details) return null;
+  const legacyAgentId = typeof details.outputFile === "string" ? details.outputFile.replace(/^.*[\\/]/, "").match(/^agent-([a-f0-9]{8})\.output\.md$/)?.[1] : void 0;
+  const agentId = typeof details.agentId === "string" && details.agentId.trim() ? details.agentId.trim() : legacyAgentId;
+  if (!agentId) return null;
+  const string3 = (key) => {
+    const item = details[key];
+    return typeof item === "string" && item.trim() ? item : void 0;
+  };
+  return {
+    agentId,
+    sessionFile: string3("sessionFile"),
+    outputFile: string3("outputFile"),
+    status: string3("status"),
+    resumed: details.resumed === true
+  };
+}
+function parentSubagentMeta(agentId, sessionId) {
+  return { subagent: { agentId, sessionId } };
+}
+function childSubagentMeta(parentToolCallId, agentId, sessionId) {
+  return { parentToolCallId, subagent: { parentToolCallId, agentId, sessionId } };
+}
+function parentSubagentMetaFromResult(value) {
+  const details = subagentDetailsFromResult(value);
+  if (!details) return void 0;
+  const sessionId = subagentSessionIdFromFile(details.sessionFile) ?? details.agentId;
+  return parentSubagentMeta(details.agentId, sessionId);
+}
 function toToolKind(toolName) {
   switch (toolName) {
     case "read":
@@ -18344,15 +18431,15 @@ function toToolKind(toolName) {
       return "other";
   }
 }
-function findUniqueLineNumber(text2, needle) {
+function findUniqueLineNumber(text3, needle) {
   if (!needle) return void 0;
-  const first = text2.indexOf(needle);
+  const first = text3.indexOf(needle);
   if (first < 0) return void 0;
-  const second = text2.indexOf(needle, first + needle.length);
+  const second = text3.indexOf(needle, first + needle.length);
   if (second >= 0) return void 0;
   let line = 1;
   for (let i = 0; i < first; i += 1) {
-    if (text2.charCodeAt(i) === 10) line += 1;
+    if (text3.charCodeAt(i) === 10) line += 1;
   }
   return line;
 }
@@ -18555,18 +18642,20 @@ var ToolCallProjector = class {
       this.emitBashOutputUpdate({ toolCallId, status: "in_progress", result: partial2 });
       return;
     }
+    const meta = parentSubagentMetaFromResult(partial2);
     const output2 = toolResultToText(partial2);
     const previous = this.toolOutputSnapshots.get(toolCallId) ?? "";
     const delta = output2.startsWith(previous) ? output2.slice(previous.length) : output2;
     this.toolOutputSnapshots.set(toolCallId, output2);
-    if (delta) this.emit({ type: "tool_call_content_chunk", toolCallId, content: { type: "content", content: { type: "text", text: delta } } });
+    if (delta) this.emit({ type: "tool_call_content_chunk", toolCallId, content: { type: "content", content: { type: "text", text: delta } }, ...meta ? { _meta: meta } : {} });
     const content = this.fileMutationToolCallIds.has(toolCallId) ? [] : toolResultToContent(partial2);
     this.emit({
       type: "tool_call_update",
       toolCallId,
       status: "in_progress",
       content: content.length ? content : void 0,
-      ...this.fileMutationToolCallIds.has(toolCallId) ? {} : { rawOutput: partial2 }
+      ...this.fileMutationToolCallIds.has(toolCallId) ? {} : { rawOutput: partial2 },
+      ...meta ? { _meta: meta } : {}
     });
   }
   /** Project a tool_execution_end event. */
@@ -18611,12 +18700,14 @@ var ToolCallProjector = class {
       const resultContent = toolResultToContent(result);
       if (resultContent.length) content = resultContent;
     }
+    const meta = parentSubagentMetaFromResult(result);
     this.emit({
       type: "tool_call_update",
       toolCallId,
       status: isError ? "failed" : "completed",
       content,
-      ...hasStructuredDiff ? {} : { rawOutput: result }
+      ...hasStructuredDiff ? {} : { rawOutput: result },
+      ...meta ? { _meta: meta } : {}
     });
     this.cleanupToolCall(toolCallId);
   }
@@ -18647,10 +18738,10 @@ var ToolCallProjector = class {
     });
   }
   emitBashOutputUpdate(params) {
-    const text2 = bashResultText(params.result);
+    const text3 = bashResultText(params.result);
     const previous = this.bashOutputSnapshots.get(params.toolCallId) ?? "";
-    const delta = bashOutputDelta(previous, text2);
-    this.bashOutputSnapshots.set(params.toolCallId, text2);
+    const delta = bashOutputDelta(previous, text3);
+    this.bashOutputSnapshots.set(params.toolCallId, text3);
     const terminal = {
       ...delta ? { data: delta } : {},
       ...params.status === "completed" || params.status === "failed" ? { exitCode: bashExitCode(params.result, Boolean(params.isError)) } : {}
@@ -18680,8 +18771,8 @@ var customPresentations = /* @__PURE__ */ new Map();
 function customPresentation(customType) {
   return customPresentations.get(customType) ?? { channel: "message", label: customType };
 }
-function formatPiNotice(text2) {
-  const normalized = text2.replace(/\r\n?/g, "\n");
+function formatPiNotice(text3) {
+  const normalized = text3.replace(/\r\n?/g, "\n");
   return `
 
 ${formatCustomText("pi notice", normalized)}
@@ -18695,8 +18786,8 @@ function piNoticeUpdate(title, severity, noticesSupported) {
     _meta: { piAcp: { notify: { level: severity } } }
   };
 }
-function formatCustomText(label, text2) {
-  const quoted = text2.split("\n").map((line) => line.trim() ? `> ${line}` : ">").join("\n");
+function formatCustomText(label, text3) {
+  const quoted = text3.split("\n").map((line) => line.trim() ? `> ${line}` : ">").join("\n");
   return `> **${label}**
 >
 ${quoted}`;
@@ -18711,8 +18802,8 @@ function customMessageUpdates(message) {
   const { channel, label } = customPresentation(customType);
   if (channel === "hidden") return [];
   const blocks = [];
-  const pushText = (text2) => {
-    const trimmed = text2.trim();
+  const pushText = (text3) => {
+    const trimmed = text3.trim();
     if (!trimmed) return;
     blocks.push({ type: "text", text: formatCustomText(label, trimmed), _meta: { customType } });
   };
@@ -18903,7 +18994,7 @@ function waitForDialog(event, host, request) {
   const timeout = event.timeout;
   const timeoutMs = typeof timeout === "number" && Number.isFinite(timeout) && timeout > 0 ? timeout : void 0;
   const deadline = timeoutMs === void 0 ? void 0 : performance.now() + timeoutMs;
-  return new Promise((resolve6) => {
+  return new Promise((resolve7) => {
     let settled = false;
     let timer;
     const finish = (result) => {
@@ -18911,7 +19002,7 @@ function waitForDialog(event, host, request) {
       settled = true;
       if (timer !== void 0) clearTimeout(timer);
       for (const signal of signals) signal.removeEventListener("abort", aborted2);
-      resolve6(result);
+      resolve7(result);
     };
     const aborted2 = () => finish({ state: "cancelled" });
     const expire = () => {
@@ -18947,12 +19038,16 @@ function messageKey(message) {
 }
 var MessageIds = class {
   occurrences = /* @__PURE__ */ new Map();
+  prefix;
+  constructor(prefix = "pi-acp") {
+    this.prefix = prefix;
+  }
   next(message) {
     const key = messageKey(message);
-    if (!key) return `pi-acp:${randomUUID5()}`;
+    if (!key) return `${this.prefix}:${randomUUID5()}`;
     const occurrence = (this.occurrences.get(key) ?? 0) + 1;
     this.occurrences.set(key, occurrence);
-    return `pi-acp:${key}:${occurrence}`;
+    return `${this.prefix}:${key}:${occurrence}`;
   }
   seed(messages) {
     this.occurrences.clear();
@@ -18979,6 +19074,573 @@ function normalizePiThoughtText(content) {
     return block.type === "thinking" && typeof block.thinking === "string" ? block.thinking : "";
   }).join("");
 }
+
+// src/acp/core/subagent-bridge.ts
+import { closeSync as closeSync3, existsSync as existsSync3, lstatSync, openSync as openSync3, readFileSync as readFileSync5, readSync, statSync as statSync3, watch } from "node:fs";
+import { basename, dirname as dirname3, isAbsolute as isAbsolute2, join as join5, relative, resolve as resolve3, sep as sep2 } from "node:path";
+
+// src/acp/core/translate/replay.ts
+function piMessageToUpdates(message, opts) {
+  return withMeta(translatePiMessage(message, opts), opts.meta);
+}
+function withMeta(updates, meta) {
+  if (!meta) return updates;
+  return updates.map((update) => ({ ...update, _meta: meta }));
+}
+function translatePiMessage(message, opts) {
+  const m = message;
+  const role = String(m?.role ?? "");
+  if (role === "user") {
+    const messageId = opts.nextMessageId(message);
+    const text3 = normalizePiMessageText(m?.content);
+    if (!text3) return [];
+    return [
+      {
+        type: "user_message_chunk",
+        messageId,
+        content: { type: "text", text: text3 }
+      }
+    ];
+  }
+  if (role === "assistant") {
+    const messageId = opts.nextMessageId(message);
+    const updates = [];
+    const thinking = normalizePiThoughtText(m?.content);
+    if (thinking) {
+      updates.push({
+        type: "agent_thought_chunk",
+        messageId: `${messageId}:thought`,
+        content: { type: "text", text: thinking }
+      });
+    }
+    const text3 = normalizePiAssistantText(m?.content);
+    if (text3) {
+      updates.push({
+        type: "agent_message_chunk",
+        messageId,
+        content: { type: "text", text: text3 }
+      });
+    }
+    return updates;
+  }
+  if (role === "custom") {
+    return customMessageUpdates(m);
+  }
+  if (role === "toolResult") {
+    const toolName = String(m?.toolName ?? "tool");
+    const toolCallId = String(m?.toolCallId ?? crypto.randomUUID());
+    const isError = Boolean(m?.isError);
+    const status = isError ? "failed" : "completed";
+    if (isBashTool(toolName)) {
+      const text3 = bashResultText(m);
+      return [
+        {
+          type: "tool_call",
+          toolCallId,
+          title: bashCommand(m) ?? toolName,
+          name: toolName,
+          kind: "execute",
+          status,
+          terminal: { cwd: opts.cwd }
+        },
+        {
+          type: "tool_call_update",
+          toolCallId,
+          status,
+          rawOutput: m,
+          terminal: {
+            ...text3 ? { data: text3 } : {},
+            exitCode: bashExitCode(m, isError)
+          }
+        }
+      ];
+    }
+    const content = opts.richToolContent(m);
+    const subagentMeta = opts.subagentMeta?.(m) ?? parentSubagentMetaFromResult(m);
+    return [
+      {
+        type: "tool_call",
+        toolCallId,
+        title: toolName === "Agent" && subagentMeta ? "Agent: subagent" : toolName,
+        name: toolName,
+        kind: toToolKind(toolName),
+        status,
+        rawInput: null,
+        rawOutput: m,
+        ...subagentMeta ? { _meta: subagentMeta } : {}
+      },
+      {
+        type: "tool_call_update",
+        toolCallId,
+        status,
+        content: content.length ? content : null,
+        rawOutput: m,
+        ...subagentMeta ? { _meta: subagentMeta } : {}
+      }
+    ];
+  }
+  return [];
+}
+
+// src/acp/core/subagent-bridge.ts
+var POLL_MS = 100;
+var TERMINAL_STATES = /* @__PURE__ */ new Set(["completed", "failed", "stopped"]);
+function isRecord3(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function text2(value) {
+  return typeof value === "string" && value.trim() ? value.trim() : void 0;
+}
+function isTerminalSubagentState(state) {
+  return state !== null && TERMINAL_STATES.has(state);
+}
+function within(base, path) {
+  const rel = relative(resolve3(base), resolve3(path));
+  return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep2}`) && !isAbsolute2(rel);
+}
+function noLinksWithin(base, path) {
+  try {
+    if (lstatSync(base, { throwIfNoEntry: false })?.isSymbolicLink()) return false;
+    const rel = relative(resolve3(base), resolve3(path));
+    if (!rel || rel === ".." || rel.startsWith(`..${sep2}`) || isAbsolute2(rel)) return false;
+    let current = resolve3(base);
+    for (const segment of rel.split(sep2)) {
+      current = join5(current, segment);
+      const stat = lstatSync(current, { throwIfNoEntry: false });
+      if (!stat) return true;
+      if (stat.isSymbolicLink()) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+function readPiSessionFileHeader(file) {
+  try {
+    const fd = openSync3(file, "r");
+    try {
+      const buf = Buffer.alloc(64 * 1024);
+      const n = readSync(fd, buf, 0, buf.length, 0);
+      if (n <= 0) return null;
+      const line = buf.subarray(0, n).toString("utf8").split(/\r?\n/)[0];
+      if (!line) return null;
+      const value = JSON.parse(line);
+      if (!isRecord3(value) || value.type !== "session") return null;
+      const sessionId = text2(value.id);
+      const cwd = text2(value.cwd);
+      return sessionId && cwd ? { sessionId, cwd } : null;
+    } finally {
+      closeSync3(fd);
+    }
+  } catch {
+    return null;
+  }
+}
+function subagentScope(parentSessionFile) {
+  if (!parentSessionFile) return null;
+  const parent = resolve3(parentSessionFile);
+  const header = readPiSessionFileHeader(parent);
+  if (!header || !/^[\w-]+$/.test(header.sessionId)) return null;
+  const root = join5(dirname3(parent), "subagents");
+  const directory = join5(root, header.sessionId);
+  if (existsSync3(root)) {
+    const stat = lstatSync(root, { throwIfNoEntry: false });
+    if (!stat || !stat.isDirectory() || stat.isSymbolicLink()) return null;
+  }
+  return { root, directory, parentPiId: header.sessionId };
+}
+function validatedChildFile(scope, candidate) {
+  if (typeof candidate !== "string" || !candidate.trim()) return null;
+  const file = resolve3(candidate);
+  if (!within(scope.directory, file) || dirname3(file) !== scope.directory) return null;
+  if (!basename(file).endsWith(".jsonl")) return null;
+  if (!noLinksWithin(scope.root, file)) return null;
+  const sessionId = subagentSessionIdFromFile(file);
+  if (!sessionId) return null;
+  if (existsSync3(file)) {
+    const stat = lstatSync(file, { throwIfNoEntry: false });
+    if (!stat || !stat.isFile() || stat.isSymbolicLink()) return null;
+    const header = readPiSessionFileHeader(file);
+    if (!header || header.sessionId !== sessionId) return null;
+  }
+  return { file, sessionId };
+}
+function readMeta(file, agentId, scope) {
+  try {
+    if (!noLinksWithin(scope.root, file)) return null;
+    const parsed = JSON.parse(readFileSync5(file, "utf8"));
+    if (!isRecord3(parsed) || parsed.id !== agentId) return null;
+    if (typeof parsed.directory !== "string" || resolve3(parsed.directory) !== resolve3(scope.directory)) return null;
+    const expectedOutput = join5(scope.directory, `agent-${agentId}.output.md`);
+    if (typeof parsed.outputFile !== "string" || resolve3(parsed.outputFile) !== resolve3(expectedOutput)) return null;
+    const state = typeof parsed.state === "string" && ["starting", "running", "idle", "interrupted", "completed", "failed", "stopped"].includes(parsed.state) ? parsed.state : null;
+    return { state, ...typeof parsed.sessionFile === "string" ? { sessionFile: parsed.sessionFile } : {}, ...text2(parsed.error) ? { error: text2(parsed.error) } : {} };
+  } catch {
+    return null;
+  }
+}
+function resolveChildArtifact(parentSessionFile, agentId, options = {}) {
+  const scope = subagentScope(parentSessionFile);
+  if (!scope || !/^[a-f0-9]{8}$/.test(agentId)) return null;
+  const metaFile = join5(scope.directory, `agent-${agentId}.meta.json`);
+  const meta = readMeta(metaFile, agentId, scope);
+  const candidates = [options.sessionFile, meta?.sessionFile];
+  let resolved = null;
+  for (const candidate of candidates) {
+    resolved = validatedChildFile(scope, candidate);
+    if (resolved) break;
+  }
+  const sessionFile = resolved?.file ?? null;
+  let cwd = "";
+  if (sessionFile && existsSync3(sessionFile)) cwd = readPiSessionFileHeader(sessionFile)?.cwd ?? "";
+  return {
+    agentId,
+    sessionId: resolved?.sessionId ?? agentId,
+    sessionFile,
+    metaFile,
+    cwd,
+    state: meta?.state ?? null,
+    ...meta?.error ? { error: meta.error } : {}
+  };
+}
+function entryMessage(entry) {
+  if (!isRecord3(entry)) return null;
+  if (entry.type === "message" && isRecord3(entry.message)) return entry.message;
+  if (entry.type === "custom_message") return { ...entry, role: "custom" };
+  return null;
+}
+function translateChildHistory(child, parentToolCallId, raw, ids, skipUser = true) {
+  const meta = childSubagentMeta(parentToolCallId, child.agentId, child.sessionId);
+  const updates = [];
+  for (const line of raw.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    let entry;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const message = entryMessage(entry);
+    if (!message) continue;
+    if (skipUser && message.role === "user") {
+      skipUser = false;
+      continue;
+    }
+    skipUser = false;
+    for (const update of piMessageToUpdates(message, {
+      nextMessageId: () => ids.next(message),
+      richToolContent: (result) => toolResultToContent(result),
+      cwd: child.cwd
+    })) updates.push({ ...update, _meta: meta });
+  }
+  if (isTerminalSubagentState(child.state)) {
+    updates.push({
+      type: "turn_state",
+      state: "idle",
+      stopReason: child.state === "completed" ? "end_turn" : "error",
+      _meta: meta
+    });
+  }
+  return updates;
+}
+var SubagentBridge = class {
+  parentSessionFile;
+  emit;
+  isReplaying;
+  onBackgroundFinished;
+  children = /* @__PURE__ */ new Map();
+  disposed = false;
+  constructor(options) {
+    this.parentSessionFile = options.parentSessionFile;
+    this.emit = options.emit;
+    this.isReplaying = options.isReplaying ?? (() => false);
+    this.onBackgroundFinished = options.onBackgroundFinished ?? (() => {
+    });
+  }
+  /** Starts watching the child behind an Agent tool result and returns the parent-scope metadata. */
+  onToolResult(parentToolCallId, value, replay = false) {
+    if (this.disposed) return void 0;
+    const details = subagentDetailsFromResult(value);
+    if (!details) return void 0;
+    const scope = subagentScope(this.parentSessionFile);
+    if (!scope) return void 0;
+    const artifact = resolveChildArtifact(this.parentSessionFile, details.agentId, {
+      sessionFile: details.sessionFile
+    });
+    if (!artifact) return void 0;
+    const existing = this.children.get(parentToolCallId);
+    const descriptor = existing ?? {
+      agentId: artifact.agentId,
+      sessionId: artifact.sessionId,
+      parentToolCallId,
+      sessionFile: artifact.sessionFile,
+      metaFile: artifact.metaFile,
+      cwd: artifact.cwd,
+      watched: false,
+      terminal: false,
+      converged: false,
+      resultStatus: null,
+      metaState: artifact.state,
+      foreground: details.status !== "async_launched",
+      startAtEnd: details.resumed === true,
+      offset: 0,
+      partial: Buffer.alloc(0),
+      ids: new MessageIds(`pi-acp:sub:${artifact.agentId}`),
+      skipFirstUser: true,
+      lastText: ""
+    };
+    descriptor.agentId = artifact.agentId;
+    if (artifact.sessionFile) {
+      descriptor.sessionFile = artifact.sessionFile;
+      descriptor.cwd = artifact.cwd || descriptor.cwd;
+      descriptor.sessionId = artifact.sessionId;
+    }
+    if (artifact.error) descriptor.error = artifact.error;
+    if (artifact.state) descriptor.metaState = artifact.state;
+    const status = details.status;
+    if (status === "async_launched") descriptor.foreground = false;
+    if (status === "completed" || status === "failed" || status === "stopped") {
+      descriptor.resultStatus = status;
+      descriptor.terminal = true;
+      descriptor.foreground = true;
+    }
+    this.children.set(parentToolCallId, descriptor);
+    if (!descriptor.watched) this.attachWatchers(descriptor, scope);
+    if (!replay) this.poll(descriptor, scope);
+    return parentSubagentMeta(descriptor.agentId, descriptor.sessionId);
+  }
+  replay(parentToolCallId, value) {
+    this.onToolResult(parentToolCallId, value, true);
+    const descriptor = this.children.get(parentToolCallId);
+    if (!descriptor) return [];
+    let raw = Buffer.alloc(0);
+    if (descriptor.sessionFile) {
+      try {
+        raw = readFileSync5(descriptor.sessionFile);
+      } catch {
+      }
+    }
+    const end = raw.lastIndexOf(10) + 1;
+    descriptor.offset = end;
+    descriptor.partial = Buffer.alloc(0);
+    descriptor.startAtEnd = false;
+    descriptor.skipFirstUser = end === 0;
+    descriptor.ids = new MessageIds(`pi-acp:sub:${descriptor.agentId}`);
+    const updates = [this.parentAssociation(descriptor), ...translateChildHistory({ ...descriptor, state: null }, parentToolCallId, raw.subarray(0, end).toString("utf8"), descriptor.ids)];
+    descriptor.announcedSessionId = descriptor.sessionId;
+    for (const update of updates) {
+      if (update.type === "agent_message_chunk" && update.content.type === "text") descriptor.lastText += update.content.text;
+    }
+    if (isTerminalSubagentState(descriptor.metaState) || descriptor.resultStatus) {
+      updates.push(...this.converge(descriptor));
+    }
+    return updates;
+  }
+  attachWatchers(descriptor, scope) {
+    if (descriptor.watched || this.disposed) return;
+    descriptor.watched = true;
+    const watchSafely = (file, callback) => {
+      if (!existsSync3(file)) return void 0;
+      try {
+        return watch(file, { persistent: false }, callback);
+      } catch {
+        return void 0;
+      }
+    };
+    const refresh = () => this.poll(descriptor, scope);
+    if (descriptor.sessionFile) descriptor.watcher = watchSafely(descriptor.sessionFile, refresh);
+    descriptor.metaWatcher = watchSafely(descriptor.metaFile, refresh);
+    descriptor.timer = setInterval(refresh, POLL_MS);
+    descriptor.timer.unref?.();
+  }
+  poll(descriptor, scope) {
+    if (this.disposed || descriptor.converged || this.isReplaying()) return;
+    if (!noLinksWithin(scope.root, descriptor.metaFile) || descriptor.sessionFile && !noLinksWithin(scope.root, descriptor.sessionFile)) {
+      this.stopWatchers(descriptor);
+      descriptor.converged = true;
+      return;
+    }
+    const meta = readMeta(descriptor.metaFile, descriptor.agentId, scope);
+    if (meta) {
+      if (meta.state) descriptor.metaState = meta.state;
+      if (meta.error) descriptor.error = meta.error;
+      if (meta.sessionFile && !descriptor.sessionFile) {
+        const child = validatedChildFile(scope, meta.sessionFile);
+        if (child) {
+          descriptor.sessionFile = child.file;
+          descriptor.sessionId = child.sessionId;
+          const cwd = readPiSessionFileHeader(child.file)?.cwd;
+          if (cwd) descriptor.cwd = cwd;
+          if (!descriptor.watcher && existsSync3(child.file)) {
+            try {
+              descriptor.watcher = watch(child.file, { persistent: false }, () => this.poll(descriptor, scope));
+            } catch {
+            }
+          }
+        }
+      }
+      if (isTerminalSubagentState(meta.state)) descriptor.terminal = true;
+    }
+    if (descriptor.announcedSessionId !== descriptor.sessionId) {
+      this.emit(this.parentAssociation(descriptor));
+      descriptor.announcedSessionId = descriptor.sessionId;
+    }
+    if (descriptor.sessionFile && existsSync3(descriptor.sessionFile)) {
+      const header = readPiSessionFileHeader(descriptor.sessionFile);
+      if (!header || header.sessionId !== descriptor.sessionId) return;
+      if (!descriptor.watcher) {
+        try {
+          descriptor.watcher = watch(descriptor.sessionFile, { persistent: false }, () => this.poll(descriptor, scope));
+        } catch {
+        }
+      }
+      descriptor.cwd = header.cwd;
+      if (descriptor.startAtEnd) {
+        try {
+          descriptor.offset = statSync3(descriptor.sessionFile).size;
+        } catch {
+          return;
+        }
+        descriptor.startAtEnd = false;
+        descriptor.skipFirstUser = false;
+      }
+      this.drain(descriptor);
+    }
+    if (descriptor.terminal && !this.isReplaying()) {
+      for (const update of this.converge(descriptor)) this.emit(update);
+      if (!descriptor.foreground) this.onBackgroundFinished();
+    }
+  }
+  drain(descriptor) {
+    if (!descriptor.sessionFile) return;
+    for (; ; ) {
+      let size = 0;
+      try {
+        size = statSync3(descriptor.sessionFile).size;
+      } catch {
+        return;
+      }
+      const consumed = descriptor.offset;
+      if (size < consumed + descriptor.partial.length) {
+        descriptor.offset = 0;
+        descriptor.partial = Buffer.alloc(0);
+        descriptor.ids = new MessageIds(`pi-acp:sub:${descriptor.agentId}`);
+        descriptor.skipFirstUser = true;
+        continue;
+      }
+      const readFrom = consumed + descriptor.partial.length;
+      if (size <= readFrom) return;
+      let chunk;
+      try {
+        const fd = openSync3(descriptor.sessionFile, "r");
+        try {
+          const buf = Buffer.alloc(Math.min(size - readFrom, 256 * 1024));
+          const n = readSync(fd, buf, 0, buf.length, readFrom);
+          chunk = buf.subarray(0, n);
+        } finally {
+          closeSync3(fd);
+        }
+      } catch {
+        return;
+      }
+      if (!chunk.length) return;
+      const combined = Buffer.concat([descriptor.partial, chunk]);
+      const lastNewline = combined.lastIndexOf(10);
+      if (lastNewline < 0) {
+        descriptor.partial = combined;
+        if (readFrom + chunk.length < size) continue;
+        return;
+      }
+      const body = combined.subarray(0, lastNewline + 1).toString("utf8");
+      const tail = combined.subarray(lastNewline + 1);
+      descriptor.offset = consumed + combined.length - tail.length;
+      descriptor.partial = Buffer.from(tail);
+      this.consume(descriptor, body);
+      if (descriptor.partial.length === 0 && size <= descriptor.offset) return;
+    }
+  }
+  consume(descriptor, body) {
+    const meta = childSubagentMeta(descriptor.parentToolCallId, descriptor.agentId, descriptor.sessionId);
+    for (const line of body.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      let entry;
+      try {
+        entry = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      const message = entryMessage(entry);
+      if (!message) continue;
+      if (descriptor.skipFirstUser && message.role === "user") {
+        descriptor.skipFirstUser = false;
+        continue;
+      }
+      descriptor.skipFirstUser = false;
+      const updates = piMessageToUpdates(message, {
+        nextMessageId: () => descriptor.ids.next(message),
+        richToolContent: (result) => toolResultToContent(result),
+        cwd: descriptor.cwd
+      });
+      for (const update of updates) {
+        if (update.type === "agent_message_chunk") {
+          const part = update.content;
+          if (part.type === "text") descriptor.lastText += part.text;
+        }
+        this.emit({ ...update, _meta: meta });
+      }
+    }
+  }
+  parentAssociation(descriptor) {
+    return {
+      type: "tool_call_update",
+      toolCallId: descriptor.parentToolCallId,
+      _meta: parentSubagentMeta(descriptor.agentId, descriptor.sessionId)
+    };
+  }
+  converge(descriptor) {
+    if (descriptor.converged || this.disposed) return [];
+    descriptor.converged = true;
+    this.stopWatchers(descriptor);
+    const meta = childSubagentMeta(descriptor.parentToolCallId, descriptor.agentId, descriptor.sessionId);
+    const metaState = isTerminalSubagentState(descriptor.metaState) ? descriptor.metaState : null;
+    const state = metaState ?? descriptor.resultStatus ?? descriptor.metaState ?? "completed";
+    const completed = state === "completed";
+    const updates = [{
+      type: "turn_state",
+      state: "idle",
+      stopReason: completed ? "end_turn" : "error",
+      _meta: meta
+    }];
+    if (descriptor.foreground) return updates;
+    const output2 = completed ? descriptor.lastText.trim() || "Completed" : descriptor.error || descriptor.lastText.trim() || (state === "stopped" ? "Stopped" : "Failed");
+    updates.push({
+      type: "tool_call_update",
+      toolCallId: descriptor.parentToolCallId,
+      status: completed ? "completed" : "failed",
+      ...output2 ? { content: [{ type: "content", content: { type: "text", text: output2 } }] } : {},
+      rawOutput: output2,
+      _meta: parentSubagentMeta(descriptor.agentId, descriptor.sessionId)
+    });
+    return updates;
+  }
+  stopWatchers(descriptor) {
+    descriptor.watcher?.close();
+    descriptor.watcher = void 0;
+    descriptor.metaWatcher?.close();
+    descriptor.metaWatcher = void 0;
+    if (descriptor.timer) clearInterval(descriptor.timer);
+    descriptor.timer = void 0;
+  }
+  backgroundWork() {
+    return [...this.children.values()].filter((child) => !child.foreground && !child.converged).map((child) => ({ type: "tool_call", toolCallId: child.parentToolCallId }));
+  }
+  dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
+    for (const descriptor of this.children.values()) this.stopWatchers(descriptor);
+    this.children.clear();
+  }
+};
 
 // src/acp/core/session.ts
 function toUsageUpdate(stats) {
@@ -19018,6 +19680,7 @@ var PiAcpSession = class {
   proc;
   conn;
   fileCommands;
+  subagents;
   // Used to map abort semantics to ACP stopReason.
   // Applies to the currently running turn.
   cancelRequested = false;
@@ -19061,6 +19724,16 @@ var PiAcpSession = class {
     this.fileCommands = opts.fileCommands ?? [];
     this.initialTitlePending = opts.autoTitle ?? false;
     this.tools = new ToolCallProjector({ emit: (update) => this.emit(update), cwd: this.cwd });
+    this.subagents = new SubagentBridge({
+      parentSessionFile: opts.sessionFile ?? null,
+      emit: (update) => this.emit(update),
+      isReplaying: () => this.replaying,
+      onBackgroundFinished: () => this.emit({
+        type: "turn_state",
+        state: this.isTurnActive() ? "running" : "idle",
+        background: this.backgroundWork()
+      })
+    });
     this.unsubscribe = this.proc.onEvent((ev) => {
       if (!this.disposed) this.handlePiEvent(ev);
     });
@@ -19131,6 +19804,7 @@ var PiAcpSession = class {
     this.tools.failOutstanding(reason === "cancelled" ? "Session closed." : "Pi process stopped.");
     this.disposed = true;
     this.disposalReason = reason;
+    this.subagents.dispose();
     this.stopKeepalive();
     this.interactions.abort();
     this.unsubscribe?.();
@@ -19143,9 +19817,17 @@ var PiAcpSession = class {
     });
     this.proc.dispose();
   }
-  setStartupInfo(text2) {
-    this.startupInfo = text2;
+  setStartupInfo(text3) {
+    this.startupInfo = text3;
     this.startupInfoSent = false;
+  }
+  /** Surface a fallback that happened before the ACP session existed (e.g. skipped MCP servers). */
+  emitMcpInjectionDegraded() {
+    if (!this.mcpInjection?.degraded) return;
+    this.emitNotice(
+      `MCP injection degraded (${this.mcpInjection.serverNames.length} client server(s)): ${this.mcpInjection.warnings.join("; ")}`,
+      "warning"
+    );
   }
   /**
    * Best-effort attempt to send startup info outside of a prompt turn.
@@ -19179,8 +19861,8 @@ var PiAcpSession = class {
         this.emitQueueState(Boolean(this.pendingTurn));
       }
     };
-    const turnPromise = new Promise((resolve6, reject) => {
-      queued = { message: expandedMessage, images, title, resolve: resolve6, reject, usageOut };
+    const turnPromise = new Promise((resolve7, reject) => {
+      queued = { message: expandedMessage, images, title, resolve: resolve7, reject, usageOut };
       signal?.addEventListener("abort", abort, { once: true });
       if (this.isExecutionBusy()) {
         this.turnQueue.push(queued);
@@ -19255,12 +19937,18 @@ var PiAcpSession = class {
   beginReplay() {
     if (this.replaying) return;
     this.replaying = true;
-    this.replayFinished = new Promise((resolve6) => {
-      this.finishReplay = resolve6;
+    this.replayFinished = new Promise((resolve7) => {
+      this.finishReplay = resolve7;
     });
   }
   waitForReplay() {
     return this.replayFinished;
+  }
+  backgroundWork() {
+    return this.subagents.backgroundWork();
+  }
+  replaySubagent(parentToolCallId, result) {
+    return this.subagents.replay(parentToolCallId, result);
   }
   async endReplay() {
     this.replaying = false;
@@ -19332,8 +20020,8 @@ var PiAcpSession = class {
     } else {
       const preStats = await Promise.race([
         turn.preStats,
-        new Promise((resolve6) => {
-          const timer = setTimeout(resolve6, SESSION_STATS_TIMEOUT_MS, null);
+        new Promise((resolve7) => {
+          const timer = setTimeout(resolve7, SESSION_STATS_TIMEOUT_MS, null);
           timer.unref?.();
         })
       ]);
@@ -19462,9 +20150,9 @@ var PiAcpSession = class {
         const message = typeof ev.message === "object" && ev.message !== null ? ev.message : void 0;
         if (message?.role === "assistant") {
           const messageId = this.activeMessageId ?? this.messageIds.next(message);
-          const text2 = normalizePiAssistantText(message.content);
+          const text3 = normalizePiAssistantText(message.content);
           const thought = normalizePiThoughtText(message.content);
-          if (text2) this.emit({ type: "agent_message", messageId, content: [{ type: "text", text: text2 }] });
+          if (text3) this.emit({ type: "agent_message", messageId, content: [{ type: "text", text: text3 }] });
           if (thought) this.emit({ type: "agent_thought", messageId: `${messageId}:thought`, content: [{ type: "text", text: thought }] });
         }
         if (message?.role === "assistant" && this.pendingTurn) {
@@ -19534,10 +20222,15 @@ var PiAcpSession = class {
       }
       case "tool_execution_update": {
         this.tools.onUpdate(ev);
+        if (ev.toolName === "Agent" && ev.toolCallId) this.subagents.onToolResult(String(ev.toolCallId), ev.partialResult);
         break;
       }
       case "tool_execution_end": {
+        const childCallId = ev.toolName === "Agent" && ev.toolCallId ? String(ev.toolCallId) : null;
+        const background = subagentDetailsFromResult(ev.result)?.status === "async_launched";
+        if (childCallId && !background) this.subagents.onToolResult(childCallId, ev.result);
         this.tools.onEnd(ev);
+        if (childCallId && background) this.subagents.onToolResult(childCallId, ev.result);
         break;
       }
       case "extension_ui_request": {
@@ -19702,9 +20395,13 @@ var SessionManager = class {
         fileCommands: params.fileCommands ?? [],
         autoTitle: true,
         mcpInjection,
-        clientCapabilities: params.clientCapabilities
+        clientCapabilities: params.clientCapabilities,
+        sessionFile
       });
       this.sessions.set(sessionId, session);
+      if (mcpInjection?.degraded) {
+        session.emitMcpInjectionDegraded();
+      }
       return session;
     } catch (error2) {
       proc.dispose();
@@ -19733,7 +20430,8 @@ var SessionManager = class {
       fileCommands: params.fileCommands ?? [],
       autoTitle: false,
       mcpInjection: params.mcpInjection,
-      clientCapabilities: params.clientCapabilities
+      clientCapabilities: params.clientCapabilities,
+      sessionFile: params.sessionFile
     });
     this.sessions.set(sessionId, session);
     return session;
@@ -19773,8 +20471,8 @@ function piModelsList(data) {
 
 // src/acp/core/pi-sessions.ts
 import { randomUUID as randomUUID7 } from "node:crypto";
-import { appendFileSync, readdirSync as readdirSync2, readFileSync as readFileSync5, statSync as statSync3, lstatSync, realpathSync, openSync as openSync3, readSync, closeSync as closeSync3, existsSync as existsSync3 } from "node:fs";
-import { dirname as dirname3, join as join5, relative, resolve as resolve3, isAbsolute as isAbsolute2, sep as sep2 } from "node:path";
+import { appendFileSync, readdirSync as readdirSync2, readFileSync as readFileSync6, statSync as statSync4, lstatSync as lstatSync2, realpathSync, openSync as openSync4, readSync as readSync2, closeSync as closeSync4, existsSync as existsSync4 } from "node:fs";
+import { dirname as dirname4, join as join6, relative as relative2, resolve as resolve4, isAbsolute as isAbsolute3, sep as sep3 } from "node:path";
 
 // src/acp/core/translate/prompt.ts
 function promptToSessionTitle(blocks) {
@@ -19844,9 +20542,9 @@ function isValidSessionId(sessionId) {
   return typeof sessionId === "string" && /^[\w-]+$/.test(sessionId);
 }
 function isNestedPiSessionFile(file) {
-  const root = resolve3(getPiSessionsDir());
-  const nested = (base, path) => relative(base, dirname3(path)).split(sep2).some((segment) => NESTED_SESSION_DIRS.has(segment));
-  if (nested(root, resolve3(file))) return true;
+  const root = resolve4(getPiSessionsDir());
+  const nested = (base, path) => relative2(base, dirname4(path)).split(sep3).some((segment) => NESTED_SESSION_DIRS.has(segment));
+  if (nested(root, resolve4(file))) return true;
   try {
     return nested(realpathSync(root), realpathSync(file));
   } catch {
@@ -19854,7 +20552,7 @@ function isNestedPiSessionFile(file) {
   }
 }
 function sessionFileCache() {
-  const root = resolve3(getPiSessionsDir());
+  const root = resolve4(getPiSessionsDir());
   if (root !== cachedSessionsDir) {
     sessionFiles.clear();
     cachedSessionsDir = root;
@@ -19862,34 +20560,34 @@ function sessionFileCache() {
   return sessionFiles;
 }
 function hasLinkedSessionPath(file) {
-  const root = resolve3(getPiSessionsDir());
-  const pathFromRoot = relative(root, resolve3(file));
-  const segments = pathFromRoot.split(sep2);
-  if (segments[0] === ".." || isAbsolute2(pathFromRoot)) return false;
+  const root = resolve4(getPiSessionsDir());
+  const pathFromRoot = relative2(root, resolve4(file));
+  const segments = pathFromRoot.split(sep3);
+  if (segments[0] === ".." || isAbsolute3(pathFromRoot)) return false;
   let path = root;
   for (const segment of segments) {
-    path = join5(path, segment);
-    if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) return true;
+    path = join6(path, segment);
+    if (lstatSync2(path, { throwIfNoEntry: false })?.isSymbolicLink()) return true;
   }
   return false;
 }
 function readSessionDirFromSettings(agentDir) {
-  const settingsPath = join5(agentDir, "settings.json");
+  const settingsPath = join6(agentDir, "settings.json");
   try {
-    if (!existsSync3(settingsPath)) return null;
-    const raw = readFileSync5(settingsPath, "utf8");
+    if (!existsSync4(settingsPath)) return null;
+    const raw = readFileSync6(settingsPath, "utf8");
     const data = JSON.parse(raw);
     if (!data || typeof data !== "object" || Array.isArray(data)) return null;
     const sessionDir = data.sessionDir;
     if (typeof sessionDir !== "string" || !sessionDir.trim()) return null;
-    return isAbsolute2(sessionDir) ? sessionDir : resolve3(agentDir, sessionDir);
+    return isAbsolute3(sessionDir) ? sessionDir : resolve4(agentDir, sessionDir);
   } catch {
     return null;
   }
 }
 function getPiSessionsDir() {
   const agentDir = getPiAgentDir();
-  return readSessionDirFromSettings(agentDir) ?? join5(agentDir, "sessions");
+  return readSessionDirFromSettings(agentDir) ?? join6(agentDir, "sessions");
 }
 function walkJsonlFiles(dir, out, includeNested = false) {
   let entries;
@@ -19899,7 +20597,7 @@ function walkJsonlFiles(dir, out, includeNested = false) {
     return;
   }
   for (const entry of entries) {
-    const path = join5(dir, entry.name);
+    const path = join6(dir, entry.name);
     if (entry.isDirectory() && (includeNested || !NESTED_SESSION_DIRS.has(entry.name))) walkJsonlFiles(path, out, includeNested);
     else if (entry.isFile() && entry.name.endsWith(".jsonl")) out.push(path);
   }
@@ -19915,7 +20613,7 @@ function parseJsonLine(line) {
 function scanLines(path, opts, onLine) {
   let fd;
   try {
-    fd = openSync3(path, "r");
+    fd = openSync4(path, "r");
   } catch {
     return;
   }
@@ -19935,7 +20633,7 @@ function scanLines(path, opts, onLine) {
     while (!stop) {
       if (opts.maxBytes !== void 0 && offset >= opts.maxBytes) break;
       const readLength = opts.maxBytes !== void 0 ? Math.min(buf.length, opts.maxBytes - offset) : buf.length;
-      const n = readSync(fd, buf, 0, readLength, offset);
+      const n = readSync2(fd, buf, 0, readLength, offset);
       if (n <= 0) break;
       offset += n;
       const chunk = leftover + buf.subarray(0, n).toString("utf8");
@@ -19952,7 +20650,7 @@ function scanLines(path, opts, onLine) {
   } catch {
   } finally {
     try {
-      closeSync3(fd);
+      closeSync4(fd);
     } catch {
     }
   }
@@ -19966,17 +20664,17 @@ function readFirstLine(path) {
   return first;
 }
 function readTail(path, tailBytes = DEFAULT_TAIL_BYTES) {
-  const st = statSync3(path);
+  const st = statSync4(path);
   const start = Math.max(0, st.size - tailBytes);
   const len = st.size - start;
-  const fd = openSync3(path, "r");
+  const fd = openSync4(path, "r");
   try {
     const buf = Buffer.alloc(len);
-    const n = readSync(fd, buf, 0, buf.length, start);
+    const n = readSync2(fd, buf, 0, buf.length, start);
     return buf.subarray(0, n).toString("utf8");
   } finally {
     try {
-      closeSync3(fd);
+      closeSync4(fd);
     } catch {
     }
   }
@@ -20088,7 +20786,7 @@ function readPiSession(file) {
   }
   if (!updatedAt) {
     try {
-      updatedAt = statSync3(file).mtime.toISOString();
+      updatedAt = statSync4(file).mtime.toISOString();
     } catch {
     }
   }
@@ -20096,7 +20794,7 @@ function readPiSession(file) {
 }
 function listPiSessions() {
   const files = [];
-  walkJsonlFiles(resolve3(getPiSessionsDir()), files);
+  walkJsonlFiles(resolve4(getPiSessionsDir()), files);
   const items = files.map(readPiSession).filter((item) => item !== null);
   items.sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
   const cache = sessionFileCache();
@@ -20110,7 +20808,7 @@ function findPiSession(sessionId) {
   if (!isValidSessionId(sessionId)) return null;
   const cache = sessionFileCache();
   const file = cache.get(sessionId);
-  if (file && existsSync3(file)) {
+  if (file && existsSync4(file)) {
     try {
       const item = !hasLinkedSessionPath(file) && !isNestedPiSessionFile(file) ? readPiSession(file) : null;
       if (item?.sessionId === sessionId) return item;
@@ -20123,40 +20821,40 @@ function findPiSession(sessionId) {
 function findNestedPiSessionFile(sessionId) {
   if (!isValidSessionId(sessionId)) return null;
   const files = [];
-  walkJsonlFiles(resolve3(getPiSessionsDir()), files, true);
+  walkJsonlFiles(resolve4(getPiSessionsDir()), files, true);
   return files.find((file) => isNestedPiSessionFile(file) && readPiSessionHeader(file)?.sessionId === sessionId) ?? null;
 }
 
 // src/acp/core/session-deletion.ts
-import { lstatSync as lstatSync2, readdirSync as readdirSync3, rmSync, unlinkSync as unlinkSync3 } from "node:fs";
-import { dirname as dirname4, isAbsolute as isAbsolute3, join as join6, resolve as resolve4 } from "node:path";
+import { lstatSync as lstatSync3, readdirSync as readdirSync3, rmSync, unlinkSync as unlinkSync3 } from "node:fs";
+import { dirname as dirname5, isAbsolute as isAbsolute4, join as join7, resolve as resolve5 } from "node:path";
 function artifactDirectory(path) {
-  const stat = lstatSync2(path, { throwIfNoEntry: false });
+  const stat = lstatSync3(path, { throwIfNoEntry: false });
   if (!stat) return false;
   if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error(`Refusing non-directory or linked session artifacts: ${path}`);
   return true;
 }
 function deletePiSessionFiles(sessionFile, sessionId) {
   if (!isValidSessionId(sessionId) || isNestedPiSessionFile(sessionFile)) throw new Error("Invalid parent session");
-  const file = resolve4(sessionFile);
+  const file = resolve5(sessionFile);
   if (hasLinkedSessionPath(file)) throw new Error(`Refusing linked session path: ${file}`);
-  const stat = lstatSync2(file, { throwIfNoEntry: false });
+  const stat = lstatSync3(file, { throwIfNoEntry: false });
   const header = stat ? readPiSessionHeader(file) : null;
   if (stat && (!stat.isFile() || stat.isSymbolicLink() || !header)) throw new Error(`Invalid session file: ${file}`);
   const parentId = header?.sessionId ?? sessionId;
-  const directory = dirname4(file);
+  const directory = dirname5(file);
   for (const name of ["subagents", "workflows"]) {
-    const root = join6(directory, name);
-    if (artifactDirectory(root)) rmSync(join6(root, parentId), { recursive: true, force: true });
+    const root = join7(directory, name);
+    if (artifactDirectory(root)) rmSync(join7(root, parentId), { recursive: true, force: true });
   }
-  const worktrees = join6(directory, "worktree-sessions");
+  const worktrees = join7(directory, "worktree-sessions");
   if (artifactDirectory(worktrees)) {
     for (const entry of readdirSync3(worktrees, { withFileTypes: true })) {
       if (!entry.isFile() || !entry.name.endsWith(".jsonl")) continue;
-      const clone2 = join6(worktrees, entry.name);
+      const clone2 = join7(worktrees, entry.name);
       const parent = readPiSessionHeader(clone2)?.parentSession;
-      if (!parent || !isAbsolute3(parent)) continue;
-      const parentPath = resolve4(parent);
+      if (!parent || !isAbsolute4(parent)) continue;
+      const parentPath = resolve5(parent);
       const matches = process.platform === "win32" ? parentPath.toLowerCase() === file.toLowerCase() : parentPath === file;
       if (matches) unlinkSync3(clone2);
     }
@@ -20168,102 +20866,9 @@ function deletePiSessionFiles(sessionFile, sessionId) {
   }
 }
 
-// src/acp/core/translate/replay.ts
-function piMessageToUpdates(message, opts) {
-  const m = message;
-  const role = String(m?.role ?? "");
-  if (role === "user") {
-    const messageId = opts.nextMessageId(message);
-    const text2 = normalizePiMessageText(m?.content);
-    if (!text2) return [];
-    return [
-      {
-        type: "user_message_chunk",
-        messageId,
-        content: { type: "text", text: text2 }
-      }
-    ];
-  }
-  if (role === "assistant") {
-    const messageId = opts.nextMessageId(message);
-    const updates = [];
-    const thinking = normalizePiThoughtText(m?.content);
-    if (thinking) {
-      updates.push({
-        type: "agent_thought_chunk",
-        messageId: `${messageId}:thought`,
-        content: { type: "text", text: thinking }
-      });
-    }
-    const text2 = normalizePiAssistantText(m?.content);
-    if (text2) {
-      updates.push({
-        type: "agent_message_chunk",
-        messageId,
-        content: { type: "text", text: text2 }
-      });
-    }
-    return updates;
-  }
-  if (role === "custom") {
-    return customMessageUpdates(m);
-  }
-  if (role === "toolResult") {
-    const toolName = String(m?.toolName ?? "tool");
-    const toolCallId = String(m?.toolCallId ?? crypto.randomUUID());
-    const isError = Boolean(m?.isError);
-    const status = isError ? "failed" : "completed";
-    if (isBashTool(toolName)) {
-      const text2 = bashResultText(m);
-      return [
-        {
-          type: "tool_call",
-          toolCallId,
-          title: bashCommand(m) ?? toolName,
-          name: toolName,
-          kind: "execute",
-          status,
-          terminal: { cwd: opts.cwd }
-        },
-        {
-          type: "tool_call_update",
-          toolCallId,
-          status,
-          rawOutput: m,
-          terminal: {
-            ...text2 ? { data: text2 } : {},
-            exitCode: bashExitCode(m, isError)
-          }
-        }
-      ];
-    }
-    const content = opts.richToolContent(m);
-    return [
-      {
-        type: "tool_call",
-        toolCallId,
-        title: toolName,
-        name: toolName,
-        kind: toToolKind(toolName),
-        status,
-        rawInput: null,
-        rawOutput: m
-      },
-      {
-        type: "tool_call_update",
-        toolCallId,
-        status,
-        content: content.length ? content : null,
-        rawOutput: m
-      }
-    ];
-  }
-  return [];
-}
-
 // src/acp/core/pi-settings.ts
-import { existsSync as existsSync4, readFileSync as readFileSync6 } from "node:fs";
-import { join as join7, resolve as resolve5 } from "node:path";
+import { existsSync as existsSync5, readFileSync as readFileSync7 } from "node:fs";
+import { join as join8, resolve as resolve6 } from "node:path";
 function isObject2(x) {
   return Boolean(x) && typeof x === "object" && !Array.isArray(x);
 }
@@ -20278,8 +20883,8 @@ function deepMerge(a, b) {
 }
 function readJsonFile(path) {
   try {
-    if (!existsSync4(path)) return {};
-    const raw = readFileSync6(path, "utf-8");
+    if (!existsSync5(path)) return {};
+    const raw = readFileSync7(path, "utf-8");
     const data = JSON.parse(raw);
     return isObject2(data) ? data : {};
   } catch {
@@ -20287,8 +20892,8 @@ function readJsonFile(path) {
   }
 }
 function getMergedSettings(cwd) {
-  const globalSettingsPath = join7(getPiAgentDir(), "settings.json");
-  const projectSettingsPath = resolve5(cwd, ".pi", "settings.json");
+  const globalSettingsPath = join8(getPiAgentDir(), "settings.json");
+  const projectSettingsPath = resolve6(cwd, ".pi", "settings.json");
   const global2 = readJsonFile(globalSettingsPath);
   const project = readJsonFile(projectSettingsPath);
   return deepMerge(global2, project);
@@ -20391,10 +20996,10 @@ var RespawnGuard = class {
 
 // src/acp/core/startup-info.ts
 var import_cross_spawn3 = __toESM(require_cross_spawn(), 1);
-import { existsSync as existsSync5, readFileSync as readFileSync7, readdirSync as readdirSync4, statSync as statSync4 } from "node:fs";
-import { join as join8, basename } from "node:path";
+import { existsSync as existsSync6, readFileSync as readFileSync8, readdirSync as readdirSync4, statSync as statSync5 } from "node:fs";
+import { join as join9, basename as basename2 } from "node:path";
 function runCapture(cmd, args, timeoutMs) {
-  return new Promise((resolve6) => {
+  return new Promise((resolve7) => {
     let child;
     try {
       const launcher = resolveWindowsLauncher(cmd);
@@ -20404,7 +21009,7 @@ function runCapture(cmd, args, timeoutMs) {
         env: getPiChildEnv()
       });
     } catch {
-      resolve6(null);
+      resolve7(null);
       return;
     }
     let stdout = "";
@@ -20415,8 +21020,8 @@ function runCapture(cmd, args, timeoutMs) {
     child.stderr?.on("data", (chunk) => {
       stderr += chunk;
     });
-    child.on("error", () => resolve6(null));
-    child.on("close", () => resolve6({ stdout, stderr }));
+    child.on("error", () => resolve7(null));
+    child.on("close", () => resolve7({ stdout, stderr }));
   });
 }
 var installedPiVersion = null;
@@ -20454,8 +21059,10 @@ function compareSemver(a, b) {
 function buildMcpStartupSection(plan) {
   if (!plan || !plan.serverNames.length && !plan.warnings.length) return "";
   const lines = ["## MCP", ""];
-  if (plan.serverNames.length) {
+  if (plan.serverNames.length && !plan.degraded) {
     lines.push(`- Injected ${plan.serverNames.length} client server(s): ${plan.serverNames.join(", ")}`);
+  } else if (plan.serverNames.length && plan.degraded) {
+    lines.push(`- Skipped ${plan.serverNames.length} client server(s): ${plan.serverNames.join(", ")}`);
   }
   for (const warning of plan.warnings) lines.push(`- ${warning}`);
   lines.push("");
@@ -20486,16 +21093,16 @@ async function buildStartupInfo(opts) {
     md.push("");
   };
   const contextItems = [];
-  const contextPath = join8(opts.cwd, "AGENTS.md");
-  if (existsSync5(contextPath)) contextItems.push(contextPath);
+  const contextPath = join9(opts.cwd, "AGENTS.md");
+  if (existsSync6(contextPath)) contextItems.push(contextPath);
   addSection("Context", contextItems);
   const skillsItems = [];
   const pushSkillFromRoot = (root) => {
     try {
       for (const e of readdirSync4(root)) {
-        const p = join8(root, e);
+        const p = join9(root, e);
         try {
-          const st = statSync4(p);
+          const st = statSync5(p);
           if (st.isFile() && e.toLowerCase().endsWith(".md")) {
             skillsItems.push(p);
           }
@@ -20513,10 +21120,10 @@ async function buildStartupInfo(opts) {
         }
         for (const name of entries) {
           if (name === "node_modules" || name === ".git") continue;
-          const p = join8(dir, name);
+          const p = join9(dir, name);
           let st;
           try {
-            st = statSync4(p);
+            st = statSync5(p);
           } catch {
             continue;
           }
@@ -20530,32 +21137,32 @@ async function buildStartupInfo(opts) {
     } catch {
     }
   };
-  const globalSkillsDir = join8(getPiAgentDir(), "skills");
+  const globalSkillsDir = join9(getPiAgentDir(), "skills");
   pushSkillFromRoot(globalSkillsDir);
-  const legacyAgentsSkillsDir = join8(process.env.HOME ?? "", ".agents", "skills");
+  const legacyAgentsSkillsDir = join9(process.env.HOME ?? "", ".agents", "skills");
   pushSkillFromRoot(legacyAgentsSkillsDir);
-  const projectSkillsDir = join8(opts.cwd, ".pi", "skills");
+  const projectSkillsDir = join9(opts.cwd, ".pi", "skills");
   pushSkillFromRoot(projectSkillsDir);
   addSection("Skills", skillsItems);
   const promptsItems = [];
-  const promptsDir = join8(getPiAgentDir(), "prompts");
+  const promptsDir = join9(getPiAgentDir(), "prompts");
   try {
     const prompts = readdirSync4(promptsDir).filter((f) => f.endsWith(".md"));
-    for (const f of prompts) promptsItems.push(`/${basename(f, ".md")}`);
+    for (const f of prompts) promptsItems.push(`/${basename2(f, ".md")}`);
   } catch {
   }
   addSection("Prompts", promptsItems);
   const extItems = [];
-  const extDir = join8(getPiAgentDir(), "extensions");
+  const extDir = join9(getPiAgentDir(), "extensions");
   try {
     const exts = readdirSync4(extDir).filter((f) => f.endsWith(".ts") || f.endsWith(".js"));
-    for (const f of exts) extItems.push(join8(extDir, f));
+    for (const f of exts) extItems.push(join9(extDir, f));
   } catch {
   }
-  const settingsPaths = [join8(getPiAgentDir(), "settings.json"), join8(opts.cwd, ".pi", "settings.json")];
+  const settingsPaths = [join9(getPiAgentDir(), "settings.json"), join9(opts.cwd, ".pi", "settings.json")];
   for (const settingsPath of settingsPaths) {
     try {
-      const settings = JSON.parse(readFileSync7(settingsPath, "utf-8"));
+      const settings = JSON.parse(readFileSync8(settingsPath, "utf-8"));
       const pkgs = Array.isArray(settings?.packages) ? settings.packages : [];
       for (const pkg of pkgs) {
         const s = String(pkg);
@@ -20736,22 +21343,22 @@ async function setSessionModel(proc, requestedModelId) {
 // src/acp/core/catalog.ts
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { readFileSync as readFileSync8 } from "node:fs";
-import { join as join9 } from "node:path";
+import { readFileSync as readFileSync9 } from "node:fs";
+import { join as join10 } from "node:path";
 var execFileAsync = promisify(execFile);
 var catalogs = /* @__PURE__ */ new Map();
 var exactThinking = /* @__PURE__ */ new Map();
 var levelOrder = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 function readJson(path) {
   try {
-    return JSON.parse(readFileSync8(path, "utf8"));
+    return JSON.parse(readFileSync9(path, "utf8"));
   } catch {
     return null;
   }
 }
 function thinkingLevelMap(model) {
   const agentDir = getPiAgentDir();
-  const roots = [readJson(join9(agentDir, "models-store.json")), readJson(join9(agentDir, "models.json"))];
+  const roots = [readJson(join10(agentDir, "models-store.json")), readJson(join10(agentDir, "models.json"))];
   for (const root of roots) {
     const provider = root?.providers?.[model.provider] ?? root?.[model.provider];
     const candidates = [
@@ -20843,8 +21450,8 @@ function recordExactThinking(cwd, modelId, levels) {
 }
 
 // src/acp/core/builtin-commands.ts
-import { existsSync as existsSync6, readFileSync as readFileSync9, realpathSync as realpathSync2 } from "node:fs";
-import { join as join10, dirname as dirname5 } from "node:path";
+import { existsSync as existsSync7, readFileSync as readFileSync10, realpathSync as realpathSync2 } from "node:fs";
+import { join as join11, dirname as dirname6 } from "node:path";
 import { spawnSync } from "node:child_process";
 function builtinAvailableCommands() {
   return [
@@ -20910,10 +21517,10 @@ async function runCompact(ctx) {
     `Compaction completed.${customInstructions ? " (custom instructions applied)" : ""}`,
     tokensBefore !== null ? `Tokens before: ${tokensBefore}` : null
   ].filter(Boolean);
-  const text2 = headerLines.join("\n") + (summary ? `
+  const text3 = headerLines.join("\n") + (summary ? `
 
 ${summary}` : "");
-  return ctx.reply(text2);
+  return ctx.reply(text3);
 }
 async function runSessionStats(ctx) {
   const stats = await ctx.session.proc.getSessionStats();
@@ -20932,9 +21539,9 @@ async function runSessionStats(ctx) {
     if (typeof t.total === "number") parts.push(`total ${t.total}`);
     if (parts.length) lines.push(`Tokens: ${parts.join(", ")}`);
   }
-  const text2 = lines.length ? lines.join("\n") : `Session stats:
+  const text3 = lines.length ? lines.join("\n") : `Session stats:
 ${JSON.stringify(stats, null, 2)}`;
-  return ctx.reply(text2);
+  return ctx.reply(text3);
 }
 async function runName(ctx) {
   const name = ctx.args.join(" ").trim();
@@ -20968,9 +21575,9 @@ async function runChangelog(ctx) {
       const piPath = String(which.stdout ?? "").split(/\r?\n/)[0]?.trim();
       if (piPath) {
         const resolved = realpathSync2(piPath);
-        const pkgRoot = dirname5(dirname5(resolved));
-        const p = join10(pkgRoot, "CHANGELOG.md");
-        if (existsSync6(p)) return p;
+        const pkgRoot = dirname6(dirname6(resolved));
+        const p = join11(pkgRoot, "CHANGELOG.md");
+        if (existsSync7(p)) return p;
       }
     } catch {
     }
@@ -20978,8 +21585,8 @@ async function runChangelog(ctx) {
       const npmRoot = spawnSync("npm", ["root", "-g"], { encoding: "utf-8" });
       const root = String(npmRoot.stdout ?? "").trim();
       if (root) {
-        const p = join10(root, "@earendil-works", "pi-coding-agent", "CHANGELOG.md");
-        if (existsSync6(p)) return p;
+        const p = join11(root, "@earendil-works", "pi-coding-agent", "CHANGELOG.md");
+        if (existsSync7(p)) return p;
       }
     } catch {
     }
@@ -20989,26 +21596,26 @@ async function runChangelog(ctx) {
   if (!changelogPath) {
     return ctx.reply("Changelog not found (couldn't locate pi installation).");
   }
-  let text2 = "";
+  let text3 = "";
   try {
-    text2 = readFileSync9(changelogPath, "utf-8");
+    text3 = readFileSync10(changelogPath, "utf-8");
   } catch (e) {
     return ctx.reply(`Failed to read changelog: ${errorMessage(e)}`);
   }
   const maxChars = 2e4;
-  if (text2.length > maxChars) text2 = text2.slice(0, maxChars) + "\n\n...(truncated)...";
-  return ctx.reply(text2);
+  if (text3.length > maxChars) text3 = text3.slice(0, maxChars) + "\n\n...(truncated)...";
+  return ctx.reply(text3);
 }
 async function runExport(ctx) {
   const session = ctx.session;
   const state = await session.proc.getState();
   const sessionFile = piStateSessionFile(state);
   const messageCount = piStateMessageCount(state);
-  if (!sessionFile || messageCount === 0 || !existsSync6(sessionFile)) {
+  if (!sessionFile || messageCount === 0 || !existsSync7(sessionFile)) {
     return ctx.reply("Nothing to export yet (no session messages). Send a prompt first.");
   }
   try {
-    const raw = readFileSync9(sessionFile, "utf-8");
+    const raw = readFileSync10(sessionFile, "utf-8");
     if (raw.trim().length === 0) {
       return ctx.reply("Nothing to export yet (empty session file). Send a prompt first.");
     }
@@ -21016,7 +21623,7 @@ async function runExport(ctx) {
     return ctx.reply("Couldn't read session file for export. Try sending a prompt first.");
   }
   const safeSessionId = session.sessionId.replace(/[^a-zA-Z0-9_-]/g, "_");
-  const outputPath = join10(session.cwd, `pi-session-${safeSessionId}.html`);
+  const outputPath = join11(session.cwd, `pi-session-${safeSessionId}.html`);
   let resultPath = "";
   try {
     const result = await session.proc.exportHtml(outputPath);
@@ -21091,12 +21698,12 @@ function errorMessage(error2) {
 async function runBuiltinCommand(cmd, ctx) {
   const handler = handlers[cmd];
   if (!handler) return null;
-  const reply = async (text2) => {
+  const reply = async (text3) => {
     await ctx.conn.sessionUpdate({
       sessionId: ctx.session.sessionId,
       update: {
         type: "agent_message_chunk",
-        content: { type: "text", text: text2 }
+        content: { type: "text", text: text3 }
       }
     });
     return { stopReason: "end_turn" };
@@ -21120,6 +21727,27 @@ function warnAdditionalDirectories(method, dirs) {
   if (Array.isArray(dirs) && dirs.length > 0) {
     process.stderr.write(`[pi-acp] ${method}: additionalDirectories is not supported by pi; ignoring ${dirs.length} path(s)
 `);
+  }
+}
+function backgroundSnapshot(session) {
+  const background = session?.backgroundWork?.() ?? [];
+  return background.length ? { background } : {};
+}
+async function replayMessagesWithSubagents(session, messages, emit, cwd, seedIds) {
+  if (seedIds) session.seedMessageIds(messages);
+  for (const message of messages) {
+    const record4 = typeof message === "object" && message !== null ? message : void 0;
+    const details = subagentDetailsFromResult(record4);
+    const updates = piMessageToUpdates(message, {
+      nextMessageId: (item) => session.messageIdForReplay(item),
+      richToolContent: (result) => session.richToolContent(result),
+      cwd
+    });
+    for (const update of updates) await emit(update);
+    if (!details || !record4 || record4.role !== "toolResult") continue;
+    const parentToolCallId = typeof record4.toolCallId === "string" ? record4.toolCallId : void 0;
+    if (!parentToolCallId) continue;
+    for (const update of session.replaySubagent(parentToolCallId, record4)) await emit(update);
   }
 }
 var PiAcpAgent = class {
@@ -21146,7 +21774,7 @@ var PiAcpAgent = class {
     const sessionFile = stateSessionFile && stateSessionFile.trim() ? stateSessionFile : this.store.get(sessionId)?.sessionFile;
     if (typeof sessionFile === "string" && sessionFile.trim()) {
       try {
-        if (existsSync7(sessionFile)) unlinkSync4(sessionFile);
+        if (existsSync8(sessionFile)) unlinkSync4(sessionFile);
       } catch {
       }
     }
@@ -21210,8 +21838,10 @@ var PiAcpAgent = class {
         proc,
         fileCommands,
         mcpInjection,
-        clientCapabilities: this.clientCapabilities
+        clientCapabilities: this.clientCapabilities,
+        sessionFile: stored.sessionFile
       });
+      if (mcpInjection?.degraded) session.emitMcpInjectionDegraded();
       try {
         this.lastSessionCwd = cwd;
         this.store.upsert({ sessionId, cwd, sessionFile: stored.sessionFile });
@@ -21240,7 +21870,7 @@ var PiAcpAgent = class {
   }
   async newSession(params) {
     checkInitialConfig(params);
-    if (!isAbsolute4(params.cwd)) {
+    if (!isAbsolute5(params.cwd)) {
       throw AgentError.invalidParams(`cwd must be an absolute path: ${params.cwd}`);
     }
     warnAdditionalDirectories("session/new", params.additionalDirectories);
@@ -21387,7 +22017,7 @@ var PiAcpAgent = class {
       if (started) {
         await this.conn.sessionUpdate({
           sessionId: params.sessionId,
-          update: { type: "turn_state", state: "idle", ...response }
+          update: { type: "turn_state", state: "idle", ...response, ...backgroundSnapshot(this.sessions.maybeGet(params.sessionId)) }
         }).catch((err) => {
           if (response) throw err;
         });
@@ -21450,7 +22080,7 @@ var PiAcpAgent = class {
   }
   async loadSession(params) {
     checkInitialConfig(params);
-    if (!isAbsolute4(params.cwd)) {
+    if (!isAbsolute5(params.cwd)) {
       throw AgentError.invalidParams(`cwd must be an absolute path: ${params.cwd}`);
     }
     warnAdditionalDirectories("session/load", params.additionalDirectories);
@@ -21484,16 +22114,12 @@ var PiAcpAgent = class {
     const data = await proc.getMessages();
     const messages = piMessagesList(data);
     session.seedMessageIds([]);
-    for (const m of messages) {
-      const updates = piMessageToUpdates(m, {
-        nextMessageId: (msg) => session.messageIdForReplay(msg),
-        richToolContent: (result) => session.richToolContent(result),
-        cwd: params.cwd
-      });
-      for (const update of updates) {
-        await this.conn.sessionUpdate({ sessionId: session.sessionId, update });
-      }
-    }
+    await replayMessagesWithSubagents(
+      session,
+      messages,
+      (update) => this.conn.sessionUpdate({ sessionId: session.sessionId, update }),
+      params.cwd
+    );
     const response = {
       configOptions,
       models,
@@ -21542,7 +22168,7 @@ var PiAcpAgent = class {
   }
   async forkSession(params) {
     checkInitialConfig(params);
-    if (!isAbsolute4(params.cwd)) {
+    if (!isAbsolute5(params.cwd)) {
       throw AgentError.invalidParams(`cwd must be an absolute path: ${params.cwd}`);
     }
     warnAdditionalDirectories("session/fork", params.additionalDirectories);
@@ -21575,15 +22201,17 @@ var PiAcpAgent = class {
     const sessionId = piStateSessionId(state) ?? crypto.randomUUID();
     const sessionFile = piStateSessionFile(state);
     const fileCommands = loadSlashCommands(params.cwd);
-    this.sessions.getOrCreate(sessionId, {
+    const session = this.sessions.getOrCreate(sessionId, {
       cwd: params.cwd,
       mcpServers: params.mcpServers ?? [],
       conn: this.conn,
       proc,
       fileCommands,
       mcpInjection,
-      clientCapabilities: this.clientCapabilities
+      clientCapabilities: this.clientCapabilities,
+      sessionFile
     });
+    if (mcpInjection?.degraded) session.emitMcpInjectionDegraded();
     try {
       this.lastSessionCwd = params.cwd;
       if (sessionFile) this.store.upsert({ sessionId, cwd: params.cwd, sessionFile });
@@ -21601,7 +22229,7 @@ var PiAcpAgent = class {
     if (params.replayFrom != null && (typeof params.replayFrom !== "object" || params.replayFrom.type !== "start")) {
       throw AgentError.invalidParams("Unsupported replay cursor");
     }
-    if (!isAbsolute4(params.cwd)) {
+    if (!isAbsolute5(params.cwd)) {
       throw AgentError.invalidParams(`cwd must be an absolute path: ${params.cwd}`);
     }
     const existing = this.sessions.maybeGet(params.sessionId);
@@ -21620,15 +22248,13 @@ var PiAcpAgent = class {
         session.beginReplay();
         try {
           const messages = piMessagesList(await session.proc.getMessages());
-          session.seedMessageIds(messages);
-          for (const message of messages) {
-            const updates = piMessageToUpdates(message, {
-              nextMessageId: (item) => session.messageIdForReplay(item),
-              richToolContent: (result) => session.richToolContent(result),
-              cwd: session.cwd
-            });
-            for (const update of updates) await this.conn.sessionUpdate({ sessionId: session.sessionId, update });
-          }
+          await replayMessagesWithSubagents(
+            session,
+            messages,
+            (update) => this.conn.sessionUpdate({ sessionId: session.sessionId, update }),
+            session.cwd,
+            true
+          );
           await this.conn.sessionUpdate({ sessionId: session.sessionId, update: { type: "replay_complete" } });
         } finally {
           await session.endReplay();
@@ -21638,7 +22264,7 @@ var PiAcpAgent = class {
       }
       await this.conn.sessionUpdate({
         sessionId: session.sessionId,
-        update: { type: "turn_state", state: session.isTurnActive() ? "running" : "idle" }
+        update: { type: "turn_state", state: session.isTurnActive() ? "running" : "idle", ...backgroundSnapshot(session) }
       });
       this.lastSessionCwd = session.cwd;
       return { configOptions, modes };
@@ -21648,7 +22274,7 @@ var PiAcpAgent = class {
     }
   }
   async sessionOptions(params, signal) {
-    if (!isAbsolute4(params.cwd)) throw AgentError.invalidParams(`cwd must be an absolute path: ${params.cwd}`);
+    if (!isAbsolute5(params.cwd)) throw AgentError.invalidParams(`cwd must be an absolute path: ${params.cwd}`);
     if (signal?.aborted) throw new AgentError(-32800, "Request cancelled", signal.reason);
     if (params.sessionId != null && !isValidSessionId(params.sessionId)) throw AgentError.invalidParams("Invalid sessionId");
     if (params.sessionId) {
@@ -21658,7 +22284,7 @@ var PiAcpAgent = class {
         return { configOptions: (await getSessionConfiguration(active.proc)).configOptions };
       }
       const stored = this.findStoredSession(params.sessionId);
-      if (!stored || !existsSync7(stored.sessionFile)) throw new AgentError(-32002, "Session not found", { sessionId: params.sessionId });
+      if (!stored || !existsSync8(stored.sessionFile)) throw new AgentError(-32002, "Session not found", { sessionId: params.sessionId });
       if (stored.cwd !== params.cwd) throw AgentError.invalidParams("cwd does not match session");
     }
     const selection = params.sessionId ? readPiSessionConfigSelection(this.findStoredSession(params.sessionId).sessionFile) : getDefaultModelSettings(params.cwd);
@@ -21684,7 +22310,7 @@ var PiAcpAgent = class {
     const active = this.sessions.maybeGet(params.sessionId);
     if (active) return { status: "open", state: { state: active.isTurnActive() ? "running" : "idle" } };
     const stored = this.findStoredSession(params.sessionId);
-    if (!stored || !existsSync7(stored.sessionFile)) throw new AgentError(-32002, "Session not found", { sessionId: params.sessionId });
+    if (!stored || !existsSync8(stored.sessionFile)) throw new AgentError(-32002, "Session not found", { sessionId: params.sessionId });
     return { status: "saved" };
   }
   async setSessionTitle(params) {
@@ -21696,7 +22322,7 @@ var PiAcpAgent = class {
       await active.setSessionName(title);
     } else {
       const stored = this.findStoredSession(params.sessionId);
-      if (!stored || !existsSync7(stored.sessionFile)) throw new AgentError(-32002, "Session not found", { sessionId: params.sessionId });
+      if (!stored || !existsSync8(stored.sessionFile)) throw new AgentError(-32002, "Session not found", { sessionId: params.sessionId });
       appendPiSessionTitle(stored.sessionFile, title);
     }
     return { title };
@@ -21859,6 +22485,10 @@ function translateUpdate(event) {
       return tagged(event);
     case "compaction_update":
       return tagged(event);
+    case "tool_call_content_chunk": {
+      if (event._meta == null) return null;
+      return { sessionUpdate: "tool_call_update", toolCallId: event.toolCallId, content: [wireContent(event.content)], _meta: event._meta };
+    }
     default:
       return null;
   }
@@ -21920,7 +22550,7 @@ function buildV1App(onAgent) {
 
 // src/acp/adapters/v2/wire.ts
 import { randomUUID as randomUUID9 } from "node:crypto";
-import { isAbsolute as isAbsolute5 } from "node:path";
+import { isAbsolute as isAbsolute6 } from "node:path";
 function capabilities() {
   return {
     session: {
@@ -21989,11 +22619,11 @@ function toolContent(content) {
     if (item.type !== "diff") return [item];
     const { oldText, newText, _meta } = item;
     const path = item.absolutePath ?? item.path;
-    const text2 = { type: "content", content: { type: "text", text: path + "\nBefore:\n" + (oldText ?? "") + "\nAfter:\n" + newText } };
-    if (!isAbsolute5(path)) return [text2];
+    const text3 = { type: "content", content: { type: "text", text: path + "\nBefore:\n" + (oldText ?? "") + "\nAfter:\n" + newText } };
+    if (!isAbsolute6(path)) return [text3];
     const change = oldText == null ? { operation: "add", path } : { operation: "modify", path };
     if (/[^\x21\x23-\x5b\x5d-\x7e]/.test(path) || /[\0]/.test((oldText ?? "") + newText)) {
-      return [{ type: "diff", changes: [change], ..._meta === void 0 ? {} : { _meta } }, text2];
+      return [{ type: "diff", changes: [change], ..._meta === void 0 ? {} : { _meta } }, text3];
     }
     const lines = (value) => value === "" ? [] : value.replace(/\n$/, "").split("\n");
     const before = lines(oldText ?? "");
@@ -22027,10 +22657,11 @@ function terminalUpdates(event) {
   if (event.type !== "tool_call" && event.type !== "tool_call_update" || !event.terminal) return [];
   const { cwd, data, exitCode } = event.terminal;
   const terminalId = event.toolCallId;
+  const meta = event._meta === void 0 ? {} : { _meta: event._meta };
   const updates = [];
-  if (cwd !== void 0) updates.push({ sessionUpdate: "terminal_update", terminalId, cwd });
-  if (data) updates.push({ sessionUpdate: "terminal_output_chunk", terminalId, data: Buffer.from(data).toString("base64") });
-  if (exitCode !== void 0) updates.push({ sessionUpdate: "terminal_update", terminalId, exitStatus: { exitCode } });
+  if (cwd !== void 0) updates.push({ sessionUpdate: "terminal_update", terminalId, cwd, ...meta });
+  if (data) updates.push({ sessionUpdate: "terminal_output_chunk", terminalId, data: Buffer.from(data).toString("base64"), ...meta });
+  if (exitCode !== void 0) updates.push({ sessionUpdate: "terminal_update", terminalId, exitStatus: { exitCode }, ...meta });
   return updates;
 }
 function tagged2(event) {
@@ -22069,6 +22700,8 @@ function translateUpdate2(event, nextMessageId = randomUUID9) {
         case "refusal":
           return { ...rest, stopReason, sessionUpdate: "state_update" };
         case "cancelled":
+          return { ...rest, stopReason, sessionUpdate: "state_update" };
+        case "error":
           return { ...rest, stopReason, sessionUpdate: "state_update" };
         default:
           return { ...rest, ...stopReason === null ? { stopReason } : {}, sessionUpdate: "state_update" };
@@ -22185,15 +22818,15 @@ function connectPiAgent(stream2) {
 // src/acp/main.ts
 var input = new WritableStream({
   write(chunk) {
-    return new Promise((resolve6) => {
-      if (process.stdout.destroyed || !process.stdout.writable) return resolve6();
+    return new Promise((resolve7) => {
+      if (process.stdout.destroyed || !process.stdout.writable) return resolve7();
       try {
         process.stdout.write(chunk, (err) => {
           void err;
-          resolve6();
+          resolve7();
         });
       } catch {
-        resolve6();
+        resolve7();
       }
     });
   }

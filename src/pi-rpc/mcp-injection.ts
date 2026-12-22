@@ -7,6 +7,8 @@ export type McpInjectionPlanner = {
   serverNames: string[]
   /** Human-readable reasons for skipped servers; also written to stderr. */
   warnings: string[]
+  /** Set when client MCP servers were skipped after the descriptor was prepared. */
+  degraded?: boolean
   /** Best-effort removal of the descriptor file. Safe to call more than once. */
   cleanup: () => void
 }

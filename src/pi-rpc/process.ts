@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { getPiCommand, resolveWindowsLauncher, shouldUseShellForPiCommand } from './command.ts'
 import { getPiChildEnv } from './environment.ts'
 import { PI_ACP_MCP_DESCRIPTOR_ENV, type McpInjectionPlanner } from './mcp-injection.ts'
-import { canInjectMcpWithPi } from './version.ts'
+import { probeMcpInjectionSupport } from './version.ts'
 import { fileURLToPath } from 'node:url'
 
 export class PiRpcSpawnError extends Error {
@@ -281,18 +281,26 @@ export class PiRpcProcess implements PiRpc {
     // The bundled extension registers client-provided MCP servers with pi's native MCP support.
     let mcpBootstrapPath: string | null = null
     if (mcpInjection) {
+      let probe: Awaited<ReturnType<typeof probeMcpInjectionSupport>>
       try {
-        if (await canInjectMcpWithPi(cmd, params.cwd)) {
-          mcpBootstrapPath = resolveBootstrapPath()
-          if (!mcpBootstrapPath) {
-            console.warn(
-              '[pi-acp] MCP injection: bundled pi extension not found next to the tachikoma-acp install; skipping client MCP servers'
-            )
-          }
-        }
+        probe = await probeMcpInjectionSupport(cmd, params.cwd)
       } catch (error) {
         mcpInjection.cleanup()
         throw error
+      }
+      if (probe.injectable) {
+        mcpBootstrapPath = resolveBootstrapPath()
+        if (!mcpBootstrapPath) {
+          const reason = 'bundled pi extension not found next to the tachikoma-acp install'
+          mcpInjection.degraded = true
+          mcpInjection.warnings.push(reason)
+          console.warn(`[pi-acp] MCP injection: ${reason}; skipping client MCP servers`)
+        }
+      } else {
+        const reason = `version probe failed (${probe.reason})`
+        mcpInjection.degraded = true
+        mcpInjection.warnings.push(`skipped ${mcpInjection.serverNames.length} client MCP server(s): ${reason}`)
+        console.warn(`[pi-acp] MCP injection: ${probe.reason}; skipping client MCP servers`)
       }
       if (!mcpBootstrapPath) {
         mcpInjection.cleanup()
