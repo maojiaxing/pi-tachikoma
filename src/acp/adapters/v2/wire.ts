@@ -177,6 +177,16 @@ export function translateUpdate(event: AgentEvent, nextMessageId: () => string =
     }
     case 'agent_message': return tagged(event)
     case 'agent_thought': return tagged(event)
+    case 'subagent': {
+      // Native v2 subagent upsert with the draft's strict patch semantics.
+      const { type, state, stopReason, ...rest } = event
+      const update: Record<string, unknown> = { ...rest }
+      if (state !== undefined) {
+        update.state = state === 'running' ? { state: 'running' } : { state: 'idle', ...(stopReason ? { stopReason } : {}) }
+      }
+      delete update.stopReason
+      return { sessionUpdate: 'subagent_update', ...update } as unknown as SessionUpdate
+    }
     case 'tool_call_content_chunk': return { toolCallId: event.toolCallId, content: toolContent([event.content])?.[0]!, sessionUpdate: 'tool_call_content_chunk', ...(event._meta === undefined ? {} : { _meta: event._meta }) }
     case 'user_message_chunk':
     case 'agent_message_chunk':
@@ -191,8 +201,14 @@ export function translateUpdate(event: AgentEvent, nextMessageId: () => string =
     }
     case 'tool_call':
     case 'tool_call_update': {
-      const { type, terminal, ...rest } = event
-      return { ...toolCall(rest), sessionUpdate: 'tool_call_update',
+      const { type, terminal, sessionId, ...rest } = event
+      const child = typeof sessionId === 'string' && sessionId ? sessionId : null
+      const content = child == null
+        ? toolContent(rest.content)
+        : [...(toolContent(rest.content) ?? []), { type: 'session', sessionId: child } satisfies ToolCallContent]
+      const { content: _, ...call } = rest as typeof rest & { content?: unknown }
+      return { ...call, sessionUpdate: 'tool_call_update',
+        ...(content === undefined ? {} : { content }),
         ...(terminal?.cwd === undefined ? {} : { content: [{ type: 'terminal', terminalId: event.toolCallId }] }) }
     }
     case 'available_commands_update': {

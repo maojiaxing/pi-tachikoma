@@ -316,6 +316,16 @@ export class SubagentBridge {
       descriptor.foreground = true
     }
     this.children.set(parentToolCallId, descriptor)
+    if (!replay) {
+      // Native v2 declaration; the first upsert establishes ownership, later ones patch.
+      this.emit({
+        type: 'subagent',
+        sessionId: descriptor.sessionId,
+        title: descriptor.agentId,
+        state: descriptor.terminal || isTerminalSubagentState(descriptor.metaState) ? 'idle' : 'running'
+      })
+      descriptor.announcedSessionId = descriptor.sessionId
+    }
     if (!descriptor.watched) this.attachWatchers(descriptor, scope)
     if (!replay) this.poll(descriptor, scope)
     return parentSubagentMeta(descriptor.agentId, descriptor.sessionId)
@@ -335,7 +345,7 @@ export class SubagentBridge {
     descriptor.startAtEnd = false
     descriptor.skipFirstUser = end === 0
     descriptor.ids = new MessageIds(`pi-acp:sub:${descriptor.agentId}`)
-    const updates: AgentEvent[] = [this.parentAssociation(descriptor), ...translateChildHistory({ ...descriptor, state: null }, parentToolCallId, raw.subarray(0, end).toString('utf8'), descriptor.ids)]
+    const updates: AgentEvent[] = [{ type: 'subagent', sessionId: descriptor.sessionId, title: descriptor.agentId }, this.parentAssociation(descriptor), ...translateChildHistory({ ...descriptor, state: null }, parentToolCallId, raw.subarray(0, end).toString('utf8'), descriptor.ids)]
     descriptor.announcedSessionId = descriptor.sessionId
     for (const update of updates) {
       if (update.type === 'agent_message_chunk' && update.content.type === 'text') descriptor.lastText += update.content.text
@@ -387,6 +397,8 @@ export class SubagentBridge {
       if (isTerminalSubagentState(meta.state)) descriptor.terminal = true
     }
     if (descriptor.announcedSessionId !== descriptor.sessionId) {
+      // Session id was resolved late (metadata may lag): emit the native declaration now.
+      this.emit({ type: 'subagent', sessionId: descriptor.sessionId, title: descriptor.agentId })
       this.emit(this.parentAssociation(descriptor))
       descriptor.announcedSessionId = descriptor.sessionId
     }
@@ -484,6 +496,7 @@ export class SubagentBridge {
     return {
       type: 'tool_call_update',
       toolCallId: descriptor.parentToolCallId,
+      sessionId: descriptor.sessionId,
       _meta: parentSubagentMeta(descriptor.agentId, descriptor.sessionId)
     }
   }
@@ -496,7 +509,10 @@ export class SubagentBridge {
     const metaState = isTerminalSubagentState(descriptor.metaState) ? descriptor.metaState : null
     const state = metaState ?? descriptor.resultStatus ?? descriptor.metaState ?? 'completed'
     const completed = state === 'completed'
-    const updates: AgentEvent[] = [{
+    const updates: AgentEvent[] = [
+      // Native v2 state snapshot on the child association (mirrors its final state).
+      { type: 'subagent', sessionId: descriptor.sessionId, state: 'idle', stopReason: completed ? 'end_turn' : 'error' },
+      {
       type: 'turn_state',
       state: 'idle',
       stopReason: completed ? 'end_turn' : 'error',
@@ -513,6 +529,7 @@ export class SubagentBridge {
       type: 'tool_call_update',
       toolCallId: descriptor.parentToolCallId,
       status: completed ? 'completed' : 'failed',
+      sessionId: descriptor.sessionId,
       ...(output ? { content: [{ type: 'content' as const, content: { type: 'text' as const, text: output } }] } : {}),
       rawOutput: output,
       _meta: parentSubagentMeta(descriptor.agentId, descriptor.sessionId)

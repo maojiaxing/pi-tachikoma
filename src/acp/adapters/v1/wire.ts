@@ -56,7 +56,12 @@ export function translateUpdate(event: AgentEvent): SessionUpdate | null {
         ...(terminal ? terminalFields(terminal, event.toolCallId, event._meta) : {}) }
     }
     case 'tool_call_update': {
-      const { type, terminal, content, ...rest } = event
+      // v1 has no native subagent association; the legacy scoped _meta pointers keep working.
+      const { type, terminal, content, sessionId, ...rest } = event
+      if (sessionId != null) {
+        const previous = (rest._meta ?? {}) as Record<string, unknown>
+        rest._meta = { ...previous, subagent: { ...((previous.subagent as Record<string, unknown>) ?? {}), sessionId } }
+      }
       return { ...rest, sessionUpdate: type,
         ...(content === undefined ? {} : { content: content === null ? null : content.map(wireContent) }),
         ...(terminal ? terminalFields(terminal, event.toolCallId, event._meta) : {}) }
@@ -76,6 +81,7 @@ export function translateUpdate(event: AgentEvent): SessionUpdate | null {
       if (event._meta == null) return null
       return { sessionUpdate: 'tool_call_update', toolCallId: event.toolCallId, content: [wireContent(event.content)], _meta: event._meta }
     }
+    case 'subagent': return null // Native v2 subagent association has no v1 variant.
     default: return null // New core events are opt-in on the frozen v1 wire.
   }
 }

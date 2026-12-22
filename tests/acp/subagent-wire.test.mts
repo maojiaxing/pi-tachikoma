@@ -165,6 +165,36 @@ test('v2 terminalUpdates keeps scoped metadata on every emitted frame', () => {
   for (const frame of frames) assert.deepEqual(frame._meta, childMeta)
 })
 
+test('v2 wire maps native subagent upserts and tool session references', () => {
+  const running = v2Update({ type: 'subagent', sessionId: 'child-1', title: 'explorer', description: 'searches', state: 'running' })
+  assert.deepEqual(running, {
+    sessionUpdate: 'subagent_update', sessionId: 'child-1', title: 'explorer', description: 'searches', state: { state: 'running' }
+  })
+  assert.ok(running && SessionUpdate.isSubagentUpdate(running))
+  const finished = v2Update({ type: 'subagent', sessionId: 'child-1', state: 'idle', stopReason: 'error' })
+  assert.deepEqual(finished, {
+    sessionUpdate: 'subagent_update', sessionId: 'child-1', state: { state: 'idle', stopReason: 'error' }
+  })
+  assert.equal(v1Update({ type: 'subagent', sessionId: 'child-1', state: 'idle' }), null)
+
+  const referenced: AgentEvent = {
+    type: 'tool_call_update', toolCallId: 'call-1', status: 'completed', sessionId: 'child-1',
+    content: [{ type: 'content', content: { type: 'text', text: 'done' } }]
+  }
+  const wire = v2Update(referenced)
+  assert.ok(wire && SessionUpdate.isToolCallUpdate(wire))
+  assert.deepEqual(wire.content, [
+    { type: 'content', content: { type: 'text', text: 'done' } },
+    { type: 'session', sessionId: 'child-1' }
+  ])
+  // v1 keeps working through legacy scoped _meta pointers instead of a native reference.
+  const legacy = v1Update({ type: 'tool_call_update', toolCallId: 'call-1', sessionId: 'child-1' })
+  assert.deepEqual(legacy, {
+    sessionUpdate: 'tool_call_update', toolCallId: 'call-1',
+    _meta: { subagent: { sessionId: 'child-1' } }
+  })
+})
+
 test('v2 scoped turn_state error is accepted as an SDK idle error state update', () => {
   const wire = v2Update({ type: 'turn_state', state: 'idle', stopReason: 'error', _meta: childMeta })
   assert.deepEqual(wire, {

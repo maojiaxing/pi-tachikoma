@@ -19405,6 +19405,15 @@ var SubagentBridge = class {
       descriptor.foreground = true;
     }
     this.children.set(parentToolCallId, descriptor);
+    if (!replay) {
+      this.emit({
+        type: "subagent",
+        sessionId: descriptor.sessionId,
+        title: descriptor.agentId,
+        state: descriptor.terminal || isTerminalSubagentState(descriptor.metaState) ? "idle" : "running"
+      });
+      descriptor.announcedSessionId = descriptor.sessionId;
+    }
     if (!descriptor.watched) this.attachWatchers(descriptor, scope);
     if (!replay) this.poll(descriptor, scope);
     return parentSubagentMeta(descriptor.agentId, descriptor.sessionId);
@@ -19426,7 +19435,7 @@ var SubagentBridge = class {
     descriptor.startAtEnd = false;
     descriptor.skipFirstUser = end === 0;
     descriptor.ids = new MessageIds(`pi-acp:sub:${descriptor.agentId}`);
-    const updates = [this.parentAssociation(descriptor), ...translateChildHistory({ ...descriptor, state: null }, parentToolCallId, raw.subarray(0, end).toString("utf8"), descriptor.ids)];
+    const updates = [{ type: "subagent", sessionId: descriptor.sessionId, title: descriptor.agentId }, this.parentAssociation(descriptor), ...translateChildHistory({ ...descriptor, state: null }, parentToolCallId, raw.subarray(0, end).toString("utf8"), descriptor.ids)];
     descriptor.announcedSessionId = descriptor.sessionId;
     for (const update of updates) {
       if (update.type === "agent_message_chunk" && update.content.type === "text") descriptor.lastText += update.content.text;
@@ -19482,6 +19491,7 @@ var SubagentBridge = class {
       if (isTerminalSubagentState(meta.state)) descriptor.terminal = true;
     }
     if (descriptor.announcedSessionId !== descriptor.sessionId) {
+      this.emit({ type: "subagent", sessionId: descriptor.sessionId, title: descriptor.agentId });
       this.emit(this.parentAssociation(descriptor));
       descriptor.announcedSessionId = descriptor.sessionId;
     }
@@ -19594,6 +19604,7 @@ var SubagentBridge = class {
     return {
       type: "tool_call_update",
       toolCallId: descriptor.parentToolCallId,
+      sessionId: descriptor.sessionId,
       _meta: parentSubagentMeta(descriptor.agentId, descriptor.sessionId)
     };
   }
@@ -19605,18 +19616,23 @@ var SubagentBridge = class {
     const metaState = isTerminalSubagentState(descriptor.metaState) ? descriptor.metaState : null;
     const state = metaState ?? descriptor.resultStatus ?? descriptor.metaState ?? "completed";
     const completed = state === "completed";
-    const updates = [{
-      type: "turn_state",
-      state: "idle",
-      stopReason: completed ? "end_turn" : "error",
-      _meta: meta
-    }];
+    const updates = [
+      // Native v2 state snapshot on the child association (mirrors its final state).
+      { type: "subagent", sessionId: descriptor.sessionId, state: "idle", stopReason: completed ? "end_turn" : "error" },
+      {
+        type: "turn_state",
+        state: "idle",
+        stopReason: completed ? "end_turn" : "error",
+        _meta: meta
+      }
+    ];
     if (descriptor.foreground) return updates;
     const output2 = completed ? descriptor.lastText.trim() || "Completed" : descriptor.error || descriptor.lastText.trim() || (state === "stopped" ? "Stopped" : "Failed");
     updates.push({
       type: "tool_call_update",
       toolCallId: descriptor.parentToolCallId,
       status: completed ? "completed" : "failed",
+      sessionId: descriptor.sessionId,
       ...output2 ? { content: [{ type: "content", content: { type: "text", text: output2 } }] } : {},
       rawOutput: output2,
       _meta: parentSubagentMeta(descriptor.agentId, descriptor.sessionId)
@@ -22457,7 +22473,11 @@ function translateUpdate(event) {
       };
     }
     case "tool_call_update": {
-      const { type, terminal, content, ...rest } = event;
+      const { type, terminal, content, sessionId, ...rest } = event;
+      if (sessionId != null) {
+        const previous = rest._meta ?? {};
+        rest._meta = { ...previous, subagent: { ...previous.subagent ?? {}, sessionId } };
+      }
       return {
         ...rest,
         sessionUpdate: type,
@@ -22489,6 +22509,9 @@ function translateUpdate(event) {
       if (event._meta == null) return null;
       return { sessionUpdate: "tool_call_update", toolCallId: event.toolCallId, content: [wireContent(event.content)], _meta: event._meta };
     }
+    case "subagent":
+      return null;
+    // Native v2 subagent association has no v1 variant.
     default:
       return null;
   }
@@ -22711,6 +22734,15 @@ function translateUpdate2(event, nextMessageId = randomUUID9) {
       return tagged2(event);
     case "agent_thought":
       return tagged2(event);
+    case "subagent": {
+      const { type, state, stopReason, ...rest } = event;
+      const update = { ...rest };
+      if (state !== void 0) {
+        update.state = state === "running" ? { state: "running" } : { state: "idle", ...stopReason ? { stopReason } : {} };
+      }
+      delete update.stopReason;
+      return { sessionUpdate: "subagent_update", ...update };
+    }
     case "tool_call_content_chunk":
       return { toolCallId: event.toolCallId, content: toolContent([event.content])?.[0], sessionUpdate: "tool_call_content_chunk", ...event._meta === void 0 ? {} : { _meta: event._meta } };
     case "user_message_chunk":
@@ -22729,10 +22761,14 @@ function translateUpdate2(event, nextMessageId = randomUUID9) {
     }
     case "tool_call":
     case "tool_call_update": {
-      const { type, terminal, ...rest } = event;
+      const { type, terminal, sessionId, ...rest } = event;
+      const child = typeof sessionId === "string" && sessionId ? sessionId : null;
+      const content = child == null ? toolContent(rest.content) : [...toolContent(rest.content) ?? [], { type: "session", sessionId: child }];
+      const { content: _, ...call } = rest;
       return {
-        ...toolCall(rest),
+        ...call,
         sessionUpdate: "tool_call_update",
+        ...content === void 0 ? {} : { content },
         ...terminal?.cwd === void 0 ? {} : { content: [{ type: "terminal", terminalId: event.toolCallId }] }
       };
     }

@@ -129,6 +129,11 @@ test('foreground Agent call streams scoped thought and assistant before one pare
   })
   await until(() => f.updates().some(event => event.type === 'tool_call_content_chunk' && event.toolCallId === callId), 'foreground update')
 
+  // Native v2 declaration arrives once the child result details are known.
+  await until(() => f.updates().some(event => event.type === 'subagent' && event.sessionId === childSessionId), 'native subagent declaration')
+  const declared = f.updates().find(event => event.type === 'subagent' && event.sessionId === childSessionId)
+  assert.equal(declared?.type === 'subagent' && declared.state, 'running')
+
   appendFileSync(f.childFile, childAssistant('foreground answer', 'foreground thought', 2))
   await until(() => {
     const events = f.updates()
@@ -210,6 +215,11 @@ test('background Agent completion emits a root terminal with child output, scope
   assert.ok(scopedIdle)
   assert.deepEqual(scopedIdle._meta, scope)
   assert.equal(scopedIdle.stopReason, 'end_turn')
+
+  // Native v2 child state snapshot mirrors the final state before the parent card converges.
+  const nativeFinish = f.updates().filter(event => event.type === 'subagent' && event.sessionId === childSessionId)
+  const finalDeclaration = nativeFinish[nativeFinish.length - 1]
+  assert.ok(finalDeclaration && finalDeclaration.type === 'subagent' && finalDeclaration.state === 'idle' && finalDeclaration.stopReason === 'end_turn')
 
   const thought = events.find(event => event.type === 'agent_thought_chunk' && f.scopedTo(callId)(event))
   const message = events.find(event => event.type === 'agent_message_chunk' && f.scopedTo(callId)(event))

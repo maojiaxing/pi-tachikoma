@@ -136,6 +136,8 @@ export type AgentEvent =
       rawInput?: unknown
       rawOutput?: unknown
       terminal?: ToolCallTerminal
+      /** Reports the linked child subagent session (v2 SessionReference association). */
+      sessionId?: string
       _meta?: Meta
     }
   | {
@@ -150,8 +152,11 @@ export type AgentEvent =
       rawInput?: unknown
       rawOutput?: unknown
       terminal?: ToolCallTerminal
+      /** Reports or clears the linked child subagent session (core camelCase, never null). */
+      sessionId?: string | null
       _meta?: Meta
     }
+  | { type: 'subagent'; sessionId: string; title?: string | null; description?: string | null; state?: 'running' | 'idle'; stopReason?: TurnStopReason | null; _meta?: Meta }
   | { type: 'plan'; entries: PlannerEntry[]; _meta?: Meta }
   | {
       type: 'plan_update'
