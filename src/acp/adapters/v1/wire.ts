@@ -39,7 +39,8 @@ function tagged<T extends { type: string }>(event: T): Omit<T, 'type'> & { sessi
   return { ...rest, sessionUpdate: event.type }
 }
 
-export function translateUpdate(event: AgentEvent): SessionUpdate | null {
+export function translateUpdate(rawEvent: AgentEvent): SessionUpdate | null {
+  const { targetSessionId: _targetSessionId, ...event } = rawEvent
   if (event.type === 'turn_state' || event.type === 'user_message') return null
   if (event.type === 'config_option_update') {
     const { type, configOptions, ...rest } = event

@@ -8,15 +8,16 @@ import { getAuthMethods } from '../../core/auth.ts'
 import { wireRequest } from '../request.ts'
 import { configOption, promptResponse, sessionResponse, translateUpdate } from './wire.ts'
 
-function createV1AcpClient(client: AgentContext, signal: AbortSignal): AcpClient {
+function createV1AcpClient(client: AgentContext, signal: AbortSignal, resolveSessionId: (sessionId: string) => string): AcpClient {
   return {
     signal,
     sessionUpdate: async ({ sessionId, update }) => {
+      // v1 degrades child targetSessionId back to the enclosing root sessionId (with legacy _meta pointers).
       const translated = translateUpdate(update)
       if (translated) await client.notify(methods.client.session.update, { sessionId, update: translated })
     },
-    requestPermission: params => client.request(methods.client.session.requestPermission, params),
-    createElicitation: params => client.request(methods.client.elicitation.create, params)
+    requestPermission: params => client.request(methods.client.session.requestPermission, { ...params, sessionId: resolveSessionId(params.sessionId) }),
+    createElicitation: params => client.request(methods.client.elicitation.create, { ...params, sessionId: resolveSessionId(params.sessionId) })
   }
 }
 
@@ -30,7 +31,7 @@ export function buildV1App(onAgent: (agent: PiAcpAgent) => void): AgentApp {
   let agent: PiAcpAgent
   return agentApp()
     .onConnect(context => {
-      agent = new PiAcpAgent(createV1AcpClient(context.client, context.signal))
+      agent = new PiAcpAgent(createV1AcpClient(context.client, context.signal, sessionId => agent?.rootSessionIdFor(sessionId) ?? sessionId))
       onAgent(agent)
     })
     .onRequest(methods.agent.initialize, async ctx => {

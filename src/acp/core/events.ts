@@ -96,6 +96,21 @@ export type EventUsage = {
   outputTokens: number
 }
 
+export type EventError = {
+  code: number
+  message: string
+  data?: unknown
+}
+
+export type BackgroundWorkItem =
+  | { type: 'subagent'; sessionId: string; _meta?: Meta }
+  | { type: 'tool_call'; toolCallId: string; _meta?: Meta }
+
+export type SubagentCapabilities = {
+  cancel?: Record<string, unknown> | null
+  _meta?: Meta
+}
+
 export type EventStopReason = 'end_turn' | 'max_tokens' | 'max_turn_requests' | 'refusal' | 'cancelled'
 /** State-update stop reasons also cover a failed background/subagent run. */
 export type TurnStopReason = EventStopReason | 'error'
@@ -107,7 +122,7 @@ type PlannerEntry = {
   _meta?: Meta
 }
 
-export type AgentEvent =
+type AgentEventPayload =
   | { type: 'user_message_chunk'; content: ContentBlock; messageId?: string | null; _meta?: Meta }
   | { type: 'agent_message_chunk'; content: ContentBlock; messageId?: string | null; _meta?: Meta }
   | { type: 'agent_thought_chunk'; content: ContentBlock; messageId?: string | null; _meta?: Meta }
@@ -115,12 +130,24 @@ export type AgentEvent =
   | { type: 'agent_thought'; messageId: string; content?: ContentBlock[] | null; _meta?: Meta }
   | { type: 'tool_call_content_chunk'; toolCallId: string; content: ToolCallContent; _meta?: Meta }
   | { type: 'user_message'; messageId: string; content?: ContentBlock[] | null; _meta?: Meta }
-  | { type: 'turn_state'; state: 'running'; background?: Array<{ type: 'tool_call'; toolCallId: string }>; _meta?: Meta }
+  | {
+      type: 'session_message'
+      messageId: string
+      senderSessionId?: string | null
+      recipientSessionId?: string | null
+      senderMessageId?: string | null
+      recipientMessageId?: string | null
+      content?: ContentBlock[] | null
+      _meta?: Meta
+    }
+  | { type: 'session_message_chunk'; messageId: string; content: ContentBlock; _meta?: Meta }
+  | { type: 'turn_state'; state: 'running'; background?: BackgroundWorkItem[]; _meta?: Meta }
   | {
       type: 'turn_state'
       state: 'idle'
       stopReason?: TurnStopReason | null
-      background?: Array<{ type: 'tool_call'; toolCallId: string }>
+      error?: EventError | null
+      background?: BackgroundWorkItem[]
       usage?: EventUsage | null
       _meta?: Meta
     }
@@ -156,7 +183,20 @@ export type AgentEvent =
       sessionId?: string | null
       _meta?: Meta
     }
-  | { type: 'subagent'; sessionId: string; title?: string | null; description?: string | null; state?: 'running' | 'idle'; stopReason?: TurnStopReason | null; _meta?: Meta }
+  | {
+      type: 'subagent'
+      sessionId: string
+      title?: string | null
+      description?: string | null
+      cwd?: string | null
+      additionalDirectories?: string[] | null
+      capabilities?: SubagentCapabilities | null
+      state?: 'running' | 'idle' | null
+      stopReason?: TurnStopReason | null
+      error?: EventError | null
+      background?: BackgroundWorkItem[]
+      _meta?: Meta
+    }
   | { type: 'plan'; entries: PlannerEntry[]; _meta?: Meta }
   | {
       type: 'plan_update'
@@ -199,3 +239,6 @@ export type AgentEvent =
       content: ContentBlock
       _meta?: Meta
     }
+
+/** Core event routed to the enclosing root session, or `targetSessionId` on ACP v2. */
+export type AgentEvent = AgentEventPayload extends infer T ? T & { targetSessionId?: string } : never

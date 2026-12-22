@@ -147,7 +147,8 @@ function tagged<T extends { type: string }>(event: T): Omit<T, 'type'> & { sessi
   return { ...rest, sessionUpdate: event.type }
 }
 
-export function translateUpdate(event: AgentEvent, nextMessageId: () => string = randomUUID): SessionUpdate | null {
+export function translateUpdate(rawEvent: AgentEvent, nextMessageId: () => string = randomUUID): SessionUpdate | null {
+  const { targetSessionId: _targetSessionId, ...event } = rawEvent
   switch (event.type) {
     case 'plan': {
       const { type, entries, ...rest } = event
@@ -158,12 +159,14 @@ export function translateUpdate(event: AgentEvent, nextMessageId: () => string =
     case 'replay_complete': return tagged(event)
     case 'compaction_summary_chunk': return tagged(event)
     case 'current_mode_update': return null
+    case 'session_message': return tagged(event)
+    case 'session_message_chunk': return tagged(event)
     case 'turn_state': {
       if (event.state === 'running') {
         const { type, ...rest } = event
         return { ...rest, sessionUpdate: 'state_update' }
       }
-      const { type, stopReason, ...rest } = event
+      const { type, stopReason, error, ...rest } = event
       // SDK 2.15 models each stop reason as a separate tagged variant.
       switch (stopReason) {
         case 'end_turn': return { ...rest, stopReason, sessionUpdate: 'state_update' }
@@ -171,7 +174,7 @@ export function translateUpdate(event: AgentEvent, nextMessageId: () => string =
         case 'max_turn_requests': return { ...rest, stopReason, sessionUpdate: 'state_update' }
         case 'refusal': return { ...rest, stopReason, sessionUpdate: 'state_update' }
         case 'cancelled': return { ...rest, stopReason, sessionUpdate: 'state_update' }
-        case 'error': return { ...rest, stopReason, sessionUpdate: 'state_update' }
+        case 'error': return { ...rest, stopReason, ...(error === undefined ? {} : { error }), sessionUpdate: 'state_update' }
         default: return { ...rest, ...(stopReason === null ? { stopReason } : {}), sessionUpdate: 'state_update' }
       }
     }
@@ -179,12 +182,20 @@ export function translateUpdate(event: AgentEvent, nextMessageId: () => string =
     case 'agent_thought': return tagged(event)
     case 'subagent': {
       // Native v2 subagent upsert with the draft's strict patch semantics.
-      const { type, state, stopReason, ...rest } = event
+      const { type, state, stopReason, error, background, ...rest } = event
       const update: Record<string, unknown> = { ...rest }
-      if (state !== undefined) {
-        update.state = state === 'running' ? { state: 'running' } : { state: 'idle', ...(stopReason ? { stopReason } : {}) }
+      if (state === null) {
+        update.state = null
+      } else if (state !== undefined) {
+        update.state = state === 'running'
+          ? { state: 'running', ...(background === undefined ? {} : { background }) }
+          : {
+              state: 'idle',
+              ...(stopReason ? { stopReason } : {}),
+              ...(stopReason === 'error' && error !== undefined ? { error } : {}),
+              ...(background === undefined ? {} : { background })
+            }
       }
-      delete update.stopReason
       return { sessionUpdate: 'subagent_update', ...update } as unknown as SessionUpdate
     }
     case 'tool_call_content_chunk': return { toolCallId: event.toolCallId, content: toolContent([event.content])?.[0]!, sessionUpdate: 'tool_call_content_chunk', ...(event._meta === undefined ? {} : { _meta: event._meta }) }

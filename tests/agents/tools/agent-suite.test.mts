@@ -1,5 +1,7 @@
 /** The unified agent tools through the real Pi SDK, with agents running in process against a scripted local provider. */
 import assert from "node:assert/strict";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { createSuiteFixture, textOf, waitFor } from "../../support/suite-fixture.mts";
 
@@ -158,4 +160,21 @@ test("a waited-for Agent call reports the agent's activity and counts while it r
 	assert.ok(updates.length > 0, "the call sent no update");
 	assert.ok(updates.every((update) => update.status === "running" && update.name === "inspector"));
 	assert.ok(updates.some((update) => update.totalToolUseCount === 1 && /read/.test(update.activity ?? "")), JSON.stringify(updates));
+});
+
+test("an ACP cancel signal file stops a running background agent and marks stoppedByUser", async (testContext) => {
+	const fixture = await createSuiteFixture(testContext);
+	await fixture.call({ name: "Agent", parameters: { description: "long task", prompt: "WAIT for cancel", name: "cancellable" } });
+	const [launched] = fixture.toolResults("Agent");
+	const details = launched.details as { agentId: string; outputFile: string };
+	const dir = dirname(details.outputFile);
+	const metaFile = join(dir, `agent-${details.agentId}.meta.json`);
+	const cancelFile = join(dir, `agent-${details.agentId}.cancel`);
+	writeFileSync(cancelFile, JSON.stringify({ agentId: details.agentId }));
+	await waitFor(() => {
+		if (!existsSync(metaFile)) return false;
+		const record = JSON.parse(readFileSync(metaFile, "utf8")) as { state?: string; stoppedByUser?: boolean };
+		return record.state === "stopped" && record.stoppedByUser === true;
+	}, "subagent stopped via cancel signal");
+	assert.equal(existsSync(cancelFile), false);
 });

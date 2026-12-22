@@ -14,9 +14,10 @@ function createV2AcpClient(client: AgentContext, signal: AbortSignal): AcpClient
   return {
     signal,
     sessionUpdate: async ({ sessionId, update }) => {
-      for (const terminal of terminalUpdates(update)) await client.notify(methods.client.session.update, { sessionId, update: terminal })
+      const targetSessionId = update.targetSessionId ?? sessionId
+      for (const terminal of terminalUpdates(update)) await client.notify(methods.client.session.update, { sessionId: targetSessionId, update: terminal })
       const translated = translateUpdate(update)
-      if (translated) await client.notify(methods.client.session.update, { sessionId, update: translated })
+      if (translated) await client.notify(methods.client.session.update, { sessionId: targetSessionId, update: translated })
     },
     requestPermission: async params => permissionResponse(await client.request(methods.client.session.requestPermission, permissionRequest(params))),
     createElicitation: async params => elicitationResponse(await client.request(methods.client.elicitation.create, params))

@@ -15,6 +15,20 @@ export type SubagentToolDetails = {
   outputFile?: string
   status?: string
   resumed?: boolean
+  name?: string
+  agentType?: string
+  description?: string
+  prompt?: string
+  error?: string
+}
+
+export type WorkflowToolDetails = {
+  runId: string
+  taskId?: string
+  workflowName?: string
+  description?: string
+  transcriptDir?: string
+  status?: string
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -49,7 +63,33 @@ export function subagentDetailsFromResult(value: unknown): SubagentToolDetails |
     sessionFile: string('sessionFile'),
     outputFile: string('outputFile'),
     status: string('status'),
-    resumed: details.resumed === true
+    resumed: details.resumed === true,
+    name: string('name'),
+    agentType: string('agentType'),
+    description: string('description'),
+    prompt: string('prompt'),
+    error: string('error')
+  }
+}
+
+/** Reads the stable workflow run identity from a Workflow tool result's `details`. */
+export function workflowDetailsFromResult(value: unknown): WorkflowToolDetails | null {
+  const outer = isRecord(value) ? value : undefined
+  const details = outer && isRecord(outer.details) ? outer.details : undefined
+  if (!details) return null
+  const runId = typeof details.runId === 'string' && details.runId.trim() ? details.runId.trim() : undefined
+  if (!runId || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(runId)) return null
+  const string = (key: string): string | undefined => {
+    const item = details[key]
+    return typeof item === 'string' && item.trim() ? item : undefined
+  }
+  return {
+    runId,
+    taskId: string('taskId'),
+    workflowName: string('workflowName'),
+    description: string('description'),
+    transcriptDir: string('transcriptDir'),
+    status: string('status')
   }
 }
 

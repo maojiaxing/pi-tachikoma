@@ -1,5 +1,5 @@
 /** Composition root of the agent suite: applies policy, coordinates in-process execution, and exposes the suite interface to tools, commands, and the Herdr bridge. */
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync, statSync, unlinkSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join, resolve } from "node:path";
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -75,6 +75,7 @@ export class AgentSuite implements SuiteActions {
 	/** --agent keeps its MCP boundary even when indirect/deferred tools later become active. */
 	useSessionMcpAccess(access: McpAccess | undefined, restricted = true): void { this.sessionMcp = access; this.sessionMcpRestricted = restricted; }
 	private teamTimer: ReturnType<typeof setInterval> | undefined;
+	private cancelPollTimer: ReturnType<typeof setInterval> | undefined;
 	private teamPumping = false;
 	private boardRegistered = false;
 	private team: TeamContext | undefined;
@@ -117,6 +118,10 @@ export class AgentSuite implements SuiteActions {
 			this.teamTimer = setInterval(() => { void this.pumpTeam(); }, 400);
 			this.teamTimer.unref();
 		}
+		if (!this.origin) {
+			this.cancelPollTimer = setInterval(() => { this.pollCancelRequests(); }, 100);
+			this.cancelPollTimer.unref();
+		}
 		this.registry.bind((agentId, outcome) => { void this.settle(agentId, outcome); }, () => this.scheduleUpdate(), (record, text) => this.teammateIdle(record, text));
 		for (const record of readAgentRecords(context.sessionManager.getSessionDir(), context.sessionManager.getSessionId())) {
 			if (this.registry.get(record.id)) continue;
@@ -143,6 +148,8 @@ export class AgentSuite implements SuiteActions {
 		this.wake.reset();
 		clearInterval(this.teamTimer);
 		this.teamTimer = undefined;
+		clearInterval(this.cancelPollTimer);
+		this.cancelPollTimer = undefined;
 		if (this.updateTimer) clearTimeout(this.updateTimer);
 		this.updateTimer = undefined;
 		for (const presenter of this.runtime.presenters) presenter.dispose();
@@ -524,6 +531,22 @@ export class AgentSuite implements SuiteActions {
 			record.delivered = true;
 			registry.persist(record);
 		});
+	}
+
+	/** Honors cancel requests written by the ACP bridge next to a live subagent's metadata file. */
+	private pollCancelRequests(): void {
+		const registry = this.registry;
+		if (!registry) return;
+		for (const record of registry.list()) {
+			if (isTerminal(record.state) || !registry.handle(record.id)) continue;
+			const signalFile = join(record.directory, `agent-${record.id}.cancel`);
+			try {
+				const stat = lstatSync(signalFile, { throwIfNoEntry: false });
+				if (!stat || !stat.isFile() || stat.isSymbolicLink()) continue;
+				unlinkSync(signalFile);
+			} catch { continue; }
+			void this.stopAgent(record.id, true).catch(() => undefined);
+		}
 	}
 
 	private syncBackgroundCount(): void {

@@ -16,6 +16,7 @@ import type { ConfigOption, ContentBlock, EventStopReason } from './events.ts'
 import { getAuthMethods } from './auth.ts'
 import { SessionManager } from './session-manager.ts'
 import { type PiAcpSession, type TurnUsage } from './session.ts'
+import type { SubagentInfo, SubagentStateSnapshot } from './subagent-bridge.ts'
 import { SessionStore } from './session-store.ts'
 import { PiRpcProcess } from '../../pi-rpc/process.ts'
 import { piMessagesList, piModelsList, piStateSessionFile, piStateSessionId } from '../../pi-rpc/views.ts'
@@ -32,7 +33,7 @@ import {
 } from './pi-sessions.ts'
 import { deletePiSessionFiles } from './session-deletion.ts'
 import { piMessageToUpdates } from './translate/replay.ts'
-import { subagentDetailsFromResult } from './translate/tool-events.ts'
+import { subagentDetailsFromResult, workflowDetailsFromResult } from './translate/tool-events.ts'
 import { promptToPiMessage, promptToSessionTitle } from './translate/prompt.ts'
 import { loadSlashCommands, parseCommandArgs, toAvailableCommands, type FileSlashCommand } from './slash-commands.ts'
 import { prepareMcpInjection } from './mcp-descriptor.ts'
@@ -102,6 +103,7 @@ function warnAdditionalDirectories(method: string, dirs: unknown): void {
 }
 
 function backgroundSnapshot(session: PiAcpSession | undefined) {
+  if (typeof session?.backgroundSnapshot === 'function') return session.backgroundSnapshot()
   const background = session?.backgroundWork?.() ?? []
   return background.length ? { background } : {}
 }
@@ -117,16 +119,29 @@ async function replayMessagesWithSubagents(
   for (const message of messages) {
     const record = typeof message === 'object' && message !== null ? (message as Record<string, unknown>) : undefined
     const details = subagentDetailsFromResult(record)
+    const workflowDetails = record?.role === 'toolResult' && record.toolName === 'Workflow'
+      ? workflowDetailsFromResult(record)
+      : null
+    const parentToolCallId = record?.role === 'toolResult' && typeof record.toolCallId === 'string'
+      ? record.toolCallId
+      : undefined
+    const childUpdates = details && parentToolCallId ? session.replaySubagent(parentToolCallId, record) : []
+    // Emit the initial subagent declaration before any parent tool update referencing the child.
+    let childOffset = 0
+    if (childUpdates[0]?.type === 'subagent') {
+      await emit(childUpdates[0])
+      childOffset = 1
+    }
     const updates = piMessageToUpdates(message, {
       nextMessageId: item => session.messageIdForReplay(item),
       richToolContent: result => session.richToolContent(result),
       cwd
     })
     for (const update of updates) await emit(update)
-    if (!details || !record || record.role !== 'toolResult') continue
-    const parentToolCallId = typeof record.toolCallId === 'string' ? record.toolCallId : undefined
-    if (!parentToolCallId) continue
-    for (const update of session.replaySubagent(parentToolCallId, record)) await emit(update)
+    for (let i = childOffset; i < childUpdates.length; i++) await emit(childUpdates[i]!)
+    if (workflowDetails && parentToolCallId && typeof session.replayWorkflow === 'function') {
+      for (const update of session.replayWorkflow(parentToolCallId, record)) await emit(update)
+    }
   }
 }
 
@@ -142,6 +157,29 @@ export class PiAcpAgent {
 
   dispose(): void {
     this.sessions.disposeAll()
+  }
+
+  /** Resolves a known child subagent session owned by any active root session. */
+  private findKnownSubagent(sessionId: string): { parent: PiAcpSession; info: SubagentInfo } | null {
+    if (typeof this.sessions.values !== 'function') return null
+    for (const session of this.sessions.values()) {
+      const info = session.getSubagentInfo?.(sessionId)
+      if (info) return { parent: session, info }
+    }
+    return null
+  }
+
+  /** Returns the owning root sessionId for a known child subagent, or the original id otherwise. */
+  rootSessionIdFor(sessionId: string): string {
+    return this.findKnownSubagent(sessionId)?.parent.sessionId ?? sessionId
+  }
+
+  private rejectIfKnownSubagent(sessionId: string, method: string): void {
+    if (!this.findKnownSubagent(sessionId)) return
+    throw AgentError.invalidParams(
+      { sessionId, reason: 'subagent_read_only', method },
+      `Subagent session ${sessionId} does not support ${method}`
+    )
   }
 
   // Remember recent session cwd and use it as the default filter.
@@ -428,6 +466,7 @@ export class PiAcpAgent {
   }
 
   async prompt(params: PromptParams, signal?: AbortSignal): Promise<PromptResult> {
+    this.rejectIfKnownSubagent(params.sessionId, 'session/prompt')
     const key = params.idempotencyKey
     if (key != null && (typeof key !== 'string' || key.length < 1 || key.length > 255)) {
       throw AgentError.invalidParams('idempotencyKey must be a string of 1 to 255 characters')
@@ -460,7 +499,10 @@ export class PiAcpAgent {
       const session = await this.restoreSession(params.sessionId)
       await session.waitForReplay?.()
       if (signal?.aborted) throw new AgentError(-32800, 'Request cancelled', signal.reason)
-      await this.conn.sessionUpdate({ sessionId: params.sessionId, update: { type: 'turn_state', state: 'running' } })
+      await this.conn.sessionUpdate({
+        sessionId: params.sessionId,
+        update: { type: 'turn_state', state: 'running', ...backgroundSnapshot(session) }
+      })
       started = true
       if (signal?.aborted) throw new AgentError(-32800, 'Request cancelled', signal.reason)
       await this.conn.sessionUpdate({
@@ -528,8 +570,14 @@ export class PiAcpAgent {
 
   async cancel(params: SessionIdParams): Promise<void> {
     const session = this.sessions.maybeGet(params.sessionId)
-    if (!session) return
-    await session.cancel()
+    if (session) {
+      await session.cancel()
+      return
+    }
+    const subagent = this.findKnownSubagent(params.sessionId)
+    if (subagent?.info.canCancel) {
+      await subagent.parent.cancelSubagent(params.sessionId)
+    }
   }
 
   async listSessions(params: ListSessionsParams = {}): Promise<{
@@ -570,6 +618,7 @@ export class PiAcpAgent {
     if (!isAbsolute(params.cwd)) {
       throw AgentError.invalidParams(`cwd must be an absolute path: ${params.cwd}`)
     }
+    this.rejectIfKnownSubagent(params.sessionId, 'session/load')
     warnAdditionalDirectories('session/load', params.additionalDirectories)
 
     // If the client is re-loading a session that is already active, tear down the existing
@@ -684,6 +733,7 @@ export class PiAcpAgent {
     if (!isAbsolute(params.cwd)) {
       throw AgentError.invalidParams(`cwd must be an absolute path: ${params.cwd}`)
     }
+    this.rejectIfKnownSubagent(params.sessionId, 'session/fork')
     warnAdditionalDirectories('session/fork', params.additionalDirectories)
 
     const stored = this.findStoredSession(params.sessionId)
@@ -752,6 +802,7 @@ export class PiAcpAgent {
     if (!isAbsolute(params.cwd)) {
       throw AgentError.invalidParams(`cwd must be an absolute path: ${params.cwd}`)
     }
+    this.rejectIfKnownSubagent(params.sessionId, 'session/resume')
 
     const existing = this.sessions.maybeGet(params.sessionId)
     const session = await this.restoreSession(params.sessionId, {
@@ -801,19 +852,33 @@ export class PiAcpAgent {
     if (!isAbsolute(params.cwd)) throw AgentError.invalidParams(`cwd must be an absolute path: ${params.cwd}`)
     if (signal?.aborted) throw new AgentError(-32800, 'Request cancelled', signal.reason)
     if (params.sessionId != null && !isValidSessionId(params.sessionId)) throw AgentError.invalidParams('Invalid sessionId')
+    let selection: { provider?: string; model?: string; thinkingLevel?: string }
     if (params.sessionId) {
       const active = this.sessions.maybeGet(params.sessionId)
       if (active) {
         if (active.cwd !== params.cwd) throw AgentError.invalidParams('cwd does not match session')
         return { configOptions: (await getSessionConfiguration(active.proc)).configOptions }
       }
-      const stored = this.findStoredSession(params.sessionId)
-      if (!stored || !existsSync(stored.sessionFile)) throw new AgentError(-32002, 'Session not found', { sessionId: params.sessionId })
-      if (stored.cwd !== params.cwd) throw AgentError.invalidParams('cwd does not match session')
+      const subagent = this.findKnownSubagent(params.sessionId)
+      if (subagent) {
+        const effectiveCwd = subagent.info.cwd || subagent.parent.cwd
+        if (effectiveCwd !== params.cwd) throw AgentError.invalidParams('cwd does not match session')
+        const fromFile = subagent.info.sessionFile && existsSync(subagent.info.sessionFile)
+          ? readPiSessionConfigSelection(subagent.info.sessionFile)
+          : {}
+        selection = {
+          model: subagent.info.model ?? fromFile.model,
+          thinkingLevel: subagent.info.thinkingLevel ?? fromFile.thinkingLevel
+        }
+      } else {
+        const stored = this.findStoredSession(params.sessionId)
+        if (!stored || !existsSync(stored.sessionFile)) throw new AgentError(-32002, 'Session not found', { sessionId: params.sessionId })
+        if (stored.cwd !== params.cwd) throw AgentError.invalidParams('cwd does not match session')
+        selection = readPiSessionConfigSelection(stored.sessionFile)
+      }
+    } else {
+      selection = getDefaultModelSettings(params.cwd)
     }
-    const selection: { provider?: string; model?: string; thinkingLevel?: string } = params.sessionId
-      ? readPiSessionConfigSelection(this.findStoredSession(params.sessionId)!.sessionFile)
-      : getDefaultModelSettings(params.cwd)
     const selectedModel = selection.provider && selection.model ? `${selection.provider}/${selection.model}` : selection.model
     const options = await getModelCatalog(params.cwd, selectedModel)
     const configOptions = options.map(option => {
@@ -833,10 +898,12 @@ export class PiAcpAgent {
     return { configOptions }
   }
 
-  async sessionStatus(params: SessionIdParams): Promise<{ status: 'open' | 'saved'; state?: { state: 'running' | 'idle' } }> {
+  async sessionStatus(params: SessionIdParams): Promise<{ status: 'open' | 'saved'; state?: SubagentStateSnapshot }> {
     if (!isValidSessionId(params.sessionId)) throw AgentError.invalidParams('Invalid sessionId')
     const active = this.sessions.maybeGet(params.sessionId)
-    if (active) return { status: 'open', state: { state: active.isTurnActive() ? 'running' : 'idle' } }
+    if (active) return { status: 'open', state: { state: active.isTurnActive() ? 'running' : 'idle', ...backgroundSnapshot(active) } }
+    const subagent = this.findKnownSubagent(params.sessionId)
+    if (subagent) return { status: subagent.info.live ? 'open' : 'saved', state: subagent.info.state }
     const stored = this.findStoredSession(params.sessionId)
     if (!stored || !existsSync(stored.sessionFile)) throw new AgentError(-32002, 'Session not found', { sessionId: params.sessionId })
     return { status: 'saved' }
@@ -844,6 +911,7 @@ export class PiAcpAgent {
 
   async setSessionTitle(params: SessionIdParams & { title: string }): Promise<{ title: string }> {
     if (!isValidSessionId(params.sessionId)) throw AgentError.invalidParams('Invalid sessionId')
+    this.rejectIfKnownSubagent(params.sessionId, 'session/set_title')
     const title = typeof params.title === 'string' ? params.title.replace(/[\r\n]+/g, ' ').trim() : ''
     if (!title) throw AgentError.invalidParams('title must not be empty')
     const active = this.sessions.maybeGet(params.sessionId)
@@ -858,6 +926,7 @@ export class PiAcpAgent {
   }
 
   async closeSession(params: SessionIdParams): Promise<Record<string, never>> {
+    this.rejectIfKnownSubagent(params.sessionId, 'session/close')
     // A restore already in progress must finish before its process can be reclaimed.
     await this.restoringSessions.get(params.sessionId)?.catch(() => {})
     this.sessions.close(params.sessionId)
@@ -866,6 +935,7 @@ export class PiAcpAgent {
 
   async deleteSession(params: SessionIdParams): Promise<Record<string, never>> {
     if (!isValidSessionId(params.sessionId)) throw AgentError.invalidParams('Invalid sessionId')
+    this.rejectIfKnownSubagent(params.sessionId, 'session/delete')
     await this.restoringSessions.get(params.sessionId)?.catch(() => {})
     const stored = this.store.get(params.sessionId)
     const sessionFile = stored?.sessionFile ?? findPiSession(params.sessionId)?.sessionFile
@@ -888,6 +958,7 @@ export class PiAcpAgent {
   }
 
   async setSessionMode(params: SetSessionModeParams): Promise<Record<string, never>> {
+    this.rejectIfKnownSubagent(params.sessionId, 'session/set_mode')
     const session = await this.restoreSession(params.sessionId)
 
     const mode = params.modeId
@@ -903,6 +974,7 @@ export class PiAcpAgent {
   }
 
   async setSessionConfigOption(params: SetSessionConfigOptionParams): Promise<{ configOptions: ConfigOption[] }> {
+    this.rejectIfKnownSubagent(params.sessionId, 'session/set_config_option')
     const session = await this.restoreSession(params.sessionId)
     const configId = String(params.configId)
     let modelChanged = false

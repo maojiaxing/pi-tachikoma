@@ -18386,7 +18386,31 @@ function subagentDetailsFromResult(value) {
     sessionFile: string3("sessionFile"),
     outputFile: string3("outputFile"),
     status: string3("status"),
-    resumed: details.resumed === true
+    resumed: details.resumed === true,
+    name: string3("name"),
+    agentType: string3("agentType"),
+    description: string3("description"),
+    prompt: string3("prompt"),
+    error: string3("error")
+  };
+}
+function workflowDetailsFromResult(value) {
+  const outer = isRecord2(value) ? value : void 0;
+  const details = outer && isRecord2(outer.details) ? outer.details : void 0;
+  if (!details) return null;
+  const runId = typeof details.runId === "string" && details.runId.trim() ? details.runId.trim() : void 0;
+  if (!runId || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(runId)) return null;
+  const string3 = (key) => {
+    const item = details[key];
+    return typeof item === "string" && item.trim() ? item : void 0;
+  };
+  return {
+    runId,
+    taskId: string3("taskId"),
+    workflowName: string3("workflowName"),
+    description: string3("description"),
+    transcriptDir: string3("transcriptDir"),
+    status: string3("status")
   };
 }
 function parentSubagentMeta(agentId, sessionId) {
@@ -19076,7 +19100,7 @@ function normalizePiThoughtText(content) {
 }
 
 // src/acp/core/subagent-bridge.ts
-import { closeSync as closeSync3, existsSync as existsSync3, lstatSync, openSync as openSync3, readFileSync as readFileSync5, readSync, statSync as statSync3, watch } from "node:fs";
+import { closeSync as closeSync3, existsSync as existsSync3, lstatSync, openSync as openSync3, readdirSync as readdirSync2, readFileSync as readFileSync5, readSync, statSync as statSync3, watch, writeFileSync as writeFileSync3 } from "node:fs";
 import { basename, dirname as dirname3, isAbsolute as isAbsolute2, join as join5, relative, resolve as resolve3, sep as sep2 } from "node:path";
 
 // src/acp/core/translate/replay.ts
@@ -19184,7 +19208,9 @@ function translatePiMessage(message, opts) {
 
 // src/acp/core/subagent-bridge.ts
 var POLL_MS = 100;
+var MAX_SUBAGENT_DEPTH = 8;
 var TERMINAL_STATES = /* @__PURE__ */ new Set(["completed", "failed", "stopped"]);
+var TERMINAL_WORKFLOW_STATES = /* @__PURE__ */ new Set(["completed", "failed", "stopped"]);
 function isRecord3(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -19249,6 +19275,22 @@ function subagentScope(parentSessionFile) {
   }
   return { root, directory, parentPiId: header.sessionId };
 }
+function workflowScope(parentSessionFile, runId) {
+  if (!parentSessionFile || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(runId)) return null;
+  const parent = resolve3(parentSessionFile);
+  const header = readPiSessionFileHeader(parent);
+  if (!header || !/^[\w-]+$/.test(header.sessionId)) return null;
+  const root = join5(dirname3(parent), "workflows");
+  if (existsSync3(root)) {
+    const stat = lstatSync(root, { throwIfNoEntry: false });
+    if (!stat || !stat.isDirectory() || stat.isSymbolicLink()) return null;
+  }
+  const runDir = join5(root, header.sessionId, runId);
+  const agentsDir = join5(runDir, "agents");
+  const runFile = join5(runDir, "run.json");
+  if (!noLinksWithin(root, runDir) || !noLinksWithin(root, agentsDir)) return null;
+  return { scope: { root, directory: agentsDir, parentPiId: header.sessionId }, runFile, agentsDir };
+}
 function validatedChildFile(scope, candidate) {
   if (typeof candidate !== "string" || !candidate.trim()) return null;
   const file = resolve3(candidate);
@@ -19265,6 +19307,14 @@ function validatedChildFile(scope, candidate) {
   }
   return { file, sessionId };
 }
+function parseWorktree(value) {
+  if (!isRecord3(value)) return void 0;
+  const path = text2(value.path);
+  if (!path || !isAbsolute2(path)) return void 0;
+  const branch = text2(value.branch);
+  const state = text2(value.state);
+  return { path, ...branch ? { branch } : {}, ...state ? { state } : {} };
+}
 function readMeta(file, agentId, scope) {
   try {
     if (!noLinksWithin(scope.root, file)) return null;
@@ -19274,14 +19324,40 @@ function readMeta(file, agentId, scope) {
     const expectedOutput = join5(scope.directory, `agent-${agentId}.output.md`);
     if (typeof parsed.outputFile !== "string" || resolve3(parsed.outputFile) !== resolve3(expectedOutput)) return null;
     const state = typeof parsed.state === "string" && ["starting", "running", "idle", "interrupted", "completed", "failed", "stopped"].includes(parsed.state) ? parsed.state : null;
-    return { state, ...typeof parsed.sessionFile === "string" ? { sessionFile: parsed.sessionFile } : {}, ...text2(parsed.error) ? { error: text2(parsed.error) } : {} };
+    const worktree = parseWorktree(parsed.worktree);
+    const rawCwd = text2(parsed.cwd);
+    const cwd = rawCwd && isAbsolute2(rawCwd) ? rawCwd : worktree?.path;
+    return {
+      state,
+      ...typeof parsed.sessionFile === "string" ? { sessionFile: parsed.sessionFile } : {},
+      ...text2(parsed.error) ? { error: text2(parsed.error) } : {},
+      ...text2(parsed.name) ? { name: text2(parsed.name) } : {},
+      ...text2(parsed.definitionName) ? { definitionName: text2(parsed.definitionName) } : {},
+      ...text2(parsed.description) ? { description: text2(parsed.description) } : {},
+      ...cwd ? { cwd } : {},
+      ...text2(parsed.model) ? { model: text2(parsed.model) } : {},
+      ...text2(parsed.thinkingLevel) ? { thinkingLevel: text2(parsed.thinkingLevel) } : {},
+      ...text2(parsed.kind) ? { kind: text2(parsed.kind) } : {},
+      ...text2(parsed.backend) ? { backend: text2(parsed.backend) } : {},
+      ...typeof parsed.foreground === "boolean" ? { foreground: parsed.foreground } : {},
+      ...parsed.stoppedByUser === true ? { stoppedByUser: true } : {},
+      ...worktree ? { worktree } : {}
+    };
   } catch {
     return null;
   }
 }
-function resolveChildArtifact(parentSessionFile, agentId, options = {}) {
-  const scope = subagentScope(parentSessionFile);
-  if (!scope || !/^[a-f0-9]{8}$/.test(agentId)) return null;
+function readWorkflowState(runFile, scope) {
+  try {
+    if (!noLinksWithin(scope.root, runFile) || !existsSync3(runFile)) return null;
+    const parsed = JSON.parse(readFileSync5(runFile, "utf8"));
+    return isRecord3(parsed) && typeof parsed.state === "string" ? parsed.state : null;
+  } catch {
+    return null;
+  }
+}
+function resolveArtifactInScope(scope, agentId, options = {}) {
+  if (!/^[a-f0-9]{8}$/.test(agentId)) return null;
   const metaFile = join5(scope.directory, `agent-${agentId}.meta.json`);
   const meta = readMeta(metaFile, agentId, scope);
   const candidates = [options.sessionFile, meta?.sessionFile];
@@ -19293,6 +19369,7 @@ function resolveChildArtifact(parentSessionFile, agentId, options = {}) {
   const sessionFile = resolved?.file ?? null;
   let cwd = "";
   if (sessionFile && existsSync3(sessionFile)) cwd = readPiSessionFileHeader(sessionFile)?.cwd ?? "";
+  if (!cwd && meta?.cwd) cwd = meta.cwd;
   return {
     agentId,
     sessionId: resolved?.sessionId ?? agentId,
@@ -19300,7 +19377,17 @@ function resolveChildArtifact(parentSessionFile, agentId, options = {}) {
     metaFile,
     cwd,
     state: meta?.state ?? null,
-    ...meta?.error ? { error: meta.error } : {}
+    ...meta?.error ? { error: meta.error } : {},
+    ...meta?.name ? { name: meta.name } : {},
+    ...meta?.definitionName ? { definitionName: meta.definitionName } : {},
+    ...meta?.description ? { description: meta.description } : {},
+    ...meta?.model ? { model: meta.model } : {},
+    ...meta?.thinkingLevel ? { thinkingLevel: meta.thinkingLevel } : {},
+    ...meta?.kind ? { kind: meta.kind } : {},
+    ...meta?.backend ? { backend: meta.backend } : {},
+    ...meta?.foreground !== void 0 ? { foreground: meta.foreground } : {},
+    ...meta?.stoppedByUser ? { stoppedByUser: true } : {},
+    ...meta?.worktree ? { worktree: meta.worktree } : {}
   };
 }
 function entryMessage(entry) {
@@ -19309,8 +19396,11 @@ function entryMessage(entry) {
   if (entry.type === "custom_message") return { ...entry, role: "custom" };
   return null;
 }
-function translateChildHistory(child, parentToolCallId, raw, ids, skipUser = true) {
-  const meta = childSubagentMeta(parentToolCallId, child.agentId, child.sessionId);
+function scopeMeta(parentToolCallId, agentId, sessionId) {
+  return parentToolCallId ? childSubagentMeta(parentToolCallId, agentId, sessionId) : { subagent: { agentId, sessionId } };
+}
+function translateChildHistory(child, parentToolCallId, raw, ids, skipUser = true, onFirstUser, onChildToolResult) {
+  const meta = scopeMeta(parentToolCallId, child.agentId, child.sessionId);
   const updates = [];
   for (const line of raw.split(/\r?\n/)) {
     if (!line.trim()) continue;
@@ -19324,6 +19414,8 @@ function translateChildHistory(child, parentToolCallId, raw, ids, skipUser = tru
     if (!message) continue;
     if (skipUser && message.role === "user") {
       skipUser = false;
+      const firstText = normalizePiMessageText(message.content);
+      if (firstText && onFirstUser) updates.push(...onFirstUser(firstText));
       continue;
     }
     skipUser = false;
@@ -19331,97 +19423,376 @@ function translateChildHistory(child, parentToolCallId, raw, ids, skipUser = tru
       nextMessageId: () => ids.next(message),
       richToolContent: (result) => toolResultToContent(result),
       cwd: child.cwd
-    })) updates.push({ ...update, _meta: meta });
+    })) {
+      updates.push({ ...update, targetSessionId: child.sessionId, _meta: meta });
+    }
+    if (message.role === "toolResult" && onChildToolResult) {
+      updates.push(...onChildToolResult(message));
+    }
   }
   if (isTerminalSubagentState(child.state)) {
+    const cancelled = child.stoppedByUser === true;
+    const stopReason = cancelled ? "cancelled" : child.state === "completed" ? "end_turn" : "error";
+    const error2 = stopReason === "error" && child.error ? { code: -32603, message: child.error } : void 0;
     updates.push({
       type: "turn_state",
       state: "idle",
-      stopReason: child.state === "completed" ? "end_turn" : "error",
+      stopReason,
+      ...error2 ? { error: error2 } : {},
+      targetSessionId: child.sessionId,
       _meta: meta
     });
   }
   return updates;
 }
+function listMetaAgentIds(scope) {
+  if (!existsSync3(scope.directory) || !noLinksWithin(scope.root, scope.directory)) return [];
+  try {
+    const ids = [];
+    for (const name of readdirSync2(scope.directory)) {
+      const match = /^agent-([a-f0-9]{8})\.meta\.json$/.exec(name);
+      if (!match) continue;
+      const file = join5(scope.directory, name);
+      if (lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) continue;
+      ids.push(match[1]);
+    }
+    return ids;
+  } catch {
+    return [];
+  }
+}
 var SubagentBridge = class {
+  rootSessionId;
   parentSessionFile;
+  parentCwd;
   emit;
   isReplaying;
   onBackgroundFinished;
+  onCancelSubagent;
   children = /* @__PURE__ */ new Map();
+  workflows = /* @__PURE__ */ new Map();
   disposed = false;
   constructor(options) {
     this.parentSessionFile = options.parentSessionFile;
+    this.parentCwd = options.parentCwd ?? "";
+    const headerId = options.parentSessionFile ? readPiSessionFileHeader(options.parentSessionFile)?.sessionId : void 0;
+    this.rootSessionId = options.parentSessionId ?? headerId ?? "root";
     this.emit = options.emit;
     this.isReplaying = options.isReplaying ?? (() => false);
     this.onBackgroundFinished = options.onBackgroundFinished ?? (() => {
     });
+    this.onCancelSubagent = options.onCancelSubagent;
+  }
+  /** Emits the initial subagent declaration before any tool_call_update references this child. */
+  declareToolResult(parentToolCallId, value, promptText) {
+    if (this.disposed) return void 0;
+    const descriptor = this.upsertRootChild(parentToolCallId, value, promptText);
+    if (!descriptor) return void 0;
+    this.ensureDeclared(descriptor, (update) => this.emit(update));
+    return parentSubagentMeta(descriptor.agentId, descriptor.sessionId);
   }
   /** Starts watching the child behind an Agent tool result and returns the parent-scope metadata. */
-  onToolResult(parentToolCallId, value, replay = false) {
+  onToolResult(parentToolCallId, value, replay = false, promptText) {
     if (this.disposed) return void 0;
+    const descriptor = this.upsertRootChild(parentToolCallId, value, promptText);
+    if (!descriptor) return void 0;
+    if (!replay) {
+      this.ensureDeclared(descriptor, (update) => this.emit(update));
+      this.emitDispatchMessageIfReady(descriptor, (update) => this.emit(update));
+    }
+    if (!descriptor.watched) this.attachWatchers(descriptor);
+    if (!replay) this.poll(descriptor);
+    return parentSubagentMeta(descriptor.agentId, descriptor.sessionId);
+  }
+  /** Watches workflow-spawned agent records under `<sessionDir>/workflows/<parentPiId>/<runId>/agents/`. */
+  onWorkflowResult(parentToolCallId, value, replay = false) {
+    if (this.disposed) return;
+    const details = workflowDetailsFromResult(value);
+    if (!details) return;
+    const resolved = workflowScope(this.parentSessionFile, details.runId);
+    if (!resolved) return;
+    const existing = this.workflows.get(details.runId);
+    const tracker = existing ?? {
+      runId: details.runId,
+      parentToolCallId,
+      scope: resolved.scope,
+      runFile: resolved.runFile,
+      agentsDir: resolved.agentsDir,
+      finished: false,
+      children: /* @__PURE__ */ new Map()
+    };
+    this.workflows.set(details.runId, tracker);
+    if (!replay) {
+      this.pollWorkflow(tracker);
+      if (!tracker.finished && !tracker.timer) {
+        tracker.timer = setInterval(() => this.pollWorkflow(tracker), POLL_MS);
+        tracker.timer.unref?.();
+      }
+    }
+  }
+  /** Replays workflow-spawned subagents during session/load or session/resume(replayFrom: start). */
+  replayWorkflow(parentToolCallId, value) {
+    this.onWorkflowResult(parentToolCallId, value, true);
+    const details = workflowDetailsFromResult(value);
+    if (!details) return [];
+    const tracker = this.workflows.get(details.runId);
+    if (!tracker) return [];
+    const updates = [];
+    for (const agentId of listMetaAgentIds(tracker.scope)) {
+      const descriptor = this.upsertChildInScope({
+        map: tracker.children,
+        key: agentId,
+        scope: tracker.scope,
+        agentId,
+        parentSessionId: this.rootSessionId,
+        parentToolCallId,
+        depth: 1,
+        workflowRunId: tracker.runId
+      });
+      if (!descriptor) continue;
+      updates.push(...this.replayDescriptor(descriptor));
+    }
+    const wfState = readWorkflowState(tracker.runFile, tracker.scope);
+    if (wfState && TERMINAL_WORKFLOW_STATES.has(wfState) && [...tracker.children.values()].every((child) => child.converged)) {
+      tracker.finished = true;
+    } else if (!tracker.timer) {
+      tracker.timer = setInterval(() => this.pollWorkflow(tracker), POLL_MS);
+      tracker.timer.unref?.();
+    }
+    return updates;
+  }
+  /** Handles a SendMessage tool completion: mirrors outgoing/incoming session_message and re-watches resumed children. */
+  onSendMessage(toolCallId, args, result) {
+    if (this.disposed) return;
+    const argRecord = isRecord3(args) ? args : void 0;
+    const resRecord = isRecord3(result) ? result : void 0;
+    const details = resRecord && isRecord3(resRecord.details) ? resRecord.details : void 0;
+    const agentId = text2(details?.agentId);
+    const targetName = text2(argRecord?.to);
+    const descriptor = (agentId ? this.findByAgentId(agentId) : null) ?? (targetName ? this.findByName(targetName) : null);
+    if (!descriptor) return;
+    const resumed = details?.resumed === true;
+    if (resumed) {
+      descriptor.converged = false;
+      descriptor.terminal = false;
+      descriptor.resultStatus = null;
+      descriptor.metaState = "running";
+      descriptor.cancelRequested = false;
+      descriptor.stoppedByUser = false;
+      descriptor.foreground = false;
+      descriptor.lastText = "";
+      descriptor.error = void 0;
+      descriptor.finalStopReason = void 0;
+      descriptor.finalError = void 0;
+      descriptor.runSeq += 1;
+      descriptor.lastDeclaredSignature = void 0;
+      this.ensureDeclared(descriptor, (update) => this.emit(update));
+      if (!descriptor.watched) this.attachWatchers(descriptor);
+    }
+    const rawMessage = argRecord?.message;
+    const messageText = typeof rawMessage === "string" ? rawMessage.trim() : isRecord3(rawMessage) ? text2(argRecord?.summary) ?? JSON.stringify(rawMessage) : void 0;
+    if (messageText) {
+      for (const update of this.sessionMessagePair(
+        descriptor.parentSessionId,
+        descriptor.sessionId,
+        messageText,
+        `pi-acp:sm:send:${toolCallId}`,
+        descriptor
+      )) this.emit(update);
+    }
+  }
+  /** Mirrors a parent-wake agent-result custom message if converge() has not already emitted the return session_message. */
+  onAgentResultMessage(agentId, contentText) {
+    if (this.disposed || !contentText.trim()) return;
+    const descriptor = this.findByAgentId(agentId);
+    if (!descriptor || descriptor.resultMessageSentRun >= descriptor.runSeq) return;
+    descriptor.resultMessageSentRun = descriptor.runSeq;
+    for (const update of this.sessionMessagePair(
+      descriptor.sessionId,
+      descriptor.parentSessionId,
+      contentText.trim(),
+      `pi-acp:sm:result:${descriptor.agentId}:${descriptor.runSeq}`,
+      descriptor
+    )) this.emit(update);
+  }
+  replay(parentToolCallId, value) {
+    const descriptor = this.upsertRootChild(parentToolCallId, value);
+    if (!descriptor) return [];
+    const updates = this.replayDescriptor(descriptor);
+    if (!descriptor.converged && !descriptor.watched) this.attachWatchers(descriptor);
+    return updates;
+  }
+  getSubagentInfo(sessionId) {
+    const descriptor = this.findBySessionId(sessionId);
+    if (!descriptor) return null;
+    const live = !descriptor.converged && !descriptor.terminal && !isTerminalSubagentState(descriptor.metaState);
+    return {
+      agentId: descriptor.agentId,
+      sessionId: descriptor.sessionId,
+      parentSessionId: descriptor.parentSessionId,
+      cwd: descriptor.cwd || this.parentCwd,
+      sessionFile: descriptor.sessionFile,
+      ...descriptor.model ? { model: descriptor.model } : {},
+      ...descriptor.thinkingLevel ? { thinkingLevel: descriptor.thinkingLevel } : {},
+      live,
+      canCancel: this.canCancel(descriptor),
+      state: this.stateSnapshot(descriptor)
+    };
+  }
+  async cancelSubagent(sessionId) {
+    if (this.disposed) return false;
+    const descriptor = this.findBySessionId(sessionId);
+    if (!descriptor || !this.canCancel(descriptor)) return false;
+    descriptor.cancelRequested = true;
+    const target = {
+      agentId: descriptor.agentId,
+      sessionId: descriptor.sessionId,
+      metaFile: descriptor.metaFile
+    };
+    if (this.onCancelSubagent) {
+      await this.onCancelSubagent(target);
+      return true;
+    }
+    const cancelFile = join5(dirname3(descriptor.metaFile), `agent-${descriptor.agentId}.cancel`);
+    if (!noLinksWithin(descriptor.scope.root, cancelFile)) return false;
+    try {
+      writeFileSync3(cancelFile, JSON.stringify({ agentId: descriptor.agentId, sessionId: descriptor.sessionId, requestedAt: Date.now() }), "utf8");
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  backgroundWork() {
+    const items = [];
+    for (const child of this.children.values()) {
+      if (!child.foreground && !child.converged) items.push({ type: "subagent", sessionId: child.sessionId });
+    }
+    for (const tracker of this.workflows.values()) {
+      for (const child of tracker.children.values()) {
+        if (!child.foreground && !child.converged) items.push({ type: "subagent", sessionId: child.sessionId });
+      }
+    }
+    return items;
+  }
+  dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
+    for (const descriptor of this.children.values()) this.disposeDescriptor(descriptor);
+    this.children.clear();
+    for (const tracker of this.workflows.values()) {
+      if (tracker.timer) clearInterval(tracker.timer);
+      tracker.timer = void 0;
+      for (const child of tracker.children.values()) this.disposeDescriptor(child);
+      tracker.children.clear();
+    }
+    this.workflows.clear();
+  }
+  disposeDescriptor(descriptor) {
+    this.stopWatchers(descriptor);
+    for (const child of descriptor.children.values()) this.disposeDescriptor(child);
+    descriptor.children.clear();
+  }
+  upsertRootChild(parentToolCallId, value, promptText) {
     const details = subagentDetailsFromResult(value);
-    if (!details) return void 0;
+    if (!details) return null;
     const scope = subagentScope(this.parentSessionFile);
-    if (!scope) return void 0;
-    const artifact = resolveChildArtifact(this.parentSessionFile, details.agentId, {
-      sessionFile: details.sessionFile
+    if (!scope) return null;
+    return this.upsertChildInScope({
+      map: this.children,
+      key: parentToolCallId,
+      scope,
+      agentId: details.agentId,
+      parentSessionId: this.rootSessionId,
+      parentToolCallId,
+      depth: 1,
+      details,
+      promptText
     });
-    if (!artifact) return void 0;
-    const existing = this.children.get(parentToolCallId);
+  }
+  upsertChildInScope(params) {
+    const artifact = resolveArtifactInScope(params.scope, params.agentId, {
+      sessionFile: params.details?.sessionFile
+    });
+    if (!artifact) return null;
+    const existing = params.map.get(params.key);
+    const foreground = params.workflowRunId ? false : params.details ? params.details.status !== "async_launched" : artifact.foreground ?? true;
     const descriptor = existing ?? {
       agentId: artifact.agentId,
       sessionId: artifact.sessionId,
-      parentToolCallId,
+      parentSessionId: params.parentSessionId,
+      parentToolCallId: params.parentToolCallId,
+      depth: params.depth,
+      scope: params.scope,
       sessionFile: artifact.sessionFile,
       metaFile: artifact.metaFile,
       cwd: artifact.cwd,
+      name: artifact.name ?? params.details?.name,
+      definitionName: artifact.definitionName ?? params.details?.agentType,
+      description: artifact.description ?? params.details?.description,
+      model: artifact.model,
+      thinkingLevel: artifact.thinkingLevel,
+      kind: artifact.kind ?? (params.workflowRunId ? "workflow-agent" : void 0),
+      backend: artifact.backend,
+      worktree: artifact.worktree,
+      workflowRunId: params.workflowRunId,
       watched: false,
       terminal: false,
       converged: false,
       resultStatus: null,
       metaState: artifact.state,
-      foreground: details.status !== "async_launched",
-      startAtEnd: details.resumed === true,
+      foreground,
+      startAtEnd: params.details?.resumed === true,
+      cancelRequested: false,
+      stoppedByUser: artifact.stoppedByUser === true,
+      dispatchedPrompt: text2(params.promptText) ?? params.details?.prompt,
+      dispatchedPromptSent: false,
+      runSeq: 1,
+      resultMessageSentRun: 0,
+      reportedChildBackground: false,
       offset: 0,
       partial: Buffer.alloc(0),
       ids: new MessageIds(`pi-acp:sub:${artifact.agentId}`),
       skipFirstUser: true,
-      lastText: ""
+      lastText: "",
+      children: /* @__PURE__ */ new Map()
     };
     descriptor.agentId = artifact.agentId;
+    if (params.parentToolCallId && !descriptor.parentToolCallId) descriptor.parentToolCallId = params.parentToolCallId;
     if (artifact.sessionFile) {
       descriptor.sessionFile = artifact.sessionFile;
       descriptor.cwd = artifact.cwd || descriptor.cwd;
       descriptor.sessionId = artifact.sessionId;
+    } else if (artifact.cwd && !descriptor.cwd) {
+      descriptor.cwd = artifact.cwd;
     }
+    if (artifact.name) descriptor.name = artifact.name;
+    else if (params.details?.name && !descriptor.name) descriptor.name = params.details.name;
+    if (artifact.definitionName) descriptor.definitionName = artifact.definitionName;
+    else if (params.details?.agentType && !descriptor.definitionName) descriptor.definitionName = params.details.agentType;
+    if (artifact.description) descriptor.description = artifact.description;
+    else if (params.details?.description && !descriptor.description) descriptor.description = params.details.description;
+    if (artifact.model) descriptor.model = artifact.model;
+    if (artifact.thinkingLevel) descriptor.thinkingLevel = artifact.thinkingLevel;
+    if (artifact.kind) descriptor.kind = artifact.kind;
+    if (artifact.backend) descriptor.backend = artifact.backend;
+    if (artifact.worktree) descriptor.worktree = artifact.worktree;
+    if (artifact.stoppedByUser) descriptor.stoppedByUser = true;
     if (artifact.error) descriptor.error = artifact.error;
+    else if (params.details?.error && !descriptor.error) descriptor.error = params.details.error;
     if (artifact.state) descriptor.metaState = artifact.state;
-    const status = details.status;
+    if (!descriptor.dispatchedPrompt) descriptor.dispatchedPrompt = text2(params.promptText) ?? params.details?.prompt;
+    const status = params.details?.status;
     if (status === "async_launched") descriptor.foreground = false;
     if (status === "completed" || status === "failed" || status === "stopped") {
       descriptor.resultStatus = status;
       descriptor.terminal = true;
-      descriptor.foreground = true;
+      if (!descriptor.workflowRunId) descriptor.foreground = true;
     }
-    this.children.set(parentToolCallId, descriptor);
-    if (!replay) {
-      this.emit({
-        type: "subagent",
-        sessionId: descriptor.sessionId,
-        title: descriptor.agentId,
-        state: descriptor.terminal || isTerminalSubagentState(descriptor.metaState) ? "idle" : "running"
-      });
-      descriptor.announcedSessionId = descriptor.sessionId;
-    }
-    if (!descriptor.watched) this.attachWatchers(descriptor, scope);
-    if (!replay) this.poll(descriptor, scope);
-    return parentSubagentMeta(descriptor.agentId, descriptor.sessionId);
+    if (isTerminalSubagentState(descriptor.metaState)) descriptor.terminal = true;
+    params.map.set(params.key, descriptor);
+    return descriptor;
   }
-  replay(parentToolCallId, value) {
-    this.onToolResult(parentToolCallId, value, true);
-    const descriptor = this.children.get(parentToolCallId);
-    if (!descriptor) return [];
+  replayDescriptor(descriptor) {
     let raw = Buffer.alloc(0);
     if (descriptor.sessionFile) {
       try {
@@ -19435,17 +19806,195 @@ var SubagentBridge = class {
     descriptor.startAtEnd = false;
     descriptor.skipFirstUser = end === 0;
     descriptor.ids = new MessageIds(`pi-acp:sub:${descriptor.agentId}`);
-    const updates = [{ type: "subagent", sessionId: descriptor.sessionId, title: descriptor.agentId }, this.parentAssociation(descriptor), ...translateChildHistory({ ...descriptor, state: null }, parentToolCallId, raw.subarray(0, end).toString("utf8"), descriptor.ids)];
-    descriptor.announcedSessionId = descriptor.sessionId;
-    for (const update of updates) {
-      if (update.type === "agent_message_chunk" && update.content.type === "text") descriptor.lastText += update.content.text;
+    const updates = [];
+    this.ensureDeclared(descriptor, (update) => updates.push(update));
+    const association = this.parentAssociation(descriptor);
+    if (association) updates.push(association);
+    this.emitDispatchMessageIfReady(descriptor, (update) => updates.push(update));
+    const history = translateChildHistory(
+      { ...descriptor, state: null },
+      descriptor.parentToolCallId,
+      raw.subarray(0, end).toString("utf8"),
+      descriptor.ids,
+      true,
+      (firstText) => {
+        if (descriptor.dispatchedPromptSent) return [];
+        descriptor.dispatchedPrompt = firstText;
+        const emitted = [];
+        this.emitDispatchMessageIfReady(descriptor, (update) => emitted.push(update));
+        return emitted;
+      },
+      (message) => this.replayNestedToolResult(descriptor, message)
+    );
+    updates.push(...history);
+    for (const update of history) {
+      if (update.type === "agent_message_chunk" && update.targetSessionId === descriptor.sessionId && update.content.type === "text") {
+        descriptor.lastText += update.content.text;
+      }
+    }
+    if (descriptor.sessionFile && descriptor.depth < MAX_SUBAGENT_DEPTH) {
+      const nestedScope = subagentScope(descriptor.sessionFile);
+      if (nestedScope) {
+        for (const agentId of listMetaAgentIds(nestedScope)) {
+          if (descriptor.children.has(agentId)) continue;
+          const nested = this.upsertChildInScope({
+            map: descriptor.children,
+            key: agentId,
+            scope: nestedScope,
+            agentId,
+            parentSessionId: descriptor.sessionId,
+            depth: descriptor.depth + 1
+          });
+          if (nested) updates.push(...this.replayDescriptor(nested));
+        }
+      }
     }
     if (isTerminalSubagentState(descriptor.metaState) || descriptor.resultStatus) {
       updates.push(...this.converge(descriptor));
     }
     return updates;
   }
-  attachWatchers(descriptor, scope) {
+  replayNestedToolResult(parent, message) {
+    if (!parent.sessionFile || parent.depth >= MAX_SUBAGENT_DEPTH) return [];
+    if (message.toolName !== "Agent") return [];
+    const details = subagentDetailsFromResult(message);
+    if (!details) return [];
+    const nestedScope = subagentScope(parent.sessionFile);
+    if (!nestedScope) return [];
+    const parentToolCallId = text2(message.toolCallId);
+    const nested = this.upsertChildInScope({
+      map: parent.children,
+      key: details.agentId,
+      scope: nestedScope,
+      agentId: details.agentId,
+      parentSessionId: parent.sessionId,
+      parentToolCallId,
+      depth: parent.depth + 1,
+      details
+    });
+    if (!nested) return [];
+    return this.replayDescriptor(nested);
+  }
+  canCancel(descriptor) {
+    return !descriptor.terminal && !descriptor.converged && !isTerminalSubagentState(descriptor.metaState) && descriptor.backend !== "herdr";
+  }
+  childBackgroundWork(descriptor) {
+    const items = [];
+    for (const child of descriptor.children.values()) {
+      if (!child.foreground && !child.converged) items.push({ type: "subagent", sessionId: child.sessionId });
+    }
+    if (items.length > 0) descriptor.reportedChildBackground = true;
+    return items;
+  }
+  stateSnapshot(descriptor) {
+    const background = this.childBackgroundWork(descriptor);
+    const bgField = descriptor.reportedChildBackground ? { background } : {};
+    if (!descriptor.converged && !descriptor.terminal && !isTerminalSubagentState(descriptor.metaState)) {
+      return { state: "running", ...bgField };
+    }
+    return {
+      state: "idle",
+      ...descriptor.finalStopReason ? { stopReason: descriptor.finalStopReason } : {},
+      ...descriptor.finalError ? { error: descriptor.finalError } : {},
+      ...bgField
+    };
+  }
+  subagentTitle(descriptor) {
+    return descriptor.name || descriptor.definitionName || descriptor.agentId;
+  }
+  subagentMeta(descriptor) {
+    const meta = { agentId: descriptor.agentId };
+    if (descriptor.kind) meta.kind = descriptor.kind;
+    if (descriptor.definitionName) meta.definitionName = descriptor.definitionName;
+    if (descriptor.workflowRunId) meta.workflowRunId = descriptor.workflowRunId;
+    if (descriptor.worktree) meta.worktree = descriptor.worktree;
+    return meta;
+  }
+  buildSubagentUpdate(descriptor, opts = {}) {
+    const background = this.childBackgroundWork(descriptor);
+    const state = opts.state ?? (descriptor.terminal || isTerminalSubagentState(descriptor.metaState) ? "idle" : "running");
+    const cwd = descriptor.cwd && isAbsolute2(descriptor.cwd) ? descriptor.cwd : void 0;
+    const capabilities2 = this.canCancel(descriptor) ? { cancel: {} } : {};
+    return {
+      type: "subagent",
+      sessionId: descriptor.sessionId,
+      title: this.subagentTitle(descriptor),
+      ...descriptor.description ? { description: descriptor.description } : {},
+      ...cwd ? { cwd } : {},
+      capabilities: capabilities2,
+      state,
+      ...opts.stopReason ? { stopReason: opts.stopReason } : {},
+      ...opts.stopReason === "error" && opts.error ? { error: opts.error } : {},
+      ...descriptor.reportedChildBackground ? { background } : {},
+      _meta: this.subagentMeta(descriptor),
+      ...descriptor.parentSessionId !== this.rootSessionId ? { targetSessionId: descriptor.parentSessionId } : {}
+    };
+  }
+  ensureDeclared(descriptor, emitFn) {
+    const cwd = descriptor.cwd && isAbsolute2(descriptor.cwd) ? descriptor.cwd : "";
+    const signature = JSON.stringify([
+      descriptor.sessionId,
+      this.subagentTitle(descriptor),
+      descriptor.description ?? "",
+      cwd,
+      this.canCancel(descriptor),
+      descriptor.worktree?.path ?? ""
+    ]);
+    if (descriptor.announcedSessionId === descriptor.sessionId && descriptor.lastDeclaredSignature === signature) return;
+    const sessionIdChanged = descriptor.announcedSessionId !== descriptor.sessionId;
+    descriptor.announcedSessionId = descriptor.sessionId;
+    descriptor.lastDeclaredSignature = signature;
+    emitFn(this.buildSubagentUpdate(descriptor));
+    if (sessionIdChanged) {
+      const association = this.parentAssociation(descriptor);
+      if (association) emitFn(association);
+    }
+  }
+  emitDispatchMessageIfReady(descriptor, emitFn) {
+    if (descriptor.dispatchedPromptSent || !descriptor.dispatchedPrompt) return;
+    descriptor.dispatchedPromptSent = true;
+    const baseId = `pi-acp:sm:dispatch:${descriptor.parentToolCallId ?? descriptor.agentId}`;
+    for (const update of this.sessionMessagePair(
+      descriptor.parentSessionId,
+      descriptor.sessionId,
+      descriptor.dispatchedPrompt,
+      baseId,
+      descriptor
+    )) emitFn(update);
+  }
+  sessionMessagePair(senderSessionId, recipientSessionId, contentText, baseId, descriptor) {
+    const outId = `${baseId}:out`;
+    const inId = `${baseId}:in`;
+    const childMeta = scopeMeta(descriptor.parentToolCallId, descriptor.agentId, descriptor.sessionId);
+    const content = [{ type: "text", text: contentText }];
+    const senderTarget = senderSessionId !== this.rootSessionId ? { targetSessionId: senderSessionId } : {};
+    const recipientTarget = recipientSessionId !== this.rootSessionId ? { targetSessionId: recipientSessionId } : {};
+    const senderMeta = senderSessionId === descriptor.sessionId ? { _meta: childMeta } : {};
+    const recipientMeta = recipientSessionId === descriptor.sessionId ? { _meta: childMeta } : {};
+    return [
+      {
+        type: "session_message",
+        messageId: outId,
+        senderSessionId,
+        recipientSessionId,
+        recipientMessageId: inId,
+        content,
+        ...senderTarget,
+        ...senderMeta
+      },
+      {
+        type: "session_message",
+        messageId: inId,
+        senderSessionId,
+        recipientSessionId,
+        senderMessageId: outId,
+        content,
+        ...recipientTarget,
+        ...recipientMeta
+      }
+    ];
+  }
+  attachWatchers(descriptor) {
     if (descriptor.watched || this.disposed) return;
     descriptor.watched = true;
     const watchSafely = (file, callback) => {
@@ -19456,14 +20005,47 @@ var SubagentBridge = class {
         return void 0;
       }
     };
-    const refresh = () => this.poll(descriptor, scope);
+    const refresh = () => this.poll(descriptor);
     if (descriptor.sessionFile) descriptor.watcher = watchSafely(descriptor.sessionFile, refresh);
     descriptor.metaWatcher = watchSafely(descriptor.metaFile, refresh);
     descriptor.timer = setInterval(refresh, POLL_MS);
     descriptor.timer.unref?.();
   }
-  poll(descriptor, scope) {
+  pollWorkflow(tracker) {
+    if (this.disposed || tracker.finished || this.isReplaying()) return;
+    if (!noLinksWithin(tracker.scope.root, tracker.agentsDir)) {
+      if (tracker.timer) clearInterval(tracker.timer);
+      tracker.timer = void 0;
+      tracker.finished = true;
+      return;
+    }
+    for (const agentId of listMetaAgentIds(tracker.scope)) {
+      const existing = tracker.children.get(agentId);
+      const descriptor = existing ?? this.upsertChildInScope({
+        map: tracker.children,
+        key: agentId,
+        scope: tracker.scope,
+        agentId,
+        parentSessionId: this.rootSessionId,
+        parentToolCallId: tracker.parentToolCallId,
+        depth: 1,
+        workflowRunId: tracker.runId
+      });
+      if (!descriptor) continue;
+      this.ensureDeclared(descriptor, (update) => this.emit(update));
+      if (!descriptor.watched) this.attachWatchers(descriptor);
+      this.poll(descriptor);
+    }
+    const wfState = readWorkflowState(tracker.runFile, tracker.scope);
+    if (wfState && TERMINAL_WORKFLOW_STATES.has(wfState) && [...tracker.children.values()].every((child) => child.converged)) {
+      tracker.finished = true;
+      if (tracker.timer) clearInterval(tracker.timer);
+      tracker.timer = void 0;
+    }
+  }
+  poll(descriptor) {
     if (this.disposed || descriptor.converged || this.isReplaying()) return;
+    const scope = descriptor.scope;
     if (!noLinksWithin(scope.root, descriptor.metaFile) || descriptor.sessionFile && !noLinksWithin(scope.root, descriptor.sessionFile)) {
       this.stopWatchers(descriptor);
       descriptor.converged = true;
@@ -19473,6 +20055,16 @@ var SubagentBridge = class {
     if (meta) {
       if (meta.state) descriptor.metaState = meta.state;
       if (meta.error) descriptor.error = meta.error;
+      if (meta.name) descriptor.name = meta.name;
+      if (meta.definitionName) descriptor.definitionName = meta.definitionName;
+      if (meta.description) descriptor.description = meta.description;
+      if (meta.cwd && !descriptor.cwd) descriptor.cwd = meta.cwd;
+      if (meta.model) descriptor.model = meta.model;
+      if (meta.thinkingLevel) descriptor.thinkingLevel = meta.thinkingLevel;
+      if (meta.kind) descriptor.kind = meta.kind;
+      if (meta.backend) descriptor.backend = meta.backend;
+      if (meta.worktree) descriptor.worktree = meta.worktree;
+      if (meta.stoppedByUser) descriptor.stoppedByUser = true;
       if (meta.sessionFile && !descriptor.sessionFile) {
         const child = validatedChildFile(scope, meta.sessionFile);
         if (child) {
@@ -19482,7 +20074,7 @@ var SubagentBridge = class {
           if (cwd) descriptor.cwd = cwd;
           if (!descriptor.watcher && existsSync3(child.file)) {
             try {
-              descriptor.watcher = watch(child.file, { persistent: false }, () => this.poll(descriptor, scope));
+              descriptor.watcher = watch(child.file, { persistent: false }, () => this.poll(descriptor));
             } catch {
             }
           }
@@ -19490,21 +20082,21 @@ var SubagentBridge = class {
       }
       if (isTerminalSubagentState(meta.state)) descriptor.terminal = true;
     }
-    if (descriptor.announcedSessionId !== descriptor.sessionId) {
-      this.emit({ type: "subagent", sessionId: descriptor.sessionId, title: descriptor.agentId });
-      this.emit(this.parentAssociation(descriptor));
-      descriptor.announcedSessionId = descriptor.sessionId;
-    }
+    this.ensureDeclared(descriptor, (update) => this.emit(update));
+    this.emitDispatchMessageIfReady(descriptor, (update) => this.emit(update));
     if (descriptor.sessionFile && existsSync3(descriptor.sessionFile)) {
       const header = readPiSessionFileHeader(descriptor.sessionFile);
       if (!header || header.sessionId !== descriptor.sessionId) return;
       if (!descriptor.watcher) {
         try {
-          descriptor.watcher = watch(descriptor.sessionFile, { persistent: false }, () => this.poll(descriptor, scope));
+          descriptor.watcher = watch(descriptor.sessionFile, { persistent: false }, () => this.poll(descriptor));
         } catch {
         }
       }
-      descriptor.cwd = header.cwd;
+      if (header.cwd !== descriptor.cwd) {
+        descriptor.cwd = header.cwd;
+        this.ensureDeclared(descriptor, (update) => this.emit(update));
+      }
       if (descriptor.startAtEnd) {
         try {
           descriptor.offset = statSync3(descriptor.sessionFile).size;
@@ -19515,10 +20107,34 @@ var SubagentBridge = class {
         descriptor.skipFirstUser = false;
       }
       this.drain(descriptor);
+      this.discoverNestedChildren(descriptor);
     }
     if (descriptor.terminal && !this.isReplaying()) {
+      for (const child of descriptor.children.values()) this.poll(child);
       for (const update of this.converge(descriptor)) this.emit(update);
-      if (!descriptor.foreground) this.onBackgroundFinished();
+      if (!descriptor.foreground && descriptor.parentSessionId === this.rootSessionId) {
+        this.onBackgroundFinished();
+      }
+    }
+  }
+  discoverNestedChildren(parent) {
+    if (!parent.sessionFile || parent.depth >= MAX_SUBAGENT_DEPTH) return;
+    const nestedScope = subagentScope(parent.sessionFile);
+    if (!nestedScope) return;
+    for (const agentId of listMetaAgentIds(nestedScope)) {
+      const existing = parent.children.get(agentId);
+      const nested = existing ?? this.upsertChildInScope({
+        map: parent.children,
+        key: agentId,
+        scope: nestedScope,
+        agentId,
+        parentSessionId: parent.sessionId,
+        depth: parent.depth + 1
+      });
+      if (!nested) continue;
+      this.ensureDeclared(nested, (update) => this.emit(update));
+      if (!nested.watched && !nested.converged) this.attachWatchers(nested);
+      this.poll(nested);
     }
   }
   drain(descriptor) {
@@ -19570,7 +20186,7 @@ var SubagentBridge = class {
     }
   }
   consume(descriptor, body) {
-    const meta = childSubagentMeta(descriptor.parentToolCallId, descriptor.agentId, descriptor.sessionId);
+    const meta = scopeMeta(descriptor.parentToolCallId, descriptor.agentId, descriptor.sessionId);
     for (const line of body.split(/\r?\n/)) {
       if (!line.trim()) continue;
       let entry;
@@ -19583,6 +20199,11 @@ var SubagentBridge = class {
       if (!message) continue;
       if (descriptor.skipFirstUser && message.role === "user") {
         descriptor.skipFirstUser = false;
+        const firstText = normalizePiMessageText(message.content);
+        if (firstText && !descriptor.dispatchedPromptSent) {
+          descriptor.dispatchedPrompt = firstText;
+          this.emitDispatchMessageIfReady(descriptor, (update) => this.emit(update));
+        }
         continue;
       }
       descriptor.skipFirstUser = false;
@@ -19596,46 +20217,101 @@ var SubagentBridge = class {
           const part = update.content;
           if (part.type === "text") descriptor.lastText += part.text;
         }
-        this.emit({ ...update, _meta: meta });
+        this.emit({ ...update, targetSessionId: descriptor.sessionId, _meta: meta });
+      }
+      if (message.role === "toolResult" && message.toolName === "Agent" && descriptor.sessionFile && descriptor.depth < MAX_SUBAGENT_DEPTH) {
+        this.linkNestedToolResult(descriptor, message);
       }
     }
   }
+  linkNestedToolResult(parent, message) {
+    const details = subagentDetailsFromResult(message);
+    if (!details || !parent.sessionFile) return;
+    const nestedScope = subagentScope(parent.sessionFile);
+    if (!nestedScope) return;
+    const parentToolCallId = text2(message.toolCallId);
+    const hadCallId = Boolean(parent.children.get(details.agentId)?.parentToolCallId);
+    const nested = this.upsertChildInScope({
+      map: parent.children,
+      key: details.agentId,
+      scope: nestedScope,
+      agentId: details.agentId,
+      parentSessionId: parent.sessionId,
+      parentToolCallId,
+      depth: parent.depth + 1,
+      details
+    });
+    if (!nested) return;
+    this.ensureDeclared(nested, (update) => this.emit(update));
+    if (!hadCallId && nested.parentToolCallId) {
+      const association = this.parentAssociation(nested);
+      if (association) this.emit(association);
+    }
+    this.emitDispatchMessageIfReady(nested, (update) => this.emit(update));
+    if (!nested.watched && !nested.converged) this.attachWatchers(nested);
+    this.poll(nested);
+  }
   parentAssociation(descriptor) {
+    if (!descriptor.parentToolCallId || descriptor.workflowRunId) return null;
     return {
       type: "tool_call_update",
       toolCallId: descriptor.parentToolCallId,
       sessionId: descriptor.sessionId,
-      _meta: parentSubagentMeta(descriptor.agentId, descriptor.sessionId)
+      _meta: parentSubagentMeta(descriptor.agentId, descriptor.sessionId),
+      ...descriptor.parentSessionId !== this.rootSessionId ? { targetSessionId: descriptor.parentSessionId } : {}
     };
   }
   converge(descriptor) {
     if (descriptor.converged || this.disposed) return [];
     descriptor.converged = true;
     this.stopWatchers(descriptor);
-    const meta = childSubagentMeta(descriptor.parentToolCallId, descriptor.agentId, descriptor.sessionId);
+    const meta = scopeMeta(descriptor.parentToolCallId, descriptor.agentId, descriptor.sessionId);
     const metaState = isTerminalSubagentState(descriptor.metaState) ? descriptor.metaState : null;
     const state = metaState ?? descriptor.resultStatus ?? descriptor.metaState ?? "completed";
     const completed = state === "completed";
-    const updates = [
-      // Native v2 state snapshot on the child association (mirrors its final state).
-      { type: "subagent", sessionId: descriptor.sessionId, state: "idle", stopReason: completed ? "end_turn" : "error" },
+    const cancelled = descriptor.cancelRequested || descriptor.stoppedByUser;
+    const stopReason = cancelled ? "cancelled" : completed ? "end_turn" : "error";
+    const errorMessage2 = stopReason === "error" ? descriptor.error || (state === "stopped" ? "Subagent stopped" : "Subagent failed") : void 0;
+    const error2 = errorMessage2 ? { code: -32603, message: errorMessage2 } : void 0;
+    descriptor.finalStopReason = stopReason;
+    descriptor.finalError = error2;
+    const updates = [];
+    const output2 = completed ? descriptor.lastText.trim() : descriptor.error || descriptor.lastText.trim() || (cancelled ? "Cancelled" : state === "stopped" ? "Stopped" : "Failed");
+    if (output2 && descriptor.resultMessageSentRun < descriptor.runSeq) {
+      descriptor.resultMessageSentRun = descriptor.runSeq;
+      updates.push(...this.sessionMessagePair(
+        descriptor.sessionId,
+        descriptor.parentSessionId,
+        output2,
+        `pi-acp:sm:result:${descriptor.agentId}:${descriptor.runSeq}`,
+        descriptor
+      ));
+    }
+    const childBg = this.childBackgroundWork(descriptor);
+    updates.push(
+      // Native v2 state snapshot on the child association (mirrors its final state & clears cancel capability).
+      this.buildSubagentUpdate(descriptor, { state: "idle", stopReason, error: error2 }),
       {
         type: "turn_state",
         state: "idle",
-        stopReason: completed ? "end_turn" : "error",
+        stopReason,
+        ...error2 ? { error: error2 } : {},
+        ...descriptor.reportedChildBackground ? { background: childBg } : {},
+        targetSessionId: descriptor.sessionId,
         _meta: meta
       }
-    ];
-    if (descriptor.foreground) return updates;
-    const output2 = completed ? descriptor.lastText.trim() || "Completed" : descriptor.error || descriptor.lastText.trim() || (state === "stopped" ? "Stopped" : "Failed");
+    );
+    if (descriptor.foreground || descriptor.workflowRunId || !descriptor.parentToolCallId) return updates;
+    const cardOutput = output2 || (completed ? "Completed" : cancelled ? "Cancelled" : state === "stopped" ? "Stopped" : "Failed");
     updates.push({
       type: "tool_call_update",
       toolCallId: descriptor.parentToolCallId,
       status: completed ? "completed" : "failed",
       sessionId: descriptor.sessionId,
-      ...output2 ? { content: [{ type: "content", content: { type: "text", text: output2 } }] } : {},
-      rawOutput: output2,
-      _meta: parentSubagentMeta(descriptor.agentId, descriptor.sessionId)
+      ...cardOutput ? { content: [{ type: "content", content: { type: "text", text: cardOutput } }] } : {},
+      rawOutput: cardOutput,
+      _meta: parentSubagentMeta(descriptor.agentId, descriptor.sessionId),
+      ...descriptor.parentSessionId !== this.rootSessionId ? { targetSessionId: descriptor.parentSessionId } : {}
     });
     return updates;
   }
@@ -19647,14 +20323,28 @@ var SubagentBridge = class {
     if (descriptor.timer) clearInterval(descriptor.timer);
     descriptor.timer = void 0;
   }
-  backgroundWork() {
-    return [...this.children.values()].filter((child) => !child.foreground && !child.converged).map((child) => ({ type: "tool_call", toolCallId: child.parentToolCallId }));
+  allRootDescriptors() {
+    const out = [...this.children.values()];
+    for (const tracker of this.workflows.values()) out.push(...tracker.children.values());
+    return out;
   }
-  dispose() {
-    if (this.disposed) return;
-    this.disposed = true;
-    for (const descriptor of this.children.values()) this.stopWatchers(descriptor);
-    this.children.clear();
+  findDescriptor(predicate) {
+    const queue = this.allRootDescriptors();
+    while (queue.length) {
+      const current = queue.shift();
+      if (predicate(current)) return current;
+      for (const child of current.children.values()) queue.push(child);
+    }
+    return null;
+  }
+  findBySessionId(sessionId) {
+    return this.findDescriptor((descriptor) => descriptor.sessionId === sessionId);
+  }
+  findByAgentId(agentId) {
+    return this.findDescriptor((descriptor) => descriptor.agentId === agentId);
+  }
+  findByName(name) {
+    return this.findDescriptor((descriptor) => descriptor.name === name);
   }
 };
 
@@ -19717,6 +20407,8 @@ var PiAcpSession = class {
   // completes only when `agent_settled` is emitted.
   inAgentLoop = false;
   tools;
+  pendingToolArgs = /* @__PURE__ */ new Map();
+  hasReportedBackground = false;
   // Ensure `session/update` notifications are sent in order and can be awaited
   // before completing a `session/prompt` request.
   lastEmit = Promise.resolve();
@@ -19741,14 +20433,20 @@ var PiAcpSession = class {
     this.initialTitlePending = opts.autoTitle ?? false;
     this.tools = new ToolCallProjector({ emit: (update) => this.emit(update), cwd: this.cwd });
     this.subagents = new SubagentBridge({
+      parentSessionId: this.sessionId,
       parentSessionFile: opts.sessionFile ?? null,
+      parentCwd: this.cwd,
       emit: (update) => this.emit(update),
       isReplaying: () => this.replaying,
-      onBackgroundFinished: () => this.emit({
-        type: "turn_state",
-        state: this.isTurnActive() ? "running" : "idle",
-        background: this.backgroundWork()
-      })
+      onCancelSubagent: opts.onCancelSubagent,
+      onBackgroundFinished: () => {
+        this.hasReportedBackground = true;
+        this.emit({
+          type: "turn_state",
+          state: this.isTurnActive() ? "running" : "idle",
+          background: this.backgroundWork()
+        });
+      }
     });
     this.unsubscribe = this.proc.onEvent((ev) => {
       if (!this.disposed) this.handlePiEvent(ev);
@@ -19820,6 +20518,7 @@ var PiAcpSession = class {
     this.tools.failOutstanding(reason === "cancelled" ? "Session closed." : "Pi process stopped.");
     this.disposed = true;
     this.disposalReason = reason;
+    this.pendingToolArgs.clear();
     this.subagents.dispose();
     this.stopKeepalive();
     this.interactions.abort();
@@ -19961,10 +20660,26 @@ var PiAcpSession = class {
     return this.replayFinished;
   }
   backgroundWork() {
-    return this.subagents.backgroundWork();
+    const items = this.subagents.backgroundWork();
+    if (items.length > 0) this.hasReportedBackground = true;
+    return items;
+  }
+  /** Once a session has reported background work, every subsequent state_update carries the snapshot (including `[]`). */
+  backgroundSnapshot() {
+    const items = this.backgroundWork();
+    return this.hasReportedBackground ? { background: items } : {};
+  }
+  getSubagentInfo(sessionId) {
+    return this.subagents.getSubagentInfo(sessionId);
+  }
+  cancelSubagent(sessionId) {
+    return this.subagents.cancelSubagent(sessionId);
   }
   replaySubagent(parentToolCallId, result) {
     return this.subagents.replay(parentToolCallId, result);
+  }
+  replayWorkflow(parentToolCallId, result) {
+    return this.subagents.replayWorkflow(parentToolCallId, result);
   }
   async endReplay() {
     this.replaying = false;
@@ -19973,17 +20688,18 @@ var PiAcpSession = class {
     this.finishReplay?.();
     this.finishReplay = void 0;
   }
-  emit(update) {
+  emit(update, targetSessionId) {
     if (this.disposed) return;
+    const routed = targetSessionId && targetSessionId !== this.sessionId && !update.targetSessionId ? { ...update, targetSessionId } : update;
     if (this.replaying) {
-      this.replayEvents.push(update);
+      this.replayEvents.push(routed);
       return;
     }
     this.lastUpdateSentAt = Date.now();
     this.lastEmit = this.lastEmit.then(
       () => this.conn.sessionUpdate({
         sessionId: this.sessionId,
-        update
+        update: routed
       })
     ).catch(() => {
     });
@@ -20147,6 +20863,15 @@ var PiAcpSession = class {
       const id = message?.id;
       if (typeof id === "string" && id) this.seenCustomEntries.add(id);
     }
+    if (typeof message === "object" && message !== null && !Array.isArray(message)) {
+      const record4 = message;
+      if (record4.customType === "pi-tachikoma:agent-result") {
+        const details = typeof record4.details === "object" && record4.details !== null ? record4.details : void 0;
+        const agentId = typeof details?.agentId === "string" ? details.agentId : void 0;
+        const contentText = normalizePiMessageText(record4.content);
+        if (agentId && contentText) this.subagents.onAgentResultMessage(agentId, contentText);
+      }
+    }
   }
   handlePiEvent(ev) {
     const type = String(ev.type ?? "");
@@ -20233,30 +20958,54 @@ var PiAcpSession = class {
         break;
       }
       case "tool_execution_start": {
+        if (ev.toolCallId && (ev.toolName === "Agent" || ev.toolName === "SendMessage")) {
+          this.pendingToolArgs.set(String(ev.toolCallId), { toolName: String(ev.toolName), args: ev.args });
+        }
         this.tools.onStart(ev);
         break;
       }
       case "tool_execution_update": {
+        const callId = ev.toolCallId ? String(ev.toolCallId) : null;
+        if (ev.toolName === "Agent" && callId) {
+          const pending = this.pendingToolArgs.get(callId);
+          const promptArg = pending?.toolName === "Agent" && typeof pending.args?.prompt === "string" ? pending.args.prompt : void 0;
+          this.subagents.onToolResult(callId, ev.partialResult, false, promptArg);
+        }
         this.tools.onUpdate(ev);
-        if (ev.toolName === "Agent" && ev.toolCallId) this.subagents.onToolResult(String(ev.toolCallId), ev.partialResult);
         break;
       }
       case "tool_execution_end": {
-        const childCallId = ev.toolName === "Agent" && ev.toolCallId ? String(ev.toolCallId) : null;
+        const callId = ev.toolCallId ? String(ev.toolCallId) : null;
+        const pending = callId ? this.pendingToolArgs.get(callId) : void 0;
+        if (callId) this.pendingToolArgs.delete(callId);
+        const childCallId = ev.toolName === "Agent" && callId ? callId : null;
+        const promptArg = pending?.toolName === "Agent" && typeof pending.args?.prompt === "string" ? pending.args.prompt : void 0;
         const background = subagentDetailsFromResult(ev.result)?.status === "async_launched";
-        if (childCallId && !background) this.subagents.onToolResult(childCallId, ev.result);
+        if (childCallId && !background) this.subagents.onToolResult(childCallId, ev.result, false, promptArg);
+        else if (childCallId && background) this.subagents.declareToolResult(childCallId, ev.result, promptArg);
         this.tools.onEnd(ev);
-        if (childCallId && background) this.subagents.onToolResult(childCallId, ev.result);
+        if (childCallId && background) {
+          this.subagents.onToolResult(childCallId, ev.result, false, promptArg);
+          this.backgroundWork();
+        } else if (ev.toolName === "Workflow" && callId && !ev.isError) {
+          this.subagents.onWorkflowResult(callId, ev.result);
+          this.backgroundWork();
+        } else if (ev.toolName === "SendMessage" && callId && !ev.isError) {
+          this.subagents.onSendMessage(callId, pending?.args, ev.result);
+          this.backgroundWork();
+        }
         break;
       }
       case "extension_ui_request": {
+        const rawSid = typeof ev.sessionId === "string" ? ev.sessionId : void 0;
+        const targetSessionId = rawSid && this.subagents.getSubagentInfo(rawSid) ? rawSid : this.sessionId;
         void handleExtensionUiRequest(ev, {
-          sessionId: this.sessionId,
+          sessionId: targetSessionId,
           conn: this.conn,
           clientCapabilities: this.clientCapabilities,
           signal: this.interactions.signal,
           sendResponse: (response) => this.proc.sendExtensionUiResponse(response),
-          emit: (update) => this.emit(update)
+          emit: (update) => this.emit(update, targetSessionId)
         }).catch(() => {
         });
         break;
@@ -20348,6 +21097,15 @@ function formatAutoRetryMessage(ev) {
 var SessionManager = class {
   sessions = /* @__PURE__ */ new Map();
   store = new SessionStore();
+  /** Active non-disposed sessions. */
+  values() {
+    const out = [];
+    for (const id of [...this.sessions.keys()]) {
+      const session = this.maybeGet(id);
+      if (session) out.push(session);
+    }
+    return out;
+  }
   /** Dispose all sessions and their underlying pi subprocesses. */
   disposeAll() {
     for (const [id] of this.sessions) this.close(id);
@@ -20487,7 +21245,7 @@ function piModelsList(data) {
 
 // src/acp/core/pi-sessions.ts
 import { randomUUID as randomUUID7 } from "node:crypto";
-import { appendFileSync, readdirSync as readdirSync2, readFileSync as readFileSync6, statSync as statSync4, lstatSync as lstatSync2, realpathSync, openSync as openSync4, readSync as readSync2, closeSync as closeSync4, existsSync as existsSync4 } from "node:fs";
+import { appendFileSync, readdirSync as readdirSync3, readFileSync as readFileSync6, statSync as statSync4, lstatSync as lstatSync2, realpathSync, openSync as openSync4, readSync as readSync2, closeSync as closeSync4, existsSync as existsSync4 } from "node:fs";
 import { dirname as dirname4, join as join6, relative as relative2, resolve as resolve4, isAbsolute as isAbsolute3, sep as sep3 } from "node:path";
 
 // src/acp/core/translate/prompt.ts
@@ -20608,7 +21366,7 @@ function getPiSessionsDir() {
 function walkJsonlFiles(dir, out, includeNested = false) {
   let entries;
   try {
-    entries = readdirSync2(dir, { withFileTypes: true });
+    entries = readdirSync3(dir, { withFileTypes: true });
   } catch {
     return;
   }
@@ -20842,7 +21600,7 @@ function findNestedPiSessionFile(sessionId) {
 }
 
 // src/acp/core/session-deletion.ts
-import { lstatSync as lstatSync3, readdirSync as readdirSync3, rmSync, unlinkSync as unlinkSync3 } from "node:fs";
+import { lstatSync as lstatSync3, readdirSync as readdirSync4, rmSync, unlinkSync as unlinkSync3 } from "node:fs";
 import { dirname as dirname5, isAbsolute as isAbsolute4, join as join7, resolve as resolve5 } from "node:path";
 function artifactDirectory(path) {
   const stat = lstatSync3(path, { throwIfNoEntry: false });
@@ -20865,7 +21623,7 @@ function deletePiSessionFiles(sessionFile, sessionId) {
   }
   const worktrees = join7(directory, "worktree-sessions");
   if (artifactDirectory(worktrees)) {
-    for (const entry of readdirSync3(worktrees, { withFileTypes: true })) {
+    for (const entry of readdirSync4(worktrees, { withFileTypes: true })) {
       if (!entry.isFile() || !entry.name.endsWith(".jsonl")) continue;
       const clone2 = join7(worktrees, entry.name);
       const parent = readPiSessionHeader(clone2)?.parentSession;
@@ -21012,7 +21770,7 @@ var RespawnGuard = class {
 
 // src/acp/core/startup-info.ts
 var import_cross_spawn3 = __toESM(require_cross_spawn(), 1);
-import { existsSync as existsSync6, readFileSync as readFileSync8, readdirSync as readdirSync4, statSync as statSync5 } from "node:fs";
+import { existsSync as existsSync6, readFileSync as readFileSync8, readdirSync as readdirSync5, statSync as statSync5 } from "node:fs";
 import { join as join9, basename as basename2 } from "node:path";
 function runCapture(cmd, args, timeoutMs) {
   return new Promise((resolve7) => {
@@ -21115,7 +21873,7 @@ async function buildStartupInfo(opts) {
   const skillsItems = [];
   const pushSkillFromRoot = (root) => {
     try {
-      for (const e of readdirSync4(root)) {
+      for (const e of readdirSync5(root)) {
         const p = join9(root, e);
         try {
           const st = statSync5(p);
@@ -21130,7 +21888,7 @@ async function buildStartupInfo(opts) {
         const dir = stack.pop();
         let entries = [];
         try {
-          entries = readdirSync4(dir);
+          entries = readdirSync5(dir);
         } catch {
           continue;
         }
@@ -21163,7 +21921,7 @@ async function buildStartupInfo(opts) {
   const promptsItems = [];
   const promptsDir = join9(getPiAgentDir(), "prompts");
   try {
-    const prompts = readdirSync4(promptsDir).filter((f) => f.endsWith(".md"));
+    const prompts = readdirSync5(promptsDir).filter((f) => f.endsWith(".md"));
     for (const f of prompts) promptsItems.push(`/${basename2(f, ".md")}`);
   } catch {
   }
@@ -21171,7 +21929,7 @@ async function buildStartupInfo(opts) {
   const extItems = [];
   const extDir = join9(getPiAgentDir(), "extensions");
   try {
-    const exts = readdirSync4(extDir).filter((f) => f.endsWith(".ts") || f.endsWith(".js"));
+    const exts = readdirSync5(extDir).filter((f) => f.endsWith(".ts") || f.endsWith(".js"));
     for (const f of exts) extItems.push(join9(extDir, f));
   } catch {
   }
@@ -21746,6 +22504,7 @@ function warnAdditionalDirectories(method, dirs) {
   }
 }
 function backgroundSnapshot(session) {
+  if (typeof session?.backgroundSnapshot === "function") return session.backgroundSnapshot();
   const background = session?.backgroundWork?.() ?? [];
   return background.length ? { background } : {};
 }
@@ -21754,16 +22513,24 @@ async function replayMessagesWithSubagents(session, messages, emit, cwd, seedIds
   for (const message of messages) {
     const record4 = typeof message === "object" && message !== null ? message : void 0;
     const details = subagentDetailsFromResult(record4);
+    const workflowDetails = record4?.role === "toolResult" && record4.toolName === "Workflow" ? workflowDetailsFromResult(record4) : null;
+    const parentToolCallId = record4?.role === "toolResult" && typeof record4.toolCallId === "string" ? record4.toolCallId : void 0;
+    const childUpdates = details && parentToolCallId ? session.replaySubagent(parentToolCallId, record4) : [];
+    let childOffset = 0;
+    if (childUpdates[0]?.type === "subagent") {
+      await emit(childUpdates[0]);
+      childOffset = 1;
+    }
     const updates = piMessageToUpdates(message, {
       nextMessageId: (item) => session.messageIdForReplay(item),
       richToolContent: (result) => session.richToolContent(result),
       cwd
     });
     for (const update of updates) await emit(update);
-    if (!details || !record4 || record4.role !== "toolResult") continue;
-    const parentToolCallId = typeof record4.toolCallId === "string" ? record4.toolCallId : void 0;
-    if (!parentToolCallId) continue;
-    for (const update of session.replaySubagent(parentToolCallId, record4)) await emit(update);
+    for (let i = childOffset; i < childUpdates.length; i++) await emit(childUpdates[i]);
+    if (workflowDetails && parentToolCallId && typeof session.replayWorkflow === "function") {
+      for (const update of session.replayWorkflow(parentToolCallId, record4)) await emit(update);
+    }
   }
 }
 var PiAcpAgent = class {
@@ -21777,6 +22544,26 @@ var PiAcpAgent = class {
   respawnGuard = new RespawnGuard();
   dispose() {
     this.sessions.disposeAll();
+  }
+  /** Resolves a known child subagent session owned by any active root session. */
+  findKnownSubagent(sessionId) {
+    if (typeof this.sessions.values !== "function") return null;
+    for (const session of this.sessions.values()) {
+      const info = session.getSubagentInfo?.(sessionId);
+      if (info) return { parent: session, info };
+    }
+    return null;
+  }
+  /** Returns the owning root sessionId for a known child subagent, or the original id otherwise. */
+  rootSessionIdFor(sessionId) {
+    return this.findKnownSubagent(sessionId)?.parent.sessionId ?? sessionId;
+  }
+  rejectIfKnownSubagent(sessionId, method) {
+    if (!this.findKnownSubagent(sessionId)) return;
+    throw AgentError.invalidParams(
+      { sessionId, reason: "subagent_read_only", method },
+      `Subagent session ${sessionId} does not support ${method}`
+    );
   }
   // Remember recent session cwd and use it as the default filter.
   lastSessionCwd = null;
@@ -21988,6 +22775,7 @@ var PiAcpAgent = class {
     return response;
   }
   async prompt(params, signal) {
+    this.rejectIfKnownSubagent(params.sessionId, "session/prompt");
     const key = params.idempotencyKey;
     if (key != null && (typeof key !== "string" || key.length < 1 || key.length > 255)) {
       throw AgentError.invalidParams("idempotencyKey must be a string of 1 to 255 characters");
@@ -22016,7 +22804,10 @@ var PiAcpAgent = class {
       const session = await this.restoreSession(params.sessionId);
       await session.waitForReplay?.();
       if (signal?.aborted) throw new AgentError(-32800, "Request cancelled", signal.reason);
-      await this.conn.sessionUpdate({ sessionId: params.sessionId, update: { type: "turn_state", state: "running" } });
+      await this.conn.sessionUpdate({
+        sessionId: params.sessionId,
+        update: { type: "turn_state", state: "running", ...backgroundSnapshot(session) }
+      });
       started = true;
       if (signal?.aborted) throw new AgentError(-32800, "Request cancelled", signal.reason);
       await this.conn.sessionUpdate({
@@ -22074,8 +22865,14 @@ var PiAcpAgent = class {
   }
   async cancel(params) {
     const session = this.sessions.maybeGet(params.sessionId);
-    if (!session) return;
-    await session.cancel();
+    if (session) {
+      await session.cancel();
+      return;
+    }
+    const subagent = this.findKnownSubagent(params.sessionId);
+    if (subagent?.info.canCancel) {
+      await subagent.parent.cancelSubagent(params.sessionId);
+    }
   }
   async listSessions(params = {}) {
     const all = listPiSessions();
@@ -22099,6 +22896,7 @@ var PiAcpAgent = class {
     if (!isAbsolute5(params.cwd)) {
       throw AgentError.invalidParams(`cwd must be an absolute path: ${params.cwd}`);
     }
+    this.rejectIfKnownSubagent(params.sessionId, "session/load");
     warnAdditionalDirectories("session/load", params.additionalDirectories);
     this.sessions.close(params.sessionId);
     this.lastSessionCwd = params.cwd;
@@ -22187,6 +22985,7 @@ var PiAcpAgent = class {
     if (!isAbsolute5(params.cwd)) {
       throw AgentError.invalidParams(`cwd must be an absolute path: ${params.cwd}`);
     }
+    this.rejectIfKnownSubagent(params.sessionId, "session/fork");
     warnAdditionalDirectories("session/fork", params.additionalDirectories);
     const stored = this.findStoredSession(params.sessionId);
     if (!stored) {
@@ -22248,6 +23047,7 @@ var PiAcpAgent = class {
     if (!isAbsolute5(params.cwd)) {
       throw AgentError.invalidParams(`cwd must be an absolute path: ${params.cwd}`);
     }
+    this.rejectIfKnownSubagent(params.sessionId, "session/resume");
     const existing = this.sessions.maybeGet(params.sessionId);
     const session = await this.restoreSession(params.sessionId, {
       cwd: params.cwd,
@@ -22293,17 +23093,31 @@ var PiAcpAgent = class {
     if (!isAbsolute5(params.cwd)) throw AgentError.invalidParams(`cwd must be an absolute path: ${params.cwd}`);
     if (signal?.aborted) throw new AgentError(-32800, "Request cancelled", signal.reason);
     if (params.sessionId != null && !isValidSessionId(params.sessionId)) throw AgentError.invalidParams("Invalid sessionId");
+    let selection;
     if (params.sessionId) {
       const active = this.sessions.maybeGet(params.sessionId);
       if (active) {
         if (active.cwd !== params.cwd) throw AgentError.invalidParams("cwd does not match session");
         return { configOptions: (await getSessionConfiguration(active.proc)).configOptions };
       }
-      const stored = this.findStoredSession(params.sessionId);
-      if (!stored || !existsSync8(stored.sessionFile)) throw new AgentError(-32002, "Session not found", { sessionId: params.sessionId });
-      if (stored.cwd !== params.cwd) throw AgentError.invalidParams("cwd does not match session");
+      const subagent = this.findKnownSubagent(params.sessionId);
+      if (subagent) {
+        const effectiveCwd = subagent.info.cwd || subagent.parent.cwd;
+        if (effectiveCwd !== params.cwd) throw AgentError.invalidParams("cwd does not match session");
+        const fromFile = subagent.info.sessionFile && existsSync8(subagent.info.sessionFile) ? readPiSessionConfigSelection(subagent.info.sessionFile) : {};
+        selection = {
+          model: subagent.info.model ?? fromFile.model,
+          thinkingLevel: subagent.info.thinkingLevel ?? fromFile.thinkingLevel
+        };
+      } else {
+        const stored = this.findStoredSession(params.sessionId);
+        if (!stored || !existsSync8(stored.sessionFile)) throw new AgentError(-32002, "Session not found", { sessionId: params.sessionId });
+        if (stored.cwd !== params.cwd) throw AgentError.invalidParams("cwd does not match session");
+        selection = readPiSessionConfigSelection(stored.sessionFile);
+      }
+    } else {
+      selection = getDefaultModelSettings(params.cwd);
     }
-    const selection = params.sessionId ? readPiSessionConfigSelection(this.findStoredSession(params.sessionId).sessionFile) : getDefaultModelSettings(params.cwd);
     const selectedModel = selection.provider && selection.model ? `${selection.provider}/${selection.model}` : selection.model;
     const options = await getModelCatalog(params.cwd, selectedModel);
     const configOptions = options.map((option) => {
@@ -22324,13 +23138,16 @@ var PiAcpAgent = class {
   async sessionStatus(params) {
     if (!isValidSessionId(params.sessionId)) throw AgentError.invalidParams("Invalid sessionId");
     const active = this.sessions.maybeGet(params.sessionId);
-    if (active) return { status: "open", state: { state: active.isTurnActive() ? "running" : "idle" } };
+    if (active) return { status: "open", state: { state: active.isTurnActive() ? "running" : "idle", ...backgroundSnapshot(active) } };
+    const subagent = this.findKnownSubagent(params.sessionId);
+    if (subagent) return { status: subagent.info.live ? "open" : "saved", state: subagent.info.state };
     const stored = this.findStoredSession(params.sessionId);
     if (!stored || !existsSync8(stored.sessionFile)) throw new AgentError(-32002, "Session not found", { sessionId: params.sessionId });
     return { status: "saved" };
   }
   async setSessionTitle(params) {
     if (!isValidSessionId(params.sessionId)) throw AgentError.invalidParams("Invalid sessionId");
+    this.rejectIfKnownSubagent(params.sessionId, "session/set_title");
     const title = typeof params.title === "string" ? params.title.replace(/[\r\n]+/g, " ").trim() : "";
     if (!title) throw AgentError.invalidParams("title must not be empty");
     const active = this.sessions.maybeGet(params.sessionId);
@@ -22344,6 +23161,7 @@ var PiAcpAgent = class {
     return { title };
   }
   async closeSession(params) {
+    this.rejectIfKnownSubagent(params.sessionId, "session/close");
     await this.restoringSessions.get(params.sessionId)?.catch(() => {
     });
     this.sessions.close(params.sessionId);
@@ -22351,6 +23169,7 @@ var PiAcpAgent = class {
   }
   async deleteSession(params) {
     if (!isValidSessionId(params.sessionId)) throw AgentError.invalidParams("Invalid sessionId");
+    this.rejectIfKnownSubagent(params.sessionId, "session/delete");
     await this.restoringSessions.get(params.sessionId)?.catch(() => {
     });
     const stored = this.store.get(params.sessionId);
@@ -22371,6 +23190,7 @@ var PiAcpAgent = class {
     return {};
   }
   async setSessionMode(params) {
+    this.rejectIfKnownSubagent(params.sessionId, "session/set_mode");
     const session = await this.restoreSession(params.sessionId);
     const mode = params.modeId;
     if (typeof mode !== "string" || mode.length === 0) {
@@ -22381,6 +23201,7 @@ var PiAcpAgent = class {
     return {};
   }
   async setSessionConfigOption(params) {
+    this.rejectIfKnownSubagent(params.sessionId, "session/set_config_option");
     const session = await this.restoreSession(params.sessionId);
     const configId = String(params.configId);
     let modelChanged = false;
@@ -22450,7 +23271,8 @@ function tagged(event) {
   const { type, ...rest } = event;
   return { ...rest, sessionUpdate: event.type };
 }
-function translateUpdate(event) {
+function translateUpdate(rawEvent) {
+  const { targetSessionId: _targetSessionId, ...event } = rawEvent;
   if (event.type === "turn_state" || event.type === "user_message") return null;
   if (event.type === "config_option_update") {
     const { type, configOptions, ...rest } = event;
@@ -22518,15 +23340,15 @@ function translateUpdate(event) {
 }
 
 // src/acp/adapters/v1/connection.ts
-function createV1AcpClient(client, signal) {
+function createV1AcpClient(client, signal, resolveSessionId) {
   return {
     signal,
     sessionUpdate: async ({ sessionId, update }) => {
       const translated = translateUpdate(update);
       if (translated) await client.notify(methods.client.session.update, { sessionId, update: translated });
     },
-    requestPermission: (params) => client.request(methods.client.session.requestPermission, params),
-    createElicitation: (params) => client.request(methods.client.elicitation.create, params)
+    requestPermission: (params) => client.request(methods.client.session.requestPermission, { ...params, sessionId: resolveSessionId(params.sessionId) }),
+    createElicitation: (params) => client.request(methods.client.elicitation.create, { ...params, sessionId: resolveSessionId(params.sessionId) })
   };
 }
 function sessionRequest(params) {
@@ -22536,7 +23358,7 @@ function sessionRequest(params) {
 function buildV1App(onAgent) {
   let agent3;
   return agent().onConnect((context) => {
-    agent3 = new PiAcpAgent(createV1AcpClient(context.client, context.signal));
+    agent3 = new PiAcpAgent(createV1AcpClient(context.client, context.signal, (sessionId) => agent3?.rootSessionIdFor(sessionId) ?? sessionId));
     onAgent(agent3);
   }).onRequest(methods.agent.initialize, async (ctx) => {
     const capabilities2 = ctx.params.clientCapabilities ?? {};
@@ -22691,7 +23513,8 @@ function tagged2(event) {
   const { type, ...rest } = event;
   return { ...rest, sessionUpdate: event.type };
 }
-function translateUpdate2(event, nextMessageId = randomUUID9) {
+function translateUpdate2(rawEvent, nextMessageId = randomUUID9) {
+  const { targetSessionId: _targetSessionId, ...event } = rawEvent;
   switch (event.type) {
     case "plan": {
       const { type, entries, ...rest } = event;
@@ -22707,12 +23530,16 @@ function translateUpdate2(event, nextMessageId = randomUUID9) {
       return tagged2(event);
     case "current_mode_update":
       return null;
+    case "session_message":
+      return tagged2(event);
+    case "session_message_chunk":
+      return tagged2(event);
     case "turn_state": {
       if (event.state === "running") {
         const { type: type2, ...rest2 } = event;
         return { ...rest2, sessionUpdate: "state_update" };
       }
-      const { type, stopReason, ...rest } = event;
+      const { type, stopReason, error: error2, ...rest } = event;
       switch (stopReason) {
         case "end_turn":
           return { ...rest, stopReason, sessionUpdate: "state_update" };
@@ -22725,7 +23552,7 @@ function translateUpdate2(event, nextMessageId = randomUUID9) {
         case "cancelled":
           return { ...rest, stopReason, sessionUpdate: "state_update" };
         case "error":
-          return { ...rest, stopReason, sessionUpdate: "state_update" };
+          return { ...rest, stopReason, ...error2 === void 0 ? {} : { error: error2 }, sessionUpdate: "state_update" };
         default:
           return { ...rest, ...stopReason === null ? { stopReason } : {}, sessionUpdate: "state_update" };
       }
@@ -22735,12 +23562,18 @@ function translateUpdate2(event, nextMessageId = randomUUID9) {
     case "agent_thought":
       return tagged2(event);
     case "subagent": {
-      const { type, state, stopReason, ...rest } = event;
+      const { type, state, stopReason, error: error2, background, ...rest } = event;
       const update = { ...rest };
-      if (state !== void 0) {
-        update.state = state === "running" ? { state: "running" } : { state: "idle", ...stopReason ? { stopReason } : {} };
+      if (state === null) {
+        update.state = null;
+      } else if (state !== void 0) {
+        update.state = state === "running" ? { state: "running", ...background === void 0 ? {} : { background } } : {
+          state: "idle",
+          ...stopReason ? { stopReason } : {},
+          ...stopReason === "error" && error2 !== void 0 ? { error: error2 } : {},
+          ...background === void 0 ? {} : { background }
+        };
       }
-      delete update.stopReason;
       return { sessionUpdate: "subagent_update", ...update };
     }
     case "tool_call_content_chunk":
@@ -22799,9 +23632,10 @@ function createV2AcpClient(client, signal) {
   return {
     signal,
     sessionUpdate: async ({ sessionId, update }) => {
-      for (const terminal of terminalUpdates(update)) await client.notify(methods2.client.session.update, { sessionId, update: terminal });
+      const targetSessionId = update.targetSessionId ?? sessionId;
+      for (const terminal of terminalUpdates(update)) await client.notify(methods2.client.session.update, { sessionId: targetSessionId, update: terminal });
       const translated = translateUpdate2(update);
-      if (translated) await client.notify(methods2.client.session.update, { sessionId, update: translated });
+      if (translated) await client.notify(methods2.client.session.update, { sessionId: targetSessionId, update: translated });
     },
     requestPermission: async (params) => permissionResponse(await client.request(methods2.client.session.requestPermission, permissionRequest(params))),
     createElicitation: async (params) => elicitationResponse(await client.request(methods2.client.elicitation.create, params))

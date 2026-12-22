@@ -18,6 +18,16 @@ export class SessionManager {
   private sessions = new Map<string, PiAcpSession>()
   private readonly store = new SessionStore()
 
+  /** Active non-disposed sessions. */
+  values(): PiAcpSession[] {
+    const out: PiAcpSession[] = []
+    for (const id of [...this.sessions.keys()]) {
+      const session = this.maybeGet(id)
+      if (session) out.push(session)
+    }
+    return out
+  }
+
   /** Dispose all sessions and their underlying pi subprocesses. */
   disposeAll(): void {
     for (const [id] of this.sessions) this.close(id)

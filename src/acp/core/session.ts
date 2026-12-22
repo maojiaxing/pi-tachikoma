@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { AgentError, type AcpClient, type ClientCapabilities, type McpServer } from './contracts.ts'
-import type { AgentEvent, ContentBlock } from './events.ts'
+import type { AgentEvent, BackgroundWorkItem, ContentBlock } from './events.ts'
 import {
   PiRpcProcess,
   SESSION_STATS_TIMEOUT_MS,
@@ -16,8 +16,8 @@ import { ToolCallProjector } from './translate/tool-events.ts'
 import { customMessageUpdates, piNoticeUpdate } from './translate/custom-messages.ts'
 import { handleExtensionUiRequest as translateExtensionUiRequest } from './extension-ui.ts'
 import { MessageIds, messageKey } from './translate/message-id.ts'
-import { normalizePiAssistantText, normalizePiThoughtText } from './translate/pi-messages.ts'
-import { SubagentBridge } from './subagent-bridge.ts'
+import { normalizePiAssistantText, normalizePiMessageText, normalizePiThoughtText } from './translate/pi-messages.ts'
+import { SubagentBridge, type SubagentCancelTarget, type SubagentInfo } from './subagent-bridge.ts'
 import { subagentDetailsFromResult } from './translate/tool-events.ts'
 
 export { toToolKind } from './translate/tool-events.ts'
@@ -141,6 +141,8 @@ export class PiAcpSession {
   private inAgentLoop = false
 
   private readonly tools: ToolCallProjector
+  private readonly pendingToolArgs = new Map<string, { toolName: string; args: unknown }>()
+  private hasReportedBackground = false
 
   // Ensure `session/update` notifications are sent in order and can be awaited
   // before completing a `session/prompt` request.
@@ -166,6 +168,7 @@ export class PiAcpSession {
     mcpInjection?: McpInjectionPlanner | null
     clientCapabilities?: ClientCapabilities
     sessionFile?: string | null
+    onCancelSubagent?: (target: SubagentCancelTarget) => Promise<void> | void
   }) {
     this.sessionId = opts.sessionId
     this.cwd = opts.cwd
@@ -178,14 +181,20 @@ export class PiAcpSession {
     this.initialTitlePending = opts.autoTitle ?? false
     this.tools = new ToolCallProjector({ emit: update => this.emit(update), cwd: this.cwd })
     this.subagents = new SubagentBridge({
+      parentSessionId: this.sessionId,
       parentSessionFile: opts.sessionFile ?? null,
+      parentCwd: this.cwd,
       emit: update => this.emit(update),
       isReplaying: () => this.replaying,
-      onBackgroundFinished: () => this.emit({
-        type: 'turn_state',
-        state: this.isTurnActive() ? 'running' : 'idle',
-        background: this.backgroundWork()
-      })
+      onCancelSubagent: opts.onCancelSubagent,
+      onBackgroundFinished: () => {
+        this.hasReportedBackground = true
+        this.emit({
+          type: 'turn_state',
+          state: this.isTurnActive() ? 'running' : 'idle',
+          background: this.backgroundWork()
+        })
+      }
     })
 
     this.unsubscribe = this.proc.onEvent(ev => {
@@ -269,6 +278,7 @@ export class PiAcpSession {
     this.tools.failOutstanding(reason === 'cancelled' ? 'Session closed.' : 'Pi process stopped.')
     this.disposed = true
     this.disposalReason = reason
+    this.pendingToolArgs.clear()
     this.subagents.dispose()
     this.stopKeepalive()
     this.interactions.abort()
@@ -447,12 +457,32 @@ export class PiAcpSession {
     return this.replayFinished
   }
 
-  backgroundWork(): Array<{ type: 'tool_call'; toolCallId: string }> {
-    return this.subagents.backgroundWork()
+  backgroundWork(): BackgroundWorkItem[] {
+    const items = this.subagents.backgroundWork()
+    if (items.length > 0) this.hasReportedBackground = true
+    return items
+  }
+
+  /** Once a session has reported background work, every subsequent state_update carries the snapshot (including `[]`). */
+  backgroundSnapshot(): { background?: BackgroundWorkItem[] } {
+    const items = this.backgroundWork()
+    return this.hasReportedBackground ? { background: items } : {}
+  }
+
+  getSubagentInfo(sessionId: string): SubagentInfo | null {
+    return this.subagents.getSubagentInfo(sessionId)
+  }
+
+  cancelSubagent(sessionId: string): Promise<boolean> {
+    return this.subagents.cancelSubagent(sessionId)
   }
 
   replaySubagent(parentToolCallId: string, result: unknown): AgentEvent[] {
     return this.subagents.replay(parentToolCallId, result)
+  }
+
+  replayWorkflow(parentToolCallId: string, result: unknown): AgentEvent[] {
+    return this.subagents.replayWorkflow(parentToolCallId, result)
   }
 
   async endReplay(): Promise<void> {
@@ -463,10 +493,13 @@ export class PiAcpSession {
     this.finishReplay = undefined
   }
 
-  private emit(update: AgentEvent): void {
+  private emit(update: AgentEvent, targetSessionId?: string): void {
     if (this.disposed) return
+    const routed = targetSessionId && targetSessionId !== this.sessionId && !update.targetSessionId
+      ? { ...update, targetSessionId }
+      : update
     if (this.replaying) {
-      this.replayEvents.push(update)
+      this.replayEvents.push(routed)
       return
     }
     this.lastUpdateSentAt = Date.now()
@@ -475,7 +508,7 @@ export class PiAcpSession {
       .then(() =>
         this.conn.sessionUpdate({
           sessionId: this.sessionId,
-          update
+          update: routed
         })
       )
       .catch(() => {
@@ -689,6 +722,17 @@ export class PiAcpSession {
       const id = (message as { id?: unknown })?.id
       if (typeof id === 'string' && id) this.seenCustomEntries.add(id)
     }
+    if (typeof message === 'object' && message !== null && !Array.isArray(message)) {
+      const record = message as Record<string, unknown>
+      if (record.customType === 'pi-tachikoma:agent-result') {
+        const details = typeof record.details === 'object' && record.details !== null
+          ? (record.details as Record<string, unknown>)
+          : undefined
+        const agentId = typeof details?.agentId === 'string' ? details.agentId : undefined
+        const contentText = normalizePiMessageText(record.content)
+        if (agentId && contentText) this.subagents.onAgentResultMessage(agentId, contentText)
+      }
+    }
   }
 
   private handlePiEvent(ev: PiRpcEvent) {
@@ -804,34 +848,63 @@ export class PiAcpSession {
       }
 
       case 'tool_execution_start': {
+        if (ev.toolCallId && (ev.toolName === 'Agent' || ev.toolName === 'SendMessage')) {
+          this.pendingToolArgs.set(String(ev.toolCallId), { toolName: String(ev.toolName), args: ev.args })
+        }
         this.tools.onStart(ev)
         break
       }
 
       case 'tool_execution_update': {
+        const callId = ev.toolCallId ? String(ev.toolCallId) : null
+        if (ev.toolName === 'Agent' && callId) {
+          const pending = this.pendingToolArgs.get(callId)
+          const promptArg = pending?.toolName === 'Agent' && typeof (pending.args as { prompt?: unknown } | null)?.prompt === 'string'
+            ? (pending.args as { prompt: string }).prompt
+            : undefined
+          // Declare the child before emitting any tool update referencing it.
+          this.subagents.onToolResult(callId, ev.partialResult, false, promptArg)
+        }
         this.tools.onUpdate(ev)
-        if (ev.toolName === 'Agent' && ev.toolCallId) this.subagents.onToolResult(String(ev.toolCallId), ev.partialResult)
         break
       }
 
       case 'tool_execution_end': {
-        const childCallId = ev.toolName === 'Agent' && ev.toolCallId ? String(ev.toolCallId) : null
+        const callId = ev.toolCallId ? String(ev.toolCallId) : null
+        const pending = callId ? this.pendingToolArgs.get(callId) : undefined
+        if (callId) this.pendingToolArgs.delete(callId)
+        const childCallId = ev.toolName === 'Agent' && callId ? callId : null
+        const promptArg = pending?.toolName === 'Agent' && typeof (pending.args as { prompt?: unknown } | null)?.prompt === 'string'
+          ? (pending.args as { prompt: string }).prompt
+          : undefined
         const background = subagentDetailsFromResult(ev.result)?.status === 'async_launched'
-        // Drain foreground output before its parent completes; background convergence must follow the launch result.
-        if (childCallId && !background) this.subagents.onToolResult(childCallId, ev.result)
+        // Declare before parent tool updates; drain foreground before parent end and background after launch result.
+        if (childCallId && !background) this.subagents.onToolResult(childCallId, ev.result, false, promptArg)
+        else if (childCallId && background) this.subagents.declareToolResult(childCallId, ev.result, promptArg)
         this.tools.onEnd(ev)
-        if (childCallId && background) this.subagents.onToolResult(childCallId, ev.result)
+        if (childCallId && background) {
+          this.subagents.onToolResult(childCallId, ev.result, false, promptArg)
+          this.backgroundWork()
+        } else if (ev.toolName === 'Workflow' && callId && !ev.isError) {
+          this.subagents.onWorkflowResult(callId, ev.result)
+          this.backgroundWork()
+        } else if (ev.toolName === 'SendMessage' && callId && !ev.isError) {
+          this.subagents.onSendMessage(callId, pending?.args, ev.result)
+          this.backgroundWork()
+        }
         break
       }
 
       case 'extension_ui_request': {
+        const rawSid = typeof ev.sessionId === 'string' ? ev.sessionId : undefined
+        const targetSessionId = rawSid && this.subagents.getSubagentInfo(rawSid) ? rawSid : this.sessionId
         void translateExtensionUiRequest(ev, {
-          sessionId: this.sessionId,
+          sessionId: targetSessionId,
           conn: this.conn,
           clientCapabilities: this.clientCapabilities,
           signal: this.interactions.signal,
           sendResponse: response => this.proc.sendExtensionUiResponse(response),
-          emit: update => this.emit(update)
+          emit: update => this.emit(update, targetSessionId)
         }).catch(() => {})
         break
       }

@@ -62,7 +62,7 @@ test('tails complete UTF-8 lines only, skips the initial prompt and does not rep
 test('atomic metadata replacement drains background output before a single root terminal update', async t => {
   const f = fixture(t)
   f.bridge.onToolResult('call', f.result('async_launched'))
-  assert.deepEqual(f.bridge.backgroundWork(), [{ type: 'tool_call', toolCallId: 'call' }])
+  assert.deepEqual(f.bridge.backgroundWork(), [{ type: 'subagent', sessionId: 'child' }])
   appendFileSync(f.child, message('finished'))
   f.meta('completed')
   await until(() => f.updates.some(e => e.type === 'tool_call_update' && e.status === 'completed'))

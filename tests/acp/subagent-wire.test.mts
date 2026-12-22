@@ -196,15 +196,77 @@ test('v2 wire maps native subagent upserts and tool session references', () => {
 })
 
 test('v2 scoped turn_state error is accepted as an SDK idle error state update', () => {
-  const wire = v2Update({ type: 'turn_state', state: 'idle', stopReason: 'error', _meta: childMeta })
+  const wire = v2Update({ type: 'turn_state', state: 'idle', stopReason: 'error', error: { code: -32603, message: 'boom' }, _meta: childMeta })
   assert.deepEqual(wire, {
     sessionUpdate: 'state_update',
     state: 'idle',
     stopReason: 'error',
+    error: { code: -32603, message: 'boom' },
     _meta: childMeta
   })
   assert.ok(wire && SessionUpdate.isStateUpdate(wire))
   assert.ok(StateUpdate.isIdle(wire))
   assert.ok(IdleStateUpdate.isError(wire))
   assert.deepEqual(wire._meta, childMeta)
+})
+
+test('v2 wire maps full subagent_update fields, session_message, and strips targetSessionId while v1 drops v2-only events', () => {
+  const full = v2Update({
+    type: 'subagent',
+    sessionId: 'child-1',
+    title: 'worker',
+    description: 'runs checks',
+    cwd: '/repo/worktree',
+    additionalDirectories: ['/extra'],
+    capabilities: { cancel: {} },
+    state: 'idle',
+    stopReason: 'error',
+    error: { code: -32603, message: 'failed test' },
+    background: [{ type: 'subagent', sessionId: 'grandchild-1' }],
+    _meta: { agentId: 'abcd1234' },
+    targetSessionId: 'parent-1'
+  })
+  assert.ok(full && SessionUpdate.isSubagentUpdate(full))
+  assert.equal('targetSessionId' in full, false)
+  assert.deepEqual(full, {
+    sessionUpdate: 'subagent_update',
+    sessionId: 'child-1',
+    title: 'worker',
+    description: 'runs checks',
+    cwd: '/repo/worktree',
+    additionalDirectories: ['/extra'],
+    capabilities: { cancel: {} },
+    state: {
+      state: 'idle',
+      stopReason: 'error',
+      error: { code: -32603, message: 'failed test' },
+      background: [{ type: 'subagent', sessionId: 'grandchild-1' }]
+    },
+    _meta: { agentId: 'abcd1234' }
+  })
+
+  const sm: AgentEvent = {
+    type: 'session_message',
+    messageId: 'm-out',
+    senderSessionId: 'parent-1',
+    recipientSessionId: 'child-1',
+    recipientMessageId: 'm-in',
+    content: [{ type: 'text', text: 'do task' }],
+    targetSessionId: 'parent-1'
+  }
+  const wireSm = v2Update(sm)
+  assert.ok(wireSm && SessionUpdate.isSessionMessage(wireSm))
+  assert.equal('targetSessionId' in wireSm, false)
+  assert.equal(v1Update(sm), null)
+
+  const smChunk: AgentEvent = {
+    type: 'session_message_chunk',
+    messageId: 'm-out',
+    content: { type: 'text', text: 'part' },
+    targetSessionId: 'child-1'
+  }
+  const wireChunk = v2Update(smChunk)
+  assert.ok(wireChunk && SessionUpdate.isSessionMessageChunk(wireChunk))
+  assert.equal('targetSessionId' in wireChunk, false)
+  assert.equal(v1Update(smChunk), null)
 })
