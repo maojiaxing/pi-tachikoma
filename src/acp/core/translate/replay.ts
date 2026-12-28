@@ -8,6 +8,8 @@ export type ReplayOptions = {
   /** Allocates the stable ACP message id for user/assistant messages (must be
    * called exactly once per such message, even when it emits no update). */
   nextMessageId: (message: unknown) => string
+  /** Replace retained content on history replay, not when tailing live child output. */
+  resetContent?: boolean
   /** Rich content projection for non-bash tool results. */
   richToolContent: (result: unknown) => ToolCallContent[]
   cwd: string
@@ -23,7 +25,24 @@ export type ReplayOptions = {
  * session.ts: bash terminals via translate/bash.ts, content via richToolContent.
  */
 export function piMessageToUpdates(message: unknown, opts: ReplayOptions): AgentEvent[] {
-  return withMeta(translatePiMessage(message, opts), opts.meta)
+  const updates = translatePiMessage(message, opts)
+  return withMeta(opts.resetContent ? withReplayResets(updates) : updates, opts.meta)
+}
+
+// v2 appends chunks; v1 ignores the full-message reset and displays the chunks.
+function withReplayResets(updates: AgentEvent[]): AgentEvent[] {
+  let previousId: string | undefined
+  const result: AgentEvent[] = []
+  for (const update of updates) {
+    if ((update.type === 'agent_message_chunk' || update.type === 'user_message_chunk' || update.type === 'agent_thought_chunk') &&
+        update.messageId && update.messageId !== previousId) {
+      previousId = update.messageId
+      const type = update.type === 'agent_message_chunk' ? 'agent_message' : update.type === 'user_message_chunk' ? 'user_message' : 'agent_thought'
+      result.push({ type, messageId: update.messageId, content: [] })
+    }
+    result.push(update)
+  }
+  return result
 }
 
 function withMeta(updates: AgentEvent[], meta: Meta | undefined): AgentEvent[] {

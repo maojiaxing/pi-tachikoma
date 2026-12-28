@@ -20,8 +20,8 @@ function fixture(t: import('node:test').TestContext) {
   writeFileSync(child, line({ type: 'session', id: 'child', cwd: root }) + line({ type: 'message', message: { role: 'user', content: 'original task' } }))
   const metaFile = join(directory, 'agent-abcd1234.meta.json')
   const outputFile = join(directory, 'agent-abcd1234.output.md')
-  const meta = (state: string, sessionFile = child) => {
-    writeFileSync(metaFile + '.tmp', JSON.stringify({ id: 'abcd1234', directory, outputFile, state, sessionFile }))
+  const meta = (state: string, extra = {}) => {
+    writeFileSync(metaFile + '.tmp', JSON.stringify({ id: 'abcd1234', directory, outputFile, state, sessionFile: child, ...extra }))
     renameSync(metaFile + '.tmp', metaFile)
   }
   meta('running')
@@ -29,7 +29,7 @@ function fixture(t: import('node:test').TestContext) {
   const bridge = new SubagentBridge({ parentSessionFile: parent, emit: update => updates.push(update) })
   t.after(() => { bridge.dispose(); rmSync(root, { recursive: true, force: true }) })
   const result = (status = 'running', extra = {}) => ({ details: { agentId: 'abcd1234', sessionFile: child, status, ...extra } })
-  return { root, parent, directory, child, meta, updates, bridge, result, outputFile }
+  return { root, parent, directory, child, meta, metaFile, updates, bridge, result, outputFile }
 }
 
 async function until(check: () => boolean) {
@@ -116,6 +116,92 @@ test('replay unwraps messages and hands off at EOF without duplicate live histor
   const historyId = replay.find(e => e.type === 'agent_message_chunk')!
   const liveId = f.updates.find(e => e.type === 'agent_message_chunk')!
   assert.notEqual('messageId' in historyId && historyId.messageId, 'messageId' in liveId && liveId.messageId)
+})
+
+for (const { name, content, state, expected } of [
+  { name: 'thinking only', content: [{ type: 'thinking', thinking: 'plan' }], state: 'stopped', expected: 'Cancelled' },
+  { name: 'tool call only', content: [{ type: 'toolCall', id: 'tool', name: 'read', arguments: {} }], state: 'stopped', expected: 'Cancelled' },
+  { name: 'failure without text', content: [], state: 'failed', expected: 'Failed' },
+  { name: 'partial answer', content: [{ type: 'text', text: 'partial' }], state: 'stopped', expected: 'partial' }
+]) {
+  test(`replayed result uses only the resumed turn: ${name}`, t => {
+    const f = fixture(t)
+    appendFileSync(f.child, message('previous answer') +
+      line({ type: 'message', message: { role: 'user', content: 'continue' } }) +
+      line({ type: 'message', message: { role: 'assistant', content } }) +
+      line({ type: 'message', message: { role: 'assistant', content: [], stopReason: state === 'failed' ? 'error' : 'aborted' } }))
+    f.meta(state, { stoppedByUser: state === 'stopped', runId: 'run-2' })
+    const replay = f.bridge.replay('call', f.result('async_launched'))
+    const result = replay.find(u => u.type === 'session_message' && u.messageId === 'pi-acp:sm:result:abcd1234:run-2:in')
+    assert.deepEqual(result?.type === 'session_message' && result.content, [{ type: 'text', text: expected }])
+    assert.ok(replay.some(u => u.type === 'tool_call_update' && u.toolCallId === 'call' && u.status === 'failed' && u.rawOutput === expected))
+  })
+}
+
+test('replayed nested output is history, not the resumed agent’s answer', t => {
+  const f = fixture(t)
+  const directory = join(f.directory, 'subagents', 'child')
+  mkdirSync(directory, { recursive: true })
+  const sessionFile = join(directory, 'time_grandchild.jsonl')
+  writeFileSync(sessionFile, line({ type: 'session', id: 'grandchild', cwd: f.root }) + message('nested answer'))
+  appendFileSync(f.child, message('previous answer') +
+    line({ type: 'message', message: { role: 'user', content: [{ type: 'image', data: 'AA==', mimeType: 'image/png' }] } }) +
+    line({ type: 'message', message: {
+      role: 'toolResult', toolCallId: 'nested', toolName: 'Agent', details: { agentId: '11223344', sessionFile, status: 'completed' }
+    } }))
+  f.meta('stopped', { stoppedByUser: true })
+  const replay = f.bridge.replay('call', f.result('async_launched'))
+  assert.deepEqual(texts(replay), ['previous answer', 'nested answer'])
+  assert.ok(replay.some(u => u.type === 'tool_call_update' && u.toolCallId === 'call' && u.rawOutput === 'Cancelled'))
+})
+
+test('replay drops cached running state and watchers when launch metadata is no longer valid', async t => {
+  const f = fixture(t)
+  const launch = f.result('async_launched')
+  const record = { id: 'abcd1234', directory: f.directory, outputFile: f.outputFile, state: 'running', sessionFile: f.child }
+  const invalidRecords = [
+    null, '{', line({ ...record, state: 'unknown' }), line({ ...record, directory: f.root }),
+    line({ ...record, sessionFile: 42 }), line({ ...record, sessionFile: f.parent })
+  ]
+  for (const invalid of invalidRecords) {
+    f.meta('running')
+    f.bridge.replay('call', launch)
+    assert.equal(f.bridge.getSubagentInfo('child')?.live, true)
+    if (invalid === null) rmSync(f.metaFile)
+    else writeFileSync(f.metaFile, invalid)
+    const replay = f.bridge.replay('call', launch)
+    assert.ok(!replay.some(u => u.type === 'subagent' && (u.state === 'running' || u.capabilities?.cancel)))
+    assert.deepEqual(f.bridge.backgroundWork(), [])
+    assert.equal(await f.bridge.cancelSubagent('child'), false)
+    const child = f.bridge['children'].get('abcd1234')!
+    assert.equal(child.watcher, undefined)
+    assert.equal(child.metaWatcher, undefined)
+    assert.equal(child.timer, undefined)
+  }
+})
+
+test('silent restore skips old nested output without hiding newly launched children', t => {
+  const f = fixture(t)
+  f.meta('completed')
+  const directory = join(f.directory, 'subagents', 'child')
+  mkdirSync(directory, { recursive: true })
+  function grandchild(id: string, name: string) {
+    const sessionFile = join(directory, `time_${name}.jsonl`)
+    writeFileSync(sessionFile, line({ type: 'session', id: name, cwd: f.root }) + message(name))
+    writeFileSync(join(directory, `agent-${id}.meta.json`), JSON.stringify({
+      id, directory, sessionFile, state: 'completed', outputFile: join(directory, `agent-${id}.output.md`)
+    }))
+  }
+  grandchild('11223344', 'old-grandchild')
+  f.bridge.replay('call', f.result('completed'), false)
+  assert.equal(f.bridge.getSubagentInfo('old-grandchild')?.parentSessionId, 'child')
+  assert.equal(f.updates.length, 0)
+  f.meta('running')
+  appendFileSync(f.child, message('new output'))
+  grandchild('55667788', 'new-grandchild')
+  f.bridge.onSendMessage('send', {}, { details: { agentId: 'abcd1234', resumed: true } })
+  assert.deepEqual(texts(f.updates), ['new output', 'new-grandchild'])
+  assert.ok(!f.updates.some(u => u.type === 'subagent' && u.sessionId === 'old-grandchild'))
 })
 
 test('restored results resolve metadata without a sessionFile and converge stale background cards', t => {

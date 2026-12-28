@@ -344,10 +344,12 @@ function errorMessage(error: unknown): string {
 
 export async function runBuiltinCommand(
   cmd: string,
-  ctx: Omit<BuiltinCommandContext, 'reply'>
+  ctx: Omit<BuiltinCommandContext, 'reply'>,
+  onMatch: () => Promise<void>
 ): Promise<PromptResponse | null> {
   const handler = handlers[cmd]
   if (!handler) return null
+  await onMatch()
 
   const reply = async (text: string): Promise<PromptResponse> => {
     await ctx.conn.sessionUpdate({

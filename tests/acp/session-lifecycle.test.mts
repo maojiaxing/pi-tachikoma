@@ -1,11 +1,14 @@
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { ContentBlock, SessionUpdate } from '@agentclientprotocol/sdk/experimental/v2/unstable'
 import { AgentError, type McpServer } from '../../src/acp/core/contracts.ts'
 import { initializeV1 } from './helpers/initialize-v1.mts'
 import { PiAcpAgent } from '../../src/acp/core/agent.ts'
+import { translateUpdate as v1Update } from '../../src/acp/adapters/v1/wire.ts'
+import { translateUpdate as v2Update } from '../../src/acp/adapters/v2/wire.ts'
 import { SessionStore } from '../../src/acp/core/session-store.ts'
 import { PiRpcProcess } from '../../src/pi-rpc/process.ts'
 import { FakeAcpClient, FakePiRpcProcess } from './helpers/fakes.mts'
@@ -191,10 +194,62 @@ test('v2 resume replays only from start, then marks replay complete and reports 
   const { agent, root, conn } = fixture(t)
   await agent.resumeSession({ sessionId: 'lifecycle', cwd: root, replayFrom: { type: 'start' } })
   const updates = conn.updates.map(item => item.update.type)
-  assert.deepEqual(updates, ['user_message_chunk', 'replay_complete', 'turn_state'])
+  assert.deepEqual(updates, ['user_message', 'user_message_chunk', 'replay_complete', 'turn_state'])
   assert.deepEqual(conn.updates.at(-1)?.update, { type: 'turn_state', state: 'idle' })
   await assert.rejects(agent.resumeSession({ sessionId: 'lifecycle', cwd: root, replayFrom: { type: 'cursor' } }), { code: -32602 })
 })
+
+// Keep the client's transcript across both passes, including the initial live turn.
+function transcript(conn: FakeAcpClient) {
+  const messages = new Map<string, string>()
+  for (const { sessionId, update } of conn.updates) {
+    const event = v2Update(update)
+    if (!event || !('messageId' in event)) continue
+    const key = (update.targetSessionId ?? sessionId) + '/' + event.messageId
+    if (SessionUpdate.isUserMessage(event) || SessionUpdate.isAgentMessage(event) || SessionUpdate.isAgentThought(event)) {
+      if (event.content !== undefined) messages.set(key, (event.content ?? []).filter(ContentBlock.isText).map(b => b.text).join(''))
+    } else if (SessionUpdate.isUserMessageChunk(event) || SessionUpdate.isAgentMessageChunk(event) || SessionUpdate.isAgentThoughtChunk(event)) {
+      if (ContentBlock.isText(event.content)) messages.set(key, (messages.get(key) ?? '') + event.content.text)
+    }
+  }
+  return messages
+}
+
+for (const first of ['replay', 'live']) {
+  test(`v2 start replay replaces retained parent messages after ${first}`, async t => {
+    const { agent, root, conn, processes } = fixture(t)
+    const parent = { sessionId: 'lifecycle', cwd: root }
+    const replay = { ...parent, replayFrom: { type: 'start' } }
+    const prompt = [{ type: 'text' as const, text: 'question' }]
+    const user = { role: 'user', timestamp: 10, content: prompt }
+    const assistant = { role: 'assistant', timestamp: 11, content: [
+      { type: 'thinking', thinking: 'reasoning' }, { type: 'text', text: 'hello' }
+    ] }
+    const messages = first === 'live' ? [] : [user, assistant]
+    t.mock.method(LifecycleProcess.prototype, 'getMessages', async () => ({ messages }))
+    if (first === 'live') {
+      await agent.resumeSession(parent)
+      const proc = processes[0]!
+      const pending = agent.prompt({ sessionId: parent.sessionId, prompt })
+      await new Promise(resolve => setImmediate(resolve))
+      for (const message of [user, assistant]) {
+        proc.emit({ type: 'message_start', message })
+        proc.emit({ type: 'message_end', message })
+        messages.push(message)
+      }
+      proc.emit({ type: 'agent_settled' })
+      const result = await pending
+      const echoes = conn.updates.flatMap(({ update }) => update.type === 'user_message' ? [update.messageId] : [])
+      assert.deepEqual(echoes, [result.userMessageId])
+    } else {
+      await agent.resumeSession(replay)
+    }
+    const before = transcript(conn)
+    assert.deepEqual([...before.values()].sort(), ['hello', 'question', 'reasoning'])
+    await agent.resumeSession(replay)
+    assert.deepEqual(transcript(conn), before)
+  })
+}
 
 test('cold resume tracks saved Agents for SendMessage without streaming old child output', async t => {
   const { agent, root, conn, processes } = fixture(t)
@@ -213,6 +268,88 @@ test('cold resume tracks saved Agents for SendMessage without streaming old chil
   assert.deepEqual(await agent.sessionStatus({ sessionId: 'child' }), { status: 'open', state: { state: 'running' } })
   assert.deepEqual(conn.updates.flatMap(({ update: u }) => u.type === 'agent_message_chunk' && u.content.type === 'text' ? [u.content.text] : []), ['new'])
 })
+
+for (const mode of ['resume', 'load', 'replay']) {
+  test(`a removed background Agent stays historical on ${mode}`, async t => {
+    const { agent, root, conn } = fixture(t)
+    const parent = { sessionId: 'lifecycle', cwd: root }
+    const directory = join(root, 'subagents', parent.sessionId)
+    mkdirSync(directory, { recursive: true })
+    const sessionFile = join(directory, 'time_child.jsonl')
+    const details = { agentId: 'abcd1234', status: 'async_launched', sessionFile }
+    const answer = { role: 'assistant', content: [{ type: 'text', text: 'saved answer' }] }
+    writeFileSync(sessionFile, JSON.stringify({ type: 'session', id: 'child', cwd: root }) + '\n' + JSON.stringify({ type: 'message', message: answer }) + '\n')
+    t.mock.method(LifecycleProcess.prototype, 'getMessages', async () => ({ messages: [
+      { role: 'toolResult', toolName: 'Agent', toolCallId: 'launch', details }
+    ] }))
+    const intervals = t.mock.method(globalThis, 'setInterval')
+    if (mode === 'load') await agent.loadSession(parent)
+    else await agent.resumeSession({ ...parent, replayFrom: mode === 'replay' ? { type: 'start' } : undefined })
+
+    const child = { sessionId: 'child' }
+    assert.deepEqual(await agent.sessionStatus(child), { status: 'saved', state: { state: 'idle' } })
+    assert.equal(agent.sessions.get(parent.sessionId).getSubagentInfo(child.sessionId)?.canCancel, false)
+    assert.deepEqual((await agent.sessionStatus(parent)).state?.background ?? [], [])
+    const events = conn.updates.map(({ update }) => update)
+    const declarations = events.filter(u => u.type === 'subagent')
+    assert.deepEqual(declarations.map(u => [u.state, u.capabilities]), mode === 'resume' ? [] : [['idle', {}]])
+    assert.deepEqual(events.flatMap(u => u.type === 'agent_message_chunk' && u.content.type === 'text' ? [u.content.text] : []), mode === 'resume' ? [] : ['saved answer'])
+    assert.equal(intervals.mock.callCount(), 0)
+    await agent.cancel(child)
+    assert.equal(existsSync(join(directory, 'agent-abcd1234.cancel')), false)
+  })
+}
+
+for (const mode of ['reload', 'resume', 'replay', 'summary-only', 'implicit']) {
+  test(`compacted ${mode} restores a saved child and follows the next SendMessage run`, async t => {
+    const { agent, root, conn, processes } = fixture(t)
+    const parent = { sessionId: 'lifecycle', cwd: root }
+    const directory = join(root, 'subagents', parent.sessionId)
+    mkdirSync(directory, { recursive: true })
+    const agentId = 'abcd1234'
+    const sessionFile = join(directory, 'time_child.jsonl')
+    const line = (value: unknown) => JSON.stringify(value) + '\n'
+    const answer = (text: string) => line({ type: 'message', message: { role: 'assistant', content: [{ type: 'text', text }] } })
+    writeFileSync(sessionFile, line({ type: 'session', id: 'child', cwd: root }) + answer('old'))
+    const meta = (state: string, runId: string) => writeFileSync(join(directory, `agent-${agentId}.meta.json`), JSON.stringify({
+      id: agentId, directory, sessionFile, outputFile: join(directory, `agent-${agentId}.output.md`), state, runId, foreground: false
+    }))
+    meta('completed', 'old-run')
+    const send = { role: 'toolResult', toolName: 'SendMessage', details: { agentId, resumed: true } }
+    const references = mode === 'summary-only' ? [] : [{ ...send, toolCallId: 'one' }, { ...send, toolCallId: 'two' }]
+    t.mock.method(LifecycleProcess.prototype, 'getMessages', async () => ({ messages: [
+      { role: 'compactionSummary', summary: 'earlier work' }, ...references
+    ] }))
+    if (mode === 'implicit') {
+      await agent.setSessionMode({ sessionId: parent.sessionId, modeId: 'medium' })
+    } else if (mode === 'reload') {
+      await agent.resumeSession(parent)
+      conn.updates.length = 0
+      await agent.loadSession(parent)
+      assert.equal(processes[0]!.disposeCount, 1)
+    } else {
+      await agent.resumeSession({ ...parent, replayFrom: mode === 'replay' ? { type: 'start' } : undefined })
+    }
+    const child = { sessionId: 'child' }
+    assert.deepEqual(await agent.sessionStatus(child), { status: 'saved', state: { state: 'idle', stopReason: 'end_turn' } })
+    const texts = () => conn.updates.flatMap(({ update: u }) => u.type === 'agent_message_chunk' && u.content.type === 'text' ? [u.content.text] : [])
+    const replay = mode === 'reload' || mode === 'replay'
+    assert.deepEqual(texts(), replay ? ['old'] : [])
+    const cards = conn.updates.flatMap(({ update }) => update.type === 'tool_call_update' ? [update.toolCallId] : [])
+    assert.deepEqual(cards, replay ? ['one', 'two'] : [])
+    if (mode === 'replay') assert.ok(conn.updates.some(({ update }) => update.type === 'replay_complete' && update.targetSessionId === 'child'))
+    conn.updates.length = 0
+    meta('running', 'new-run')
+    appendFileSync(sessionFile, answer('new')) // The child can write before SendMessage returns.
+    processes.at(-1)!.emit({ type: 'tool_execution_end', toolName: 'SendMessage', toolCallId: 'three', result: send })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(texts(), ['new'])
+    assert.deepEqual(await agent.sessionStatus(child), { status: 'open', state: { state: 'running' } })
+    assert.deepEqual(agent.sessions.get(parent.sessionId).backgroundWork(), [{ type: 'subagent', sessionId: 'child' }])
+    await agent.cancel(child)
+    assert.equal(JSON.parse(readFileSync(join(directory, `agent-${agentId}.cancel`), 'utf8')).runId, 'new-run')
+  })
+}
 
 test('session status and saved title do not restore a Pi process', async t => {
   const { agent, root, file, calls, conn } = fixture(t)
@@ -253,16 +390,11 @@ test('load replays message IDs, thoughts, and failed tool status consistently', 
     ]
   }))
   await agent.loadSession({ sessionId: 'lifecycle', cwd: root, mcpServers: [] })
-  const messages = conn.updates
-    .map(u => u.update)
-    .filter(
-      u =>
-        u.type === 'user_message_chunk' ||
-        u.type === 'agent_message_chunk' ||
-        u.type === 'agent_thought_chunk'
-    )
+  const messages = conn.updates.map(u => v1Update(u.update)).filter(u =>
+    u?.sessionUpdate === 'user_message_chunk' || u?.sessionUpdate === 'agent_message_chunk' || u?.sessionUpdate === 'agent_thought_chunk'
+  )
   assert.deepEqual(
-    messages.map(u => [u.type, u.messageId]),
+    messages.map(u => [u.sessionUpdate, u.messageId]),
     [
       ['user_message_chunk', 'pi-acp:user:10:1'],
       ['agent_thought_chunk', 'pi-acp:assistant:11:1:thought'],

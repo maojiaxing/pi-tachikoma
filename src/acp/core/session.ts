@@ -47,8 +47,7 @@ type QueuedTurn = {
   title?: string
   resolve: (reason: StopReason) => void
   reject: (err: unknown) => void
-  /** Filled with derived per-turn usage (when computable) before the turn resolves. */
-  usageOut?: { usage?: TurnUsage }
+  acp?: PromptTurn
 }
 
 /**
@@ -67,6 +66,7 @@ function toUsageUpdate(stats: PiSessionStats | null | undefined): AgentEvent | n
 }
 
 export type TurnUsage = { totalTokens: number; inputTokens: number; outputTokens: number }
+export type PromptTurn = { prompt: ContentBlock[]; userMessageId?: string; usage?: TurnUsage }
 
 function contextTokens(stats: PiSessionStats | null | undefined): number | null {
   const tokens = stats?.contextUsage?.tokens
@@ -331,7 +331,7 @@ export class PiAcpSession {
     images: unknown[] = [],
     title?: string,
     signal?: AbortSignal,
-    usageOut?: { usage?: TurnUsage }
+    acp?: PromptTurn
   ): Promise<StopReason> {
     if (this.disposed || signal?.aborted) return 'cancelled'
     // pi RPC mode disables slash command expansion, so we do it here.
@@ -353,7 +353,7 @@ export class PiAcpSession {
       }
     }
     const turnPromise = new Promise<StopReason>((resolve, reject) => {
-      queued = { message: expandedMessage, images, title, resolve, reject, usageOut }
+      queued = { message: expandedMessage, images, title, resolve, reject, acp }
       signal?.addEventListener('abort', abort, { once: true })
 
       // If a turn is already running, enqueue.
@@ -487,13 +487,18 @@ export class PiAcpSession {
 
   replayMessage(message: unknown): AgentEvent[] {
     return piMessageToUpdates(message, {
+      resetContent: true,
       nextMessageId: item => this.messageIdForReplay(item),
       richToolContent: result => toolResultToContent(result),
       cwd: this.cwd
     }).map(update => this.subagents.linkToolUpdate(update))
   }
 
-  replaySubagent(parentToolCallId: string, result: unknown, includeHistory = true): AgentEvent[] {
+  restoreSavedSubagents(): void {
+    this.subagents.restoreSavedSubagents()
+  }
+
+  replaySubagent(parentToolCallId: string | undefined, result: unknown, includeHistory = true): AgentEvent[] {
     return this.subagents.replay(parentToolCallId, result, includeHistory)
   }
 
@@ -598,7 +603,7 @@ export class PiAcpSession {
         })
       ])
       const usage = deriveTurnUsage(preStats, postStats)
-      if (usage && turn.queued.usageOut) turn.queued.usageOut.usage = usage
+      if (usage && turn.queued.acp) turn.queued.acp.usage = usage
       turn.resolve(turn.outcome ?? 'end_turn')
     }
     this.startNextTurn()
@@ -756,7 +761,12 @@ export class PiAcpSession {
       case 'message_start': {
         const key = messageKey(ev.message)
         const messageId = this.messageIds.next(ev.message)
-        if (key?.startsWith('assistant:')) {
+        // Pi assigns the stored timestamp here. Only the first user message belongs to this prompt.
+        const acp = this.pendingTurn?.queued.acp
+        if (key?.startsWith('user:') && acp && !acp.userMessageId) {
+          acp.userMessageId = messageId
+          this.emit({ type: 'user_message', messageId, content: acp.prompt })
+        } else if (key?.startsWith('assistant:')) {
           this.activeMessageKey = key
           this.activeMessageId = messageId
         }

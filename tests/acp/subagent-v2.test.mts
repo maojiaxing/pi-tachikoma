@@ -183,6 +183,65 @@ test('each full resume replays one child history for Agent plus SendMessage, the
   }
 })
 
+test('repeated replay keeps the first answer in history but reports cancellation on the resumed result and launch card', async t => {
+  const f = createFixture(t)
+  appendFileSync(f.childFile, assistantMsg('previous answer') +
+    line({ type: 'message', message: { role: 'user', timestamp: 3, content: 'continue' } }) +
+    line({ type: 'message', message: { role: 'assistant', timestamp: 4, content: [], stopReason: 'aborted' } }))
+  f.setChildMeta('stopped', { stoppedByUser: true, runId: 'run-2' })
+  f.proc.getMessages = async () => ({ messages: [agentResult(f), {
+    role: 'toolResult', toolName: 'SendMessage', toolCallId: 'send', details: { agentId: f.childAgentId, resumed: true }
+  }] })
+  for (let pass = 0; pass < 2; pass++) {
+    f.conn.updates.length = 0
+    await f.agent.resumeSession({ sessionId: f.session.sessionId, cwd: f.root, replayFrom: { type: 'start' } })
+    const events = f.conn.updates.map(item => item.update)
+    const results = events.flatMap(u => u.type === 'session_message' && u.senderSessionId === f.childSessionId ? [[u.messageId, u.content]] : [])
+    assert.deepEqual(results, ['out', 'in'].map(side => [`pi-acp:sm:result:${f.childAgentId}:run-2:${side}`, [{ type: 'text', text: 'Cancelled' }]]))
+    assert.deepEqual(cardContents(f, 'launch').at(-1), agentCard('Cancelled', f.childSessionId))
+    assert.ok(events.some(u => u.type === 'tool_call_update' && u.toolCallId === 'launch' && u.status === 'failed'))
+    assert.ok(events.some(u => u.type === 'turn_state' && u.targetSessionId === f.childSessionId && u.state === 'idle' && u.stopReason === 'cancelled'))
+    assert.deepEqual(events.flatMap(u => u.type === 'agent_message_chunk' && u.content.type === 'text' ? [u.content.text] : []), ['previous answer'])
+  }
+})
+
+test('SendMessage cannot register a child from untrusted result paths or invalid metadata', async t => {
+  const f = createFixture(t)
+  const send = { role: 'toolResult', toolName: 'SendMessage', toolCallId: 'send', details: { agentId: f.childAgentId, sessionFile: f.childFile, resumed: true } }
+  f.proc.getMessages = async () => ({ messages: [send] })
+  rmSync(f.childMetaFile)
+  for (const badMeta of [null, { state: 'unknown' }, { directory: f.root }, { sessionFile: f.parentFile }]) {
+    if (badMeta) f.setChildMeta('running', badMeta)
+    await f.agent.resumeSession({ sessionId: f.session.sessionId, cwd: f.root, replayFrom: { type: 'start' } })
+    assert.equal(f.session.getSubagentInfo(f.childSessionId), null)
+    assert.equal(f.session.getSubagentInfo(f.childAgentId), null)
+    assert.deepEqual(f.session.backgroundWork(), [])
+  }
+  assert.ok(!f.conn.updates.some(({ update }) => update.type === 'subagent'))
+})
+
+test('replaying after live compaction keeps one running child and its original launch card', async t => {
+  const f = createFixture(t)
+  f.proc.emit({ type: 'tool_execution_end', toolName: 'Agent', toolCallId: 'launch', result: agentResult(f) })
+  f.proc.emit({ type: 'auto_compaction_start' })
+  f.proc.emit({ type: 'auto_compaction_end', result: { summary: 'earlier work' } })
+  f.proc.getMessages = async () => ({ messages: [{
+    role: 'toolResult', toolName: 'SendMessage', toolCallId: 'send', details: { agentId: f.childAgentId, resumed: false }
+  }] })
+  const parent = { sessionId: f.session.sessionId, cwd: f.root }
+  await f.agent.resumeSession(parent)
+  for (let i = 0; i < 2; i++) {
+    f.conn.updates.length = 0
+    await f.agent.resumeSession({ ...parent, replayFrom: { type: 'start' } })
+    assert.deepEqual(f.session.backgroundWork(), [{ type: 'subagent', sessionId: f.childSessionId }])
+    assert.ok(f.conn.updates.some(({ update }) => update.type === 'replay_complete' && update.targetSessionId === f.childSessionId))
+  }
+  appendFileSync(f.childFile, assistantMsg('done'))
+  f.setChildMeta('completed')
+  await until(() => !f.session.backgroundWork().length, 'child completion')
+  assert.deepEqual(cardContents(f, 'launch'), [agentCard('done', f.childSessionId)])
+})
+
 test('resume publishes current background capabilities after history and before the parent snapshot', async t => {
   const f = createFixture(t)
   f.proc.getMessages = async () => ({ messages: [agentResult(f)] })
@@ -285,6 +344,40 @@ const agentCard = (text: string, sessionId: string) => [
   { type: 'content', content: { type: 'text', text } }, { type: 'session', sessionId }
 ]
 
+test('v2 Agent card replacements keep the latest background SendMessage result on replay', async t => {
+  const f = createFixture(t)
+  const launchResult = (text: string) => ({
+    role: 'toolResult', toolName: 'Agent', toolCallId: 'launch', content: [{ type: 'text', text }],
+    details: { agentId: f.childAgentId, sessionFile: f.childFile, status: 'completed' }
+  })
+
+  appendFileSync(f.childFile, assistantMsg('first'))
+  f.setChildMeta('completed', { foreground: true, runId: 'run-1' })
+  f.proc.emit({ type: 'tool_execution_end', toolName: 'Agent', toolCallId: 'launch', result: launchResult('first') })
+  await until(() => JSON.stringify(cardContents(f, 'launch').at(-1)) === JSON.stringify(agentCard('first', f.childSessionId)), 'first Agent card')
+
+  appendFileSync(f.childFile, assistantMsg('second', 3))
+  f.setChildMeta('completed', { foreground: false, runId: 'run-2' })
+  f.proc.emit({ type: 'tool_execution_end', toolName: 'SendMessage', toolCallId: 'send', result: { details: { agentId: f.childAgentId, resumed: true } } })
+  await until(() => JSON.stringify(cardContents(f, 'launch').at(-1)) === JSON.stringify(agentCard('second', f.childSessionId)), 'live resumed Agent card')
+  assert.deepEqual(cardContents(f, 'launch').at(-1), agentCard('second', f.childSessionId))
+
+  f.proc.getMessages = async () => ({ messages: [launchResult('first'), {
+    role: 'toolResult', toolName: 'SendMessage', toolCallId: 'send', details: { agentId: f.childAgentId, resumed: true }
+  }] })
+  for (let pass = 0; pass < 2; pass++) {
+    f.conn.updates.length = 0
+    await f.agent.resumeSession({ sessionId: f.session.sessionId, cwd: f.root, replayFrom: { type: 'start' } })
+    assert.deepEqual(cardContents(f, 'launch'), [agentCard('first', f.childSessionId), agentCard('second', f.childSessionId)])
+    assert.deepEqual(cardContents(f, 'launch').at(-1), agentCard('second', f.childSessionId))
+    assert.deepEqual(
+      f.conn.updates.flatMap(({ update }) => update.type === 'session_message' && update.senderSessionId === f.childSessionId
+        ? [update.content] : []),
+      [[{ type: 'text', text: 'second' }], [{ type: 'text', text: 'second' }]]
+    )
+  }
+})
+
 test('v2 Agent card replacements keep the body and declared session together live and on replay', async t => {
   const f = createFixture(t)
   const call = { toolName: 'Agent', toolCallId: 'launch' }
@@ -292,9 +385,10 @@ test('v2 Agent card replacements keep the body and declared session together liv
   const result = (status: string, text: string) => ({
     ...call, role: 'toolResult', details: { agentId: f.childAgentId, status }, content: [{ type: 'text', text }]
   })
+  f.setChildMeta('running', { foreground: undefined })
   f.proc.emit({ type: 'tool_execution_update', ...call, partialResult: result('running', 'working') })
   const done = result('completed', 'done')
-  f.setChildMeta('completed')
+  f.setChildMeta('completed', { foreground: undefined })
   f.proc.emit({ type: 'tool_execution_end', ...call, result: done })
   await until(() => f.conn.updates.some(({ update }) => update.type === 'tool_call_update' && update.status === 'completed'), 'Agent result')
   assert.deepEqual(cardContents(f, call.toolCallId), [agentCard('working', f.childSessionId), agentCard('done', f.childSessionId)])
@@ -305,18 +399,23 @@ test('v2 Agent card replacements keep the body and declared session together liv
   assert.deepEqual(cardContents(f, call.toolCallId), [agentCard('done', f.childSessionId)])
 })
 
-test('a late child session ID replaces the Agent card reference without losing the launch result', async t => {
-  const f = createFixture(t)
-  f.setChildMeta('starting', { sessionFile: undefined })
-  f.proc.emit({
-    type: 'tool_execution_end', toolName: 'Agent', toolCallId: 'launch',
-    result: { content: [{ type: 'text', text: 'launched' }], details: { agentId: f.childAgentId, status: 'async_launched' } }
+for (const initial of ['missing', 'starting']) {
+  test(`a late child session ID links the launch card and output with ${initial} metadata at launch`, async t => {
+    const f = createFixture(t)
+    if (initial === 'missing') rmSync(f.childMetaFile)
+    else f.setChildMeta('starting', { sessionFile: undefined })
+    f.proc.emit({
+      type: 'tool_execution_end', toolName: 'Agent', toolCallId: 'launch',
+      result: { content: [{ type: 'text', text: 'launched' }], details: { agentId: f.childAgentId, status: 'async_launched' } }
+    })
+    await until(() => cardContents(f, 'launch').length === 1, 'launch card')
+    f.setChildMeta('running')
+    appendFileSync(f.childFile, assistantMsg('late output'))
+    await until(() => f.conn.updates.some(({ update }) => update.type === 'agent_message_chunk' &&
+      update.targetSessionId === f.childSessionId && update.content.type === 'text' && update.content.text === 'late output'), 'late child output')
+    assert.deepEqual(cardContents(f, 'launch'), [agentCard('launched', f.childAgentId), agentCard('launched', f.childSessionId)])
   })
-  await until(() => cardContents(f, 'launch').length === 1, 'launch card')
-  f.setChildMeta('running')
-  await until(() => cardContents(f, 'launch').length === 2, 'session assignment')
-  assert.deepEqual(cardContents(f, 'launch'), [agentCard('launched', f.childAgentId), agentCard('launched', f.childSessionId)])
-})
+}
 
 test('emits full subagent_update fields, session_message pairs, targetSessionId routing, and background: [] on completion', async t => {
   const f = createFixture(t)

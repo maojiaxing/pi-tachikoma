@@ -263,6 +263,7 @@ function readMeta(file: string, agentId: string, scope: SubagentScope): MetaReco
     if (typeof parsed.directory !== 'string' || resolve(parsed.directory) !== resolve(scope.directory)) return null
     const expectedOutput = join(scope.directory, `agent-${agentId}.output.md`)
     if (typeof parsed.outputFile !== 'string' || resolve(parsed.outputFile) !== resolve(expectedOutput)) return null
+    if (parsed.sessionFile !== undefined && typeof parsed.sessionFile !== 'string') return null
     const state = typeof parsed.state === 'string' && ['starting', 'running', 'idle', 'interrupted', 'completed', 'failed', 'stopped'].includes(parsed.state)
       ? (parsed.state as SubagentState)
       : null
@@ -331,14 +332,11 @@ function resolveArtifactInScope(
 ): ChildArtifact | null {
   if (!/^[a-f0-9]{8}$/.test(agentId)) return null
   const metaFile = join(scope.directory, `agent-${agentId}.meta.json`)
-  const meta = readMeta(metaFile, agentId, scope)
-  const candidates = [options.sessionFile, meta?.sessionFile]
-  let resolved: { file: string; sessionId: string } | null = null
-  for (const candidate of candidates) {
-    resolved = validatedChildFile(scope, candidate)
-    if (resolved) break
-  }
+  let meta = readMeta(metaFile, agentId, scope)
+  const resolved = validatedChildFile(scope, options.sessionFile) ?? validatedChildFile(scope, meta?.sessionFile)
   const sessionFile = resolved?.file ?? null
+  // A valid launch path cannot vouch for metadata pointing to another transcript.
+  if (meta?.sessionFile !== undefined && resolve(meta.sessionFile) !== sessionFile) meta = null
   let cwd = ''
   if (sessionFile && existsSync(sessionFile)) cwd = readPiSessionFileHeader(sessionFile)?.cwd ?? ''
   if (!cwd && meta?.cwd) cwd = meta.cwd
@@ -386,7 +384,7 @@ export function childHistoryUpdates(
   let raw: string
   try { raw = readFileSync(child.sessionFile, 'utf8') } catch { return [] }
   const ids = new MessageIds(`pi-acp:sub:${child.agentId}`)
-  return translateChildHistory(child, parentToolCallId, raw, ids, options.skipFirstUser ?? true)
+  return translateChildHistory(child, parentToolCallId, raw, ids, options.skipFirstUser ?? true).updates
 }
 
 function entryMessage(entry: unknown): Record<string, unknown> | null {
@@ -418,15 +416,18 @@ function translateChildHistory(
   skipUser = true,
   onFirstUser?: (text: string) => AgentEvent[],
   onChildToolResult?: (message: Record<string, unknown>) => { child: Descriptor; updates: AgentEvent[] } | undefined
-): AgentEvent[] {
+): { updates: AgentEvent[]; lastText: string } {
   const meta = scopeMeta(parentToolCallId, child.agentId, child.sessionId)
   const updates: AgentEvent[] = []
+  let lastText = ''
   for (const line of raw.split(/\r?\n/)) {
     if (!line.trim()) continue
     let entry: unknown
     try { entry = JSON.parse(line) } catch { continue }
     const message = entryMessage(entry)
     if (!message) continue
+    // Even a user input with no displayable text starts a new turn in this transcript.
+    if (message.role === 'user') lastText = ''
     if (skipUser && message.role === 'user') {
       skipUser = false
       const firstText = normalizePiMessageText(message.content)
@@ -437,18 +438,14 @@ function translateChildHistory(
     const nested = message.role === 'toolResult' ? onChildToolResult?.(message) : undefined
     const declaration = nested?.updates.shift()
     if (declaration) updates.push(declaration) // Declare before the tool card references it.
-    let previousId: string | undefined
     for (const update of piMessageToUpdates(message, {
+      resetContent: true,
       nextMessageId: () => ids.next(message),
       richToolContent: result => toolResultToContent(result),
       cwd: child.cwd
     })) {
-      // Chunks append on v2. Clear earlier content once before replaying a retained message.
-      if ((update.type === 'agent_message_chunk' || update.type === 'user_message_chunk' || update.type === 'agent_thought_chunk') &&
-          update.messageId && update.messageId !== previousId) {
-        previousId = update.messageId
-        const type = update.type === 'agent_message_chunk' ? 'agent_message' : update.type === 'user_message_chunk' ? 'user_message' : 'agent_thought'
-        updates.push({ type, messageId: update.messageId, content: [], targetSessionId: child.sessionId, _meta: meta })
+      if (message.role === 'assistant' && update.type === 'agent_message_chunk' && update.content.type === 'text') {
+        lastText = update.content.text
       }
       updates.push({ ...withChildSession(update, nested?.child), targetSessionId: child.sessionId, _meta: meta })
     }
@@ -467,7 +464,7 @@ function translateChildHistory(
       _meta: meta
     })
   }
-  return updates
+  return { updates, lastText }
 }
 
 function listMetaAgentIds(scope: SubagentScope): string[] {
@@ -497,6 +494,7 @@ export class SubagentBridge {
   private readonly onBackgroundFinished: () => void
   private readonly onCancelSubagent?: (target: SubagentCancelTarget) => Promise<void> | void
   private readonly children = new Map<string, Descriptor>()
+  private readonly launches = new Map<string, Descriptor>()
   private readonly workflows = new Map<string, WorkflowTracker>()
   private disposed = false
 
@@ -512,7 +510,7 @@ export class SubagentBridge {
   }
 
   linkToolUpdate(update: AgentEvent): AgentEvent {
-    return update.type === 'tool_call_update' ? withChildSession(update, this.children.get(update.toolCallId)) : update
+    return update.type === 'tool_call_update' ? withChildSession(update, this.launches.get(update.toolCallId)) : update
   }
 
   /** Emits the initial subagent declaration before any tool_call_update references this child. */
@@ -576,7 +574,6 @@ export class SubagentBridge {
     for (const agentId of listMetaAgentIds(tracker.scope)) {
       const descriptor = this.upsertChildInScope({
         map: tracker.children,
-        key: agentId,
         scope: tracker.scope,
         agentId,
         parentSessionId: this.rootSessionId,
@@ -662,7 +659,11 @@ export class SubagentBridge {
     )) this.emit(update)
   }
 
-  replay(parentToolCallId: string, value: unknown, includeHistory = true): AgentEvent[] {
+  restoreSavedSubagents(): void {
+    for (const child of this.discoverChildren()) this.restoreDescriptor(child, false)
+  }
+
+  replay(parentToolCallId: string | undefined, value: unknown, includeHistory = true): AgentEvent[] {
     const descriptor = this.upsertRootChild(parentToolCallId, value)
     if (!descriptor) return []
     // A foreground launch may have finished before a later SendMessage resumed it in the background.
@@ -734,6 +735,7 @@ export class SubagentBridge {
     this.disposed = true
     for (const descriptor of this.children.values()) this.disposeDescriptor(descriptor)
     this.children.clear()
+    this.launches.clear()
     for (const tracker of this.workflows.values()) {
       if (tracker.timer) clearInterval(tracker.timer)
       tracker.timer = undefined
@@ -749,27 +751,28 @@ export class SubagentBridge {
     descriptor.children.clear()
   }
 
-  private upsertRootChild(parentToolCallId: string, value: unknown, promptText?: string): Descriptor | null {
+  private upsertRootChild(parentToolCallId: string | undefined, value: unknown, promptText?: string): Descriptor | null {
     const details = subagentDetailsFromResult(value)
     if (!details) return null
     const scope = subagentScope(this.parentSessionFile)
     if (!scope) return null
-    return this.upsertChildInScope({
+    const child = this.upsertChildInScope({
       map: this.children,
-      key: parentToolCallId,
       scope,
       agentId: details.agentId,
       parentSessionId: this.rootSessionId,
       parentToolCallId,
       depth: 1,
-      details,
+      // Only an Agent launch may supply a transcript path, status or prompt.
+      details: parentToolCallId ? details : undefined,
       promptText
     })
+    if (parentToolCallId && child) this.launches.set(parentToolCallId, child)
+    return child
   }
 
   private upsertChildInScope(params: {
     map: Map<string, Descriptor>
-    key: string
     scope: SubagentScope
     agentId: string
     parentSessionId: string
@@ -782,15 +785,13 @@ export class SubagentBridge {
     const artifact = resolveArtifactInScope(params.scope, params.agentId, {
       sessionFile: params.details?.sessionFile
     })
-    if (!artifact) return null
-    // Directory scans can see a starting record before Pi has allocated its session ID.
-    if (!params.details && !artifact.sessionFile && !isTerminalSubagentState(artifact.state)) return null
-    const existing = params.map.get(params.key)
+    if (!artifact || (!params.details && !artifact.state)) return null
+    // Without a launch we need a validated transcript to resume an ordinary root child.
+    if (!params.details && !artifact.sessionFile && (params.map === this.children || !isTerminalSubagentState(artifact.state))) return null
+    const existing = params.map.get(params.agentId)
     const foreground = params.workflowRunId
       ? false
-      : params.details
-        ? params.details.status !== 'async_launched'
-        : artifact.foreground ?? true
+      : artifact.foreground ?? (params.details ? params.details.status !== 'async_launched' : true)
     const descriptor: Descriptor = existing ?? {
       agentId: artifact.agentId,
       sessionId: artifact.sessionId,
@@ -849,11 +850,12 @@ export class SubagentBridge {
     if (artifact.kind) descriptor.kind = artifact.kind
     if (artifact.backend) descriptor.backend = artifact.backend
     if (artifact.worktree) descriptor.worktree = artifact.worktree
+    if (artifact.foreground !== undefined) descriptor.foreground = foreground
     if (artifact.runId) descriptor.runId = artifact.runId
     if (artifact.stoppedByUser || artifact.cancelledByParent) descriptor.cancelled = true
     if (artifact.error) descriptor.error = artifact.error
     else if (params.details?.error && !descriptor.error) descriptor.error = params.details.error
-    if (artifact.state) descriptor.metaState = artifact.state
+    descriptor.metaState = artifact.state
     if (!descriptor.dispatchedPrompt) descriptor.dispatchedPrompt = text(params.promptText) ?? params.details?.prompt
 
     const status = params.details?.status
@@ -861,14 +863,16 @@ export class SubagentBridge {
     if (status === 'completed' || status === 'failed' || status === 'stopped') {
       descriptor.resultStatus = status
       descriptor.terminal = true
-      if (!descriptor.workflowRunId) descriptor.foreground = true
     }
     if (isTerminalSubagentState(descriptor.metaState)) descriptor.terminal = true
-    params.map.set(params.key, descriptor)
+    params.map.set(params.agentId, descriptor)
     return descriptor
   }
 
   private restoreDescriptor(descriptor: Descriptor, includeHistory: boolean): AgentEvent[] {
+    // A launch can outlive its metadata. Keep its history without tailing it or inventing a result.
+    descriptor.converged = !descriptor.metaState && !descriptor.resultStatus
+    if (descriptor.converged) this.stopWatchers(descriptor)
     if (!includeHistory) {
       // Snapshot EOF now, not at SendMessage completion: the new turn can already have written output then.
       if (descriptor.sessionFile) {
@@ -876,6 +880,7 @@ export class SubagentBridge {
       }
       descriptor.skipFirstUser = false
       descriptor.dispatchedPromptSent = true
+      for (const child of this.discoverChildren(descriptor)) this.restoreDescriptor(child, false)
       if (descriptor.terminal) this.converge(descriptor)
       else this.attachWatchers(descriptor)
       return []
@@ -884,8 +889,6 @@ export class SubagentBridge {
     // A full replay must not inherit the live stream's emission guards.
     descriptor.announcedSessionId = undefined
     descriptor.dispatchedPromptSent = false
-    descriptor.lastText = ''
-    descriptor.converged = false
     let raw = Buffer.alloc(0)
     if (descriptor.sessionFile) {
       try { raw = readFileSync(descriptor.sessionFile) } catch { /* lazily created */ }
@@ -922,30 +925,10 @@ export class SubagentBridge {
         return { child, updates: this.restoreDescriptor(child, true) }
       }
     )
-    updates.push(...history)
-    for (const update of history) {
-      if (update.type === 'agent_message_chunk' && update.targetSessionId === descriptor.sessionId && update.content.type === 'text') {
-        // Pi persists complete assistant messages, including earlier runs of the same agent.
-        descriptor.lastText = update.content.text
-      }
-    }
-    // Also discover any nested grandchildren on disk that were not yet linked by a toolResult.
-    if (descriptor.sessionFile && descriptor.depth < MAX_SUBAGENT_DEPTH) {
-      const nestedScope = subagentScope(descriptor.sessionFile)
-      if (nestedScope) {
-        for (const agentId of listMetaAgentIds(nestedScope)) {
-          if (replayedChildren.has(agentId)) continue
-          const nested = this.upsertChildInScope({
-            map: descriptor.children,
-            key: agentId,
-            scope: nestedScope,
-            agentId,
-            parentSessionId: descriptor.sessionId,
-            depth: descriptor.depth + 1
-          })
-          if (nested) updates.push(...this.restoreDescriptor(nested, true))
-        }
-      }
+    updates.push(...history.updates)
+    descriptor.lastText = history.lastText
+    for (const child of this.discoverChildren(descriptor, replayedChildren)) {
+      updates.push(...this.restoreDescriptor(child, true))
     }
     if (descriptor.terminal) {
       descriptor.resultMessageSentRun = 0
@@ -964,7 +947,6 @@ export class SubagentBridge {
     if (!nestedScope) return null
     return this.upsertChildInScope({
       map: parent.children,
-      key: details.agentId,
       scope: nestedScope,
       agentId: details.agentId,
       parentSessionId: parent.sessionId,
@@ -1015,12 +997,10 @@ export class SubagentBridge {
   }
 
   private buildSubagentUpdate(descriptor: Descriptor, opts: {
-    state?: 'running' | 'idle'
     stopReason?: TurnStopReason
     error?: EventError
   } = {}): AgentEvent {
-    const background = this.childBackgroundWork(descriptor)
-    const state = opts.state ?? (descriptor.terminal || isTerminalSubagentState(descriptor.metaState) ? 'idle' : 'running')
+    const { state, background } = this.stateSnapshot(descriptor)
     const cwd = descriptor.cwd && isAbsolute(descriptor.cwd) ? descriptor.cwd : undefined
     const capabilities = this.canCancel(descriptor) ? { cancel: {} } : {}
     return {
@@ -1033,7 +1013,7 @@ export class SubagentBridge {
       state,
       ...(opts.stopReason ? { stopReason: opts.stopReason } : {}),
       ...(opts.stopReason === 'error' && opts.error ? { error: opts.error } : {}),
-      ...(descriptor.reportedChildBackground ? { background } : {}),
+      ...(background ? { background } : {}),
       _meta: this.subagentMeta(descriptor),
       ...(descriptor.parentSessionId !== this.rootSessionId ? { targetSessionId: descriptor.parentSessionId } : {})
     }
@@ -1147,7 +1127,6 @@ export class SubagentBridge {
       const existing = tracker.children.get(agentId)
       const descriptor = existing ?? this.upsertChildInScope({
         map: tracker.children,
-        key: agentId,
         scope: tracker.scope,
         agentId,
         parentSessionId: this.rootSessionId,
@@ -1242,7 +1221,10 @@ export class SubagentBridge {
         descriptor.skipFirstUser = false
       }
       this.drain(descriptor)
-      this.discoverNestedChildren(descriptor)
+      for (const child of this.discoverChildren(descriptor)) {
+        this.attachWatchers(child)
+        this.poll(child)
+      }
     }
     if (descriptor.terminal && !this.isReplaying()) {
       for (const child of descriptor.children.values()) this.poll(child)
@@ -1255,24 +1237,19 @@ export class SubagentBridge {
     }
   }
 
-  private discoverNestedChildren(parent: Descriptor): void {
-    if (!parent.sessionFile || parent.depth >= MAX_SUBAGENT_DEPTH) return
-    const nestedScope = subagentScope(parent.sessionFile)
-    if (!nestedScope) return
-    for (const agentId of listMetaAgentIds(nestedScope)) {
-      const existing = parent.children.get(agentId)
-      const nested = existing ?? this.upsertChildInScope({
-        map: parent.children,
-        key: agentId,
-        scope: nestedScope,
-        agentId,
-        parentSessionId: parent.sessionId,
-        depth: parent.depth + 1
+  private *discoverChildren(parent?: Descriptor, replayed?: Set<string>): Generator<Descriptor> {
+    const depth = (parent?.depth ?? 0) + 1
+    if (depth > MAX_SUBAGENT_DEPTH) return
+    const scope = subagentScope(parent ? parent.sessionFile : this.parentSessionFile)
+    if (!scope) return
+    const map = parent ? parent.children : this.children
+    for (const agentId of listMetaAgentIds(scope)) {
+      // Full replay revisits known children once; live discovery must not reset their offsets.
+      if ((replayed ?? map).has(agentId)) continue
+      const child = this.upsertChildInScope({
+        map, scope, agentId, depth, parentSessionId: parent?.sessionId ?? this.rootSessionId
       })
-      if (!nested) continue
-      this.ensureDeclared(nested, update => this.emit(update))
-      this.attachWatchers(nested)
-      this.poll(nested)
+      if (child) yield child
     }
   }
 
@@ -1394,7 +1371,7 @@ export class SubagentBridge {
     const childBg = this.childBackgroundWork(descriptor)
     updates.push(
       // Native v2 state snapshot on the child association (mirrors its final state & clears cancel capability).
-      this.buildSubagentUpdate(descriptor, { state: 'idle', stopReason, error }),
+      this.buildSubagentUpdate(descriptor, { stopReason, error }),
       {
         type: 'turn_state',
         state: 'idle',

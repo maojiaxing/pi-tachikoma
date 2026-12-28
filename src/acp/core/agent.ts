@@ -15,7 +15,7 @@ import {
 import type { AgentEvent, ConfigOption, ContentBlock, EventStopReason } from './events.ts'
 import { getAuthMethods } from './auth.ts'
 import { SessionManager } from './session-manager.ts'
-import { type PiAcpSession, type TurnUsage } from './session.ts'
+import type { PiAcpSession, PromptTurn } from './session.ts'
 import type { SubagentInfo, SubagentStateSnapshot } from './subagent-bridge.ts'
 import { SessionStore } from './session-store.ts'
 import { PiRpcProcess } from '../../pi-rpc/process.ts'
@@ -116,16 +116,20 @@ async function restoreMessagesWithSubagents(
   session.seedMessageIds(emit ? [] : messages)
   const replayed = new Set<string>()
   const children = new Set<string>()
+  let compacted = false
   for (const message of messages) {
     const record = typeof message === 'object' && message !== null ? message as Record<string, unknown> : undefined
+    if (record?.role === 'compactionSummary') compacted = true
     let childUpdates: AgentEvent[] = []
     if (record?.role === 'toolResult' && typeof record.toolCallId === 'string' && record.toolCallId) {
-      // SendMessage also carries agentId, but it does not create another child transcript.
-      const agentId = record.toolName === 'Agent' && subagentDetailsFromResult(record)?.agentId
+      // Compaction can leave only a SendMessage reference, never a second launch.
+      const launch = record.toolName === 'Agent'
+      const reference = record.toolName === 'SendMessage' && !record.isError
+      const agentId = (launch || reference) && subagentDetailsFromResult(record)?.agentId
       const runId = record.toolName === 'Workflow' && workflowDetailsFromResult(record)?.runId
       if (agentId && !replayed.has(agentId)) {
         replayed.add(agentId)
-        childUpdates = session.replaySubagent(record.toolCallId, record, !!emit)
+        childUpdates = session.replaySubagent(launch ? record.toolCallId : undefined, record, !!emit)
       } else if (runId && !replayed.has(runId)) {
         replayed.add(runId)
         childUpdates = session.replayWorkflow(record.toolCallId, record, !!emit)
@@ -135,11 +139,13 @@ async function restoreMessagesWithSubagents(
     for (const update of childUpdates) if (update.type === 'subagent') children.add(update.sessionId)
     // Declare the child before emitting a tool update referencing it.
     const first = childUpdates[0]
-    const declareFirst = first?.type === 'subagent' && record?.toolName === 'Agent'
+    const declareFirst = first?.type === 'subagent' && record?.toolName !== 'Workflow'
     if (declareFirst) await emit(first)
     for (const update of session.replayMessage(message)) await emit(update)
     for (let i = declareFirst ? 1 : 0; i < childUpdates.length; i++) await emit(childUpdates[i]!)
   }
+  // Even the last SendMessage can be summarized. Never replay unreferenced history.
+  if (compacted) session.restoreSavedSubagents()
   return children
 }
 
@@ -286,6 +292,8 @@ export class PiAcpAgent {
         this.lastSessionCwd = cwd
         this.store.upsert({ sessionId, cwd, sessionFile: stored.sessionFile })
 
+        // Direct prompt/config requests can respawn Pi without a load or resume pass.
+        if (!opts) session.restoreSavedSubagents()
         const title = readPiSessionTitle(stored.sessionFile)
         if (title) await session.publishTitle(title, null)
 
@@ -487,8 +495,6 @@ export class PiAcpAgent {
   }
 
   private async performPrompt(params: PromptParams, signal?: AbortSignal): Promise<PromptResult> {
-    const userMessageId = `pi-acp:user:${randomUUID()}`
-    const cancelled: PromptResult = { userMessageId, stopReason: 'cancelled' }
     if (signal?.aborted) throw new AgentError(-32800, 'Request cancelled', signal.reason)
 
     let started = false
@@ -503,12 +509,18 @@ export class PiAcpAgent {
       })
       started = true
       if (signal?.aborted) throw new AgentError(-32800, 'Request cancelled', signal.reason)
-      await this.conn.sessionUpdate({
-        sessionId: params.sessionId,
-        update: { type: 'user_message', messageId: userMessageId, content: params.prompt }
-      })
-      // Once inserted, an ACP prompt cannot be withdrawn by request cancellation.
-      response = await this.runPrompt(session, params)
+      const turn: PromptTurn = { prompt: params.prompt }
+      // Built-ins and prompts handled without a Pi user message have no history ID.
+      const echoLocalPrompt = async () => {
+        const messageId = `pi-acp:user:${randomUUID()}`
+        await this.conn.sessionUpdate({
+          sessionId: params.sessionId,
+          update: { type: 'user_message', messageId, content: turn.prompt }
+        })
+        return messageId
+      }
+      response = await this.runPrompt(session, turn, echoLocalPrompt)
+      return { userMessageId: turn.userMessageId ?? await echoLocalPrompt(), ...response }
     } catch (error) {
       if (signal?.aborted && !(error instanceof AgentError && error.code === -32800)) {
         throw new AgentError(-32800, 'Request cancelled', signal.reason)
@@ -523,11 +535,10 @@ export class PiAcpAgent {
         }).catch(err => { if (response) throw err })
       }
     }
-    return response ? { userMessageId, ...response } : cancelled
   }
 
-  private async runPrompt(session: PiAcpSession, params: PromptParams, signal?: AbortSignal): Promise<PromptResponse> {
-    const { message, images } = promptToPiMessage(params.prompt)
+  private async runPrompt(session: PiAcpSession, turn: PromptTurn, echoLocalPrompt: () => Promise<string>): Promise<PromptResponse> {
+    const { message, images } = promptToPiMessage(turn.prompt)
 
     // Built-in ACP slash command handling (headless-friendly subset).
     // Note: file-based slash commands are expanded inside session.prompt().
@@ -542,20 +553,13 @@ export class PiAcpAgent {
         session,
         conn: this.conn,
         args,
-        clientCapabilities: this.clientCapabilities,
-        signal
-      })
+        clientCapabilities: this.clientCapabilities
+      }, async () => { turn.userMessageId = await echoLocalPrompt() })
       if (builtin) return builtin
     }
 
-    const usageOut: { usage?: TurnUsage } = {}
-    const result = await session.prompt(
-      message,
-      images,
-      promptToSessionTitle(params.prompt) ?? undefined,
-      signal,
-      usageOut
-    )
+    // Once inserted, an ACP prompt cannot be withdrawn by request cancellation.
+    const result = await session.prompt(message, images, promptToSessionTitle(turn.prompt) ?? undefined, undefined, turn)
 
     // ACP v1 reports failures as request errors, not successful end_turn responses.
     if (result === 'error' && !session.wasCancelRequested()) {
@@ -563,7 +567,7 @@ export class PiAcpAgent {
     }
     const stopReason: EventStopReason = result === 'error' ? 'cancelled' : result
 
-    return { stopReason, ...(usageOut.usage ? { usage: usageOut.usage } : {}) }
+    return { stopReason, ...(turn.usage ? { usage: turn.usage } : {}) }
   }
 
   async cancel(params: SessionIdParams): Promise<void> {

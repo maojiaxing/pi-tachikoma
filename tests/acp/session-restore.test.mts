@@ -21,7 +21,7 @@ class FakeSessions {
 
   getOrCreate(sessionId: string, params: any) {
     if (!this.restoredSession) {
-      this.restoredSession = this.buildSession(sessionId, params)
+      this.restoredSession = { restoreSavedSubagents() {}, ...this.buildSession(sessionId, params) }
     }
     return this.restoredSession
   }

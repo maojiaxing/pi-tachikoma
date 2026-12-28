@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { PiAcpAgent } from '../../src/acp/core/agent.ts'
 import { PiAcpSession } from '../../src/acp/core/session.ts'
 import { FakeAcpClient, FakePiRpcProcess } from './helpers/fakes.mts'
 
@@ -53,6 +54,32 @@ test('live chunks group by assistant message and match replay identifiers', asyn
   assert.deepEqual(thoughtIds, ['pi-acp:assistant:42:1:thought', 'pi-acp:assistant:42:2:thought'])
   session.dispose()
   replay.session.dispose()
+})
+
+test('identical queued prompts at the same timestamp keep separate live and replay IDs', async t => {
+  const conn = new FakeAcpClient()
+  const proc = new FakePiRpcProcess()
+  const agent = new PiAcpAgent(conn)
+  t.after(() => agent.dispose())
+  const session = agent.sessions.getOrCreate('s1', { cwd: process.cwd(), mcpServers: [], conn, proc: proc as never })
+  const prompt = [{ type: 'text' as const, text: 'again' }]
+  const user = { role: 'user', timestamp: 42, content: prompt }
+  const previous = { ...user, content: 'different' }
+  session.seedMessageIds([previous])
+  const send = () => agent.prompt({ sessionId: 's1', prompt })
+  const pending = [send(), send()]
+  const ids: string[] = []
+  for (const turn of pending) {
+    await new Promise(resolve => setImmediate(resolve))
+    proc.emit({ type: 'message_start', message: user })
+    proc.emit({ type: 'message_end', message: user })
+    proc.emit({ type: 'agent_settled' })
+    ids.push((await turn).userMessageId)
+  }
+  assert.notEqual(ids[0], ids[1])
+  assert.deepEqual(conn.updates.flatMap(({ update }) => update.type === 'user_message' ? [update.messageId] : []), ids)
+  session.seedMessageIds([])
+  assert.deepEqual([previous, user, user].map(m => session.messageIdForReplay(m)), ['pi-acp:user:42:1', ...ids])
 })
 
 test('resumed history seeds collision counters without replaying chunks', () => {

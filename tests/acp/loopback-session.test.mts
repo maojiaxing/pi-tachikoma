@@ -102,8 +102,14 @@ test('real Pi plugin completes an ACP prompt against a loopback OpenAI provider'
       assert.ok(notifications.some(message => message.params?.update?.content?.text === 'PI ACP LOOPBACK OK'), `v${version} did not emit the local model reply; stderr: ${stderr}`)
       await rpc(child, messages, notifications, `${version}-close`, 'session/close', { sessionId })
       const setup = { sessionId, cwd: home, mcpServers: [] }
-      const resumed = await rpc(child, messages, notifications, `${version}-resume`, 'session/resume', setup)
+      const resumed = await rpc(child, messages, notifications, `${version}-resume`, 'session/resume', {
+        ...setup, ...(version === 2 ? { replayFrom: { type: 'start' } } : {})
+      })
       assert.ok(hasModel(resumed), `v${version} resumed session missing model option`)
+      if (version === 2) {
+        const inputs = notifications.map(n => n.params?.update).filter(u => u?.sessionUpdate === 'user_message_chunk')
+        assert.deepEqual(inputs.map(u => [u.messageId, u.content.text]), [[answer.messageId, 'hello']])
+      }
       const fork = await rpc(child, messages, notifications, `${version}-fork`, 'session/fork', setup)
       assert.ok(fork.sessionId && fork.sessionId !== sessionId)
       assert.ok(hasModel(fork), `v${version} fork missing model option`)
