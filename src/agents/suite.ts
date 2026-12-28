@@ -1,5 +1,6 @@
 /** Composition root of the agent suite: applies policy, coordinates in-process execution, and exposes the suite interface to tools, commands, and the Herdr bridge. */
-import { existsSync, lstatSync, realpathSync, statSync, unlinkSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, lstatSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join, resolve } from "node:path";
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -269,7 +270,7 @@ export class AgentSuite implements SuiteActions {
 				registry.remove(record.id);
 				throw error;
 			}
-			registry.attach(record, handle);
+			registry.attach(record, handle, foreground && !request.workflow ? signal : undefined);
 			request.workflow?.onProgress({ agentId: record.id, transcriptFile: record.sessionFile, actualModel: record.model,
 				actualEffort: record.thinkingLevel, ...(record.worktree ? { worktree: { ...record.worktree } } : {}) });
 			let workflowTools = 0;
@@ -358,11 +359,16 @@ export class AgentSuite implements SuiteActions {
 			record.cwd = record.worktree.path;
 		}
 		this.worktreeFinalizers.delete(record.id);
-		const previous = { state: record.state, endedAt: record.endedAt, foreground: record.foreground, delivered: record.delivered, error: record.error, tools: record.tools, stoppedByUser: record.stoppedByUser };
-		registry.update(record, { tools: resumedTools, state: "starting", endedAt: undefined, foreground: false, delivered: false, error: undefined, stoppedByUser: undefined });
+		const previous = { state: record.state, endedAt: record.endedAt, foreground: record.foreground, delivered: record.delivered, error: record.error, tools: record.tools,
+			runId: record.runId, stoppedByUser: record.stoppedByUser, cancelledByParent: record.cancelledByParent };
+		registry.update(record, { tools: resumedTools, state: "starting", endedAt: undefined, foreground: false, delivered: false, error: undefined,
+			runId: randomUUID(), stoppedByUser: undefined, cancelledByParent: undefined });
 		const childBinding = resumedTools.includes("Agent") ? this.childBindingFor(record) : undefined;
-		try { registry.attach(record, await this.runtime.executor.resume(record, message, context, childBinding)); }
-		catch (error) {
+		try {
+			const handle = await this.runtime.executor.resume(record, message, context, childBinding);
+			(registry.state.resumedHandles ??= new WeakSet()).add(handle);
+			registry.attach(record, handle);
+		} catch (error) {
 			registry.update(record, previous);
 			throw error;
 		}
@@ -538,12 +544,21 @@ export class AgentSuite implements SuiteActions {
 		const registry = this.registry;
 		if (!registry) return;
 		for (const record of registry.list()) {
-			if (isTerminal(record.state) || !registry.handle(record.id)) continue;
+			const handle = registry.handle(record.id);
+			if (!handle || isTerminal(record.state)) continue;
 			const signalFile = join(record.directory, `agent-${record.id}.cancel`);
 			try {
-				const stat = lstatSync(signalFile, { throwIfNoEntry: false });
-				if (!stat || !stat.isFile() || stat.isSymbolicLink()) continue;
-				unlinkSync(signalFile);
+				if (!lstatSync(signalFile, { throwIfNoEntry: false })?.isFile()) continue;
+				// Claim this request before reading it so cleanup cannot delete a newer cancel.
+				const claimed = `${signalFile}.${randomUUID()}`;
+				renameSync(signalFile, claimed);
+				try {
+					const stat = lstatSync(claimed);
+					if (!stat.isFile() || stat.size > 4096) continue;
+					const request = JSON.parse(readFileSync(claimed, "utf8"));
+					if (request?.agentId !== record.id) continue;
+					if (request.runId === undefined ? registry.state.resumedHandles?.has(handle) : request.runId !== record.runId) continue;
+				} finally { unlinkSync(claimed); }
 			} catch { continue; }
 			void this.stopAgent(record.id, true).catch(() => undefined);
 		}

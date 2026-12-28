@@ -71,7 +71,7 @@ function withFileLock<T>(path: string, fn: () => T): T {
   }
 }
 
-function saveFile(path: string, data: SessionMapFile): void {
+export function writeJsonAtomic(path: string, data: object): void {
   // Write-and-rename so a concurrent adapter process never reads a torn file.
   ensureParentDir(path)
   const tmp = join(dirname(path), `.${process.pid}-${randomUUID()}.tmp`)
@@ -109,7 +109,7 @@ export class SessionStore {
         sessionFile: entry.sessionFile,
         updatedAt: new Date().toISOString()
       }
-      saveFile(this.path, db)
+      writeJsonAtomic(this.path, db)
     })
   }
 
@@ -118,7 +118,7 @@ export class SessionStore {
       const db = loadFile(this.path)
       if (!db.sessions[sessionId]) return
       delete db.sessions[sessionId]
-      saveFile(this.path, db)
+      writeJsonAtomic(this.path, db)
     })
   }
 }

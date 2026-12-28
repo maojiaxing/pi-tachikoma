@@ -126,6 +126,8 @@ export interface AgentSpec {
 export interface AgentRecord {
 	version: 1;
 	id: string;
+	/** Changes on resume even though the agent id and transcript stay the same. */
+	runId?: string;
 	name: string;
 	kind: AgentKind;
 	backend: BackendKind;
@@ -160,6 +162,8 @@ export interface AgentRecord {
 	foreground: boolean;
 	/** Set when the user, not the model, stopped the agent. Such an agent is not resumed by a model's message. */
 	stoppedByUser?: boolean;
+	/** The caller cancelled this foreground run; a later message may still resume it. */
+	cancelledByParent?: boolean;
 	/** The latest outcome has reached the parent conversation. */
 	delivered?: boolean;
 	idleSince?: number;

@@ -15,6 +15,8 @@ export interface SuiteState {
 	sessionId: string;
 	records: Map<string, AgentRecord>;
 	handles: Map<string, AgentHandle>;
+	/** An unversioned cancel can only safely address a first run, even across /reload. */
+	resumedHandles?: WeakSet<AgentHandle>;
 	/** Bound by the suite currently loaded. Handles attached before a reload report through these. */
 	onSettled?: (agentId: string, outcome: AgentOutcome) => void;
 	onChange?: () => void;
@@ -87,7 +89,7 @@ export class AgentRegistry {
 
 	create(spec: AgentSpec, backend: BackendKind, foreground: boolean): AgentRecord {
 		const record: AgentRecord = {
-			version: 1, id: spec.id, name: spec.name, kind: spec.kind, backend, definitionName: spec.definitionName, description: spec.description,
+			version: 1, id: spec.id, runId: randomUUID(), name: spec.name, kind: spec.kind, backend, definitionName: spec.definitionName, description: spec.description,
 			model: spec.model, thinkingLevel: spec.thinkingLevel, tools: spec.tools, cwd: spec.cwd, depth: spec.depth, maxDepth: spec.maxDepth, parentId: spec.parentId,
 			maxTurns: spec.maxTurns, omitContextFiles: spec.omitContextFiles, skills: spec.skills, worktree: spec.worktree, team: spec.team, outputSchema: spec.outputSchema, mcp: spec.mcp,
 			forkSystemPrompt: spec.forkContext?.systemPrompt, instructions: spec.instructions, projectTrusted: spec.projectTrusted, color: spec.color, directory: spec.directory,
@@ -100,7 +102,7 @@ export class AgentRegistry {
 	}
 
 	/** Binds a running agent to its record. Listeners reach the current suite through the shared state, not through this instance. */
-	attach(record: AgentRecord, handle: AgentHandle): void {
+	attach(record: AgentRecord, handle: AgentHandle, parentSignal?: AbortSignal): void {
 		const state = this.state;
 		state.handles.set(record.id, handle);
 		handle.onEvent((event) => {
@@ -116,6 +118,7 @@ export class AgentRegistry {
 		const settle = (outcome: AgentOutcome): void => {
 			if (state.handles.get(record.id) !== handle) return;
 			state.handles.delete(record.id);
+			if (outcome.status === "stopped" && parentSignal?.aborted && !record.delivered) record.cancelledByParent = true;
 			if (state.onSettled) state.onSettled(record.id, outcome);
 			else state.unsettled.push([record.id, outcome]);
 		};

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { metadataFile, suiteStateFor } from "../../../src/agents/core/registry.ts";
 import { createSuiteFixture, textOf, waitFor } from "../../support/suite-fixture.mts";
 
 test("the session delegates through Agent, SendMessage, TaskStop and ListAgents, and no core_* tool remains", async (testContext) => {
@@ -177,4 +178,66 @@ test("an ACP cancel signal file stops a running background agent and marks stopp
 		return record.state === "stopped" && record.stoppedByUser === true;
 	}, "subagent stopped via cancel signal");
 	assert.equal(existsSync(cancelFile), false);
+});
+
+test("SendMessage ignores stale and unversioned ACP cancels but honors the current run after reload", async (t) => {
+	const fixture = await createSuiteFixture(t);
+	await fixture.call({ name: "Agent", parameters: { description: "first", prompt: "finish", run_in_background: false } });
+	const { agentId, outputFile } = fixture.toolResults("Agent")[0].details as { agentId: string; outputFile: string };
+	const path = join(dirname(outputFile), `agent-${agentId}`);
+	const read = () => JSON.parse(readFileSync(`${path}.meta.json`, "utf8"));
+	const first = read();
+	assert.match(first.runId, /^[\da-f-]{36}$/);
+	const cancel = (runId?: string) => writeFileSync(`${path}.cancel`, JSON.stringify({ agentId, sessionId: agentId, runId, requestedAt: Date.now() }));
+	const consumed = () => waitFor(() => !existsSync(`${path}.cancel`), "consumption of cancel file");
+	cancel();
+	await fixture.call({ name: "SendMessage", parameters: { to: agentId, message: "WAIT for cancel" } });
+	await consumed();
+	const current = read();
+	assert.equal(current.state, "running");
+	assert.match(current.runId, /^[\da-f-]{36}$/);
+	assert.notEqual(current.runId, first.runId);
+	await fixture.session.reload();
+	for (const stale of [first.runId, undefined]) {
+		cancel(stale);
+		await consumed();
+		assert.equal(read().state, "running");
+	}
+	cancel(current.runId);
+	await waitFor(() => read().state === "stopped", "current run cancelled");
+	assert.equal(read().stoppedByUser, true);
+	assert.equal(read().cancelledByParent, undefined);
+});
+
+test("aborting a parent marks only its stopped foreground descendants and still permits resume", async (t) => {
+	const fixture = await createSuiteFixture(t);
+	const state = suiteStateFor(fixture.session.sessionId);
+	await fixture.call({ name: "Agent", parameters: { description: "unrelated", prompt: "WAIT in background" } });
+	fixture.setAgentResponder(({ userTexts, toolResultTexts }) => userTexts.at(-1) === "delegate" && !toolResultTexts.length
+		? [{ name: "Agent", parameters: { description: "nested", prompt: "WAIT in child" } }] : undefined);
+	const call = fixture.call({ name: "Agent", parameters: { description: "parent", prompt: "delegate", run_in_background: false } });
+	await waitFor(() => fixture.agentRequests.some((request) => request.userTexts.includes("WAIT in child")), "nested foreground child");
+	await fixture.session.abort();
+	await call;
+	const [background, parent, child] = [...state.records.values()];
+	const read = (record: typeof parent) => JSON.parse(readFileSync(metadataFile(record), "utf8"));
+	assert.equal(read(background).state, "running");
+	assert.equal(read(background).cancelledByParent, undefined);
+	for (const record of [parent, child]) {
+		assert.equal(read(record).state, "stopped");
+		assert.equal(read(record).cancelledByParent, true);
+		assert.equal(read(record).stoppedByUser, undefined);
+	}
+	const { runId, sessionFile } = parent;
+	const resume = () => fixture.call({ name: "SendMessage", parameters: { to: parent.id, message: "continue" } });
+	parent.sessionFile = undefined;
+	await resume();
+	assert.equal(fixture.toolResults("SendMessage")[0].isError, true);
+	assert.equal(read(parent).runId, runId);
+	assert.equal(read(parent).cancelledByParent, true);
+	parent.sessionFile = sessionFile;
+	await resume();
+	assert.equal(fixture.toolResults("SendMessage")[1].isError, false);
+	assert.notEqual(read(parent).runId, runId);
+	assert.equal(read(parent).cancelledByParent, undefined);
 });

@@ -59,7 +59,7 @@ export function translateUpdate(rawEvent: AgentEvent): SessionUpdate | null {
     case 'tool_call_update': {
       // v1 has no native subagent association; the legacy scoped _meta pointers keep working.
       const { type, terminal, content, sessionId, ...rest } = event
-      if (sessionId != null) {
+      if (sessionId != null && !rawEvent.targetSessionId) {
         const previous = (rest._meta ?? {}) as Record<string, unknown>
         rest._meta = { ...previous, subagent: { ...((previous.subagent as Record<string, unknown>) ?? {}), sessionId } }
       }

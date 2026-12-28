@@ -12,7 +12,7 @@ import {
   type PromptResult,
   type SessionInfo
 } from './contracts.ts'
-import type { ConfigOption, ContentBlock, EventStopReason } from './events.ts'
+import type { AgentEvent, ConfigOption, ContentBlock, EventStopReason } from './events.ts'
 import { getAuthMethods } from './auth.ts'
 import { SessionManager } from './session-manager.ts'
 import { type PiAcpSession, type TurnUsage } from './session.ts'
@@ -32,7 +32,6 @@ import {
   appendPiSessionTitle
 } from './pi-sessions.ts'
 import { deletePiSessionFiles } from './session-deletion.ts'
-import { piMessageToUpdates } from './translate/replay.ts'
 import { subagentDetailsFromResult, workflowDetailsFromResult } from './translate/tool-events.ts'
 import { promptToPiMessage, promptToSessionTitle } from './translate/prompt.ts'
 import { loadSlashCommands, parseCommandArgs, toAvailableCommands, type FileSlashCommand } from './slash-commands.ts'
@@ -108,41 +107,40 @@ function backgroundSnapshot(session: PiAcpSession | undefined) {
   return background.length ? { background } : {}
 }
 
-async function replayMessagesWithSubagents(
+async function restoreMessagesWithSubagents(
   session: PiAcpSession,
   messages: unknown[],
-  emit: (update: import('./events.ts').AgentEvent) => Promise<void>,
-  cwd: string,
-  seedIds?: boolean
-): Promise<void> {
-  if (seedIds) session.seedMessageIds(messages)
+  emit?: (update: AgentEvent) => Promise<void>
+): Promise<Set<string>> {
+  // Replaying allocates IDs as it walks the messages. A silent resume only seeds the counters.
+  session.seedMessageIds(emit ? [] : messages)
+  const replayed = new Set<string>()
+  const children = new Set<string>()
   for (const message of messages) {
-    const record = typeof message === 'object' && message !== null ? (message as Record<string, unknown>) : undefined
-    const details = subagentDetailsFromResult(record)
-    const workflowDetails = record?.role === 'toolResult' && record.toolName === 'Workflow'
-      ? workflowDetailsFromResult(record)
-      : null
-    const parentToolCallId = record?.role === 'toolResult' && typeof record.toolCallId === 'string'
-      ? record.toolCallId
-      : undefined
-    const childUpdates = details && parentToolCallId ? session.replaySubagent(parentToolCallId, record) : []
-    // Emit the initial subagent declaration before any parent tool update referencing the child.
-    let childOffset = 0
-    if (childUpdates[0]?.type === 'subagent') {
-      await emit(childUpdates[0])
-      childOffset = 1
+    const record = typeof message === 'object' && message !== null ? message as Record<string, unknown> : undefined
+    let childUpdates: AgentEvent[] = []
+    if (record?.role === 'toolResult' && typeof record.toolCallId === 'string' && record.toolCallId) {
+      // SendMessage also carries agentId, but it does not create another child transcript.
+      const agentId = record.toolName === 'Agent' && subagentDetailsFromResult(record)?.agentId
+      const runId = record.toolName === 'Workflow' && workflowDetailsFromResult(record)?.runId
+      if (agentId && !replayed.has(agentId)) {
+        replayed.add(agentId)
+        childUpdates = session.replaySubagent(record.toolCallId, record, !!emit)
+      } else if (runId && !replayed.has(runId)) {
+        replayed.add(runId)
+        childUpdates = session.replayWorkflow(record.toolCallId, record, !!emit)
+      }
     }
-    const updates = piMessageToUpdates(message, {
-      nextMessageId: item => session.messageIdForReplay(item),
-      richToolContent: result => session.richToolContent(result),
-      cwd
-    })
-    for (const update of updates) await emit(update)
-    for (let i = childOffset; i < childUpdates.length; i++) await emit(childUpdates[i]!)
-    if (workflowDetails && parentToolCallId && typeof session.replayWorkflow === 'function') {
-      for (const update of session.replayWorkflow(parentToolCallId, record)) await emit(update)
-    }
+    if (!emit) continue
+    for (const update of childUpdates) if (update.type === 'subagent') children.add(update.sessionId)
+    // Declare the child before emitting a tool update referencing it.
+    const first = childUpdates[0]
+    const declareFirst = first?.type === 'subagent' && record?.toolName === 'Agent'
+    if (declareFirst) await emit(first)
+    for (const update of session.replayMessage(message)) await emit(update)
+    for (let i = declareFirst ? 1 : 0; i < childUpdates.length; i++) await emit(childUpdates[i]!)
   }
+  return children
 }
 
 export class PiAcpAgent {
@@ -660,13 +658,7 @@ export class PiAcpAgent {
     // Replay full conversation history.
     const data = await proc.getMessages()
     const messages = piMessagesList(data)
-    session.seedMessageIds([])
-    await replayMessagesWithSubagents(
-      session,
-      messages,
-      update => this.conn.sessionUpdate({ sessionId: session.sessionId, update }),
-      params.cwd
-    )
+    await restoreMessagesWithSubagents(session, messages, update => this.conn.sessionUpdate({ sessionId: session.sessionId, update }))
 
     const response = {
       configOptions,
@@ -822,19 +814,19 @@ export class PiAcpAgent {
         session.beginReplay()
         try {
           const messages = piMessagesList(await session.proc.getMessages())
-          await replayMessagesWithSubagents(
-            session,
-            messages,
-            update => this.conn.sessionUpdate({ sessionId: session.sessionId, update }),
-            session.cwd,
-            true
-          )
-          await this.conn.sessionUpdate({ sessionId: session.sessionId, update: { type: 'replay_complete' } })
+          const emit = (update: AgentEvent) => this.conn.sessionUpdate({ sessionId: session.sessionId, update })
+          const children = await restoreMessagesWithSubagents(session, messages, emit)
+          for (const targetSessionId of children) await emit({ type: 'replay_complete', targetSessionId })
+          await emit({ type: 'replay_complete' })
         } finally {
           await session.endReplay()
         }
       } else if (!existing) {
-        session.seedMessageIds(piMessagesList(await session.proc.getMessages()))
+        await restoreMessagesWithSubagents(session, piMessagesList(await session.proc.getMessages()))
+      }
+      // Replayed capabilities and state are historical, not a current background declaration.
+      for (const update of session.backgroundDeclarations()) {
+        await this.conn.sessionUpdate({ sessionId: session.sessionId, update })
       }
       await this.conn.sessionUpdate({
         sessionId: session.sessionId,

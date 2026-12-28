@@ -12,6 +12,7 @@ import type { McpInjectionPlanner } from './mcp-descriptor.ts'
 import { maybeAuthRequiredError } from './auth-required.ts'
 import { expandSlashCommand, type FileSlashCommand } from './slash-commands.ts'
 import { toolResultToContent } from './translate/pi-tools.ts'
+import { piMessageToUpdates } from './translate/replay.ts'
 import { ToolCallProjector } from './translate/tool-events.ts'
 import { customMessageUpdates, piNoticeUpdate } from './translate/custom-messages.ts'
 import { handleExtensionUiRequest as translateExtensionUiRequest } from './extension-ui.ts'
@@ -179,7 +180,6 @@ export class PiAcpSession {
     this.conn = opts.conn
     this.fileCommands = opts.fileCommands ?? []
     this.initialTitlePending = opts.autoTitle ?? false
-    this.tools = new ToolCallProjector({ emit: update => this.emit(update), cwd: this.cwd })
     this.subagents = new SubagentBridge({
       parentSessionId: this.sessionId,
       parentSessionFile: opts.sessionFile ?? null,
@@ -197,6 +197,10 @@ export class PiAcpSession {
       }
     })
 
+    this.tools = new ToolCallProjector({
+      emit: update => this.emit(this.subagents.linkToolUpdate(update)),
+      cwd: this.cwd
+    })
     this.unsubscribe = this.proc.onEvent(ev => {
       if (!this.disposed) this.handlePiEvent(ev)
     })
@@ -477,12 +481,24 @@ export class PiAcpSession {
     return this.subagents.cancelSubagent(sessionId)
   }
 
-  replaySubagent(parentToolCallId: string, result: unknown): AgentEvent[] {
-    return this.subagents.replay(parentToolCallId, result)
+  backgroundDeclarations(): AgentEvent[] {
+    return this.subagents.backgroundDeclarations()
   }
 
-  replayWorkflow(parentToolCallId: string, result: unknown): AgentEvent[] {
-    return this.subagents.replayWorkflow(parentToolCallId, result)
+  replayMessage(message: unknown): AgentEvent[] {
+    return piMessageToUpdates(message, {
+      nextMessageId: item => this.messageIdForReplay(item),
+      richToolContent: result => toolResultToContent(result),
+      cwd: this.cwd
+    }).map(update => this.subagents.linkToolUpdate(update))
+  }
+
+  replaySubagent(parentToolCallId: string, result: unknown, includeHistory = true): AgentEvent[] {
+    return this.subagents.replay(parentToolCallId, result, includeHistory)
+  }
+
+  replayWorkflow(parentToolCallId: string, result: unknown, includeHistory = true): AgentEvent[] {
+    return this.subagents.replayWorkflow(parentToolCallId, result, includeHistory)
   }
 
   async endReplay(): Promise<void> {
@@ -597,10 +613,6 @@ export class PiAcpSession {
     } else {
       this.emitQueueState(false)
     }
-  }
-
-  richToolContent(result: unknown): ReturnType<typeof toolResultToContent> {
-    return toolResultToContent(result)
   }
 
   private startTurn(t: QueuedTurn): void {
@@ -887,7 +899,6 @@ export class PiAcpSession {
           this.backgroundWork()
         } else if (ev.toolName === 'Workflow' && callId && !ev.isError) {
           this.subagents.onWorkflowResult(callId, ev.result)
-          this.backgroundWork()
         } else if (ev.toolName === 'SendMessage' && callId && !ev.isError) {
           this.subagents.onSendMessage(callId, pending?.args, ev.result)
           this.backgroundWork()

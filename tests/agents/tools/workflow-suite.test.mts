@@ -60,7 +60,7 @@ test("Workflow scriptPath and disabled tool lists follow Pi's existing policy", 
 test("Workflow keeps its live agent across reload and TaskStop waits for cancellation", async (t) => {
  const fixture = await createSuiteFixture(t, { mode: "rpc" });
  await fixture.call({name:"Workflow",parameters:{script:header+'await agent("WAIT workflow");'}});
- const details = fixture.toolResults("Workflow").at(-1)!.details as {taskId:string};
+ const details = fixture.toolResults("Workflow").at(-1)!.details as {taskId:string; transcriptDir:string};
  await waitFor(()=>fixture.agentRequests.length===1,"live workflow agent");
  await fixture.session.reload();
  assert.match(await fixture.command("/workflows"), /./);
@@ -68,6 +68,10 @@ test("Workflow keeps its live agent across reload and TaskStop waits for cancell
  const stopped=fixture.toolResults("TaskStop").at(-1)!;
  assert.equal(stopped.isError,false);
  assert.equal((stopped.details as {confirmed:boolean}).confirmed,true);
+ const run = JSON.parse(readFileSync(join(details.transcriptDir, "run.json"), "utf8"));
+ const agent = JSON.parse(readFileSync(join(details.transcriptDir, "agents", `agent-${run.agents[0].agentId}.meta.json`), "utf8"));
+ assert.equal(agent.state, "stopped");
+ assert.equal(agent.cancelledByParent, undefined, "workflow abort is not session cancellation");
  assert.deepEqual(fixture.extensionErrors,[]);
 });
 

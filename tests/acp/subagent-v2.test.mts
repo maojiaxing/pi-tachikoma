@@ -1,9 +1,11 @@
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { translateUpdate as v1Update } from '../../src/acp/adapters/v1/wire.ts'
+import { translateUpdate } from '../../src/acp/adapters/v2/wire.ts'
 import { PiAcpAgent } from '../../src/acp/core/agent.ts'
 import type { AgentEvent } from '../../src/acp/core/events.ts'
 import { FakeAcpClient, FakePiRpcProcess } from './helpers/fakes.mts'
@@ -105,6 +107,216 @@ function createFixture(t: TestContext) {
     session
   }
 }
+
+function agentResult(f: ReturnType<typeof createFixture>, status = 'async_launched') {
+  return {
+    role: 'toolResult', toolName: 'Agent', toolCallId: 'launch', content: [],
+    details: { agentId: f.childAgentId, sessionFile: f.childFile, status }
+  }
+}
+
+test('SendMessage reattaches a finished child at its last offset and clears background on the second finish', async t => {
+  const f = createFixture(t)
+  appendFileSync(f.childFile, assistantMsg('first'))
+  f.setChildMeta('completed')
+  f.proc.emit({ type: 'tool_execution_end', toolName: 'Agent', toolCallId: 'launch', result: agentResult(f) })
+  await until(() => f.conn.updates.some(u => u.update.type === 'turn_state' && u.update.targetSessionId === f.childSessionId), 'first idle')
+  f.conn.updates.length = 0
+  f.setChildMeta('running', { runId: 'second' })
+  f.proc.emit({ type: 'tool_execution_start', toolName: 'SendMessage', toolCallId: 'send', args: { to: 'researcher', message: 'continue' } })
+  f.proc.emit({ type: 'tool_execution_end', toolName: 'SendMessage', toolCallId: 'send', result: { details: { agentId: f.childAgentId, resumed: true } } })
+  assert.deepEqual(f.session.backgroundWork(), [{ type: 'subagent', sessionId: f.childSessionId }])
+  appendFileSync(f.childFile, assistantMsg('second', 3))
+  f.setChildMeta('completed', { runId: 'second' })
+  await until(() => f.conn.updates.some(u => u.update.type === 'turn_state' && u.update.background?.length === 0), 'second idle')
+  assert.deepEqual(f.conn.updates.flatMap(({ update: u }) => u.type === 'agent_message_chunk' && u.content.type === 'text' ? [u.content.text] : []), ['second'])
+  assert.deepEqual(f.session.getSubagentInfo(f.childSessionId)?.state, { state: 'idle', stopReason: 'end_turn' })
+})
+
+test('a cancel racing natural completion targets only the requested run and does not rewrite its result', async t => {
+  const f = createFixture(t)
+  f.setChildMeta('running', { runId: 'first' })
+  f.proc.emit({ type: 'tool_execution_end', toolName: 'Agent', toolCallId: 'launch', result: agentResult(f) })
+  await f.agent.cancel({ sessionId: f.childSessionId })
+  const signal = JSON.parse(readFileSync(join(f.childDir, `agent-${f.childAgentId}.cancel`), 'utf8'))
+  assert.equal(signal.runId, 'first')
+  f.setChildMeta('completed', { runId: 'first' })
+  await until(() => !f.session.backgroundWork().length, 'natural completion')
+  assert.deepEqual(f.session.getSubagentInfo(f.childSessionId)?.state, { state: 'idle', stopReason: 'end_turn' })
+})
+
+test('a foreground child stopped by its parent reports cancelled, not a tool error', async t => {
+  const f = createFixture(t)
+  f.setChildMeta('running', { foreground: true })
+  f.proc.emit({ type: 'tool_execution_update', toolName: 'Agent', toolCallId: 'launch', partialResult: agentResult(f, 'running') })
+  await f.agent.cancel({ sessionId: f.session.sessionId })
+  f.setChildMeta('stopped', { foreground: true, cancelledByParent: true })
+  await until(() => !f.session.getSubagentInfo(f.childSessionId)?.live, 'cancelled child')
+  assert.deepEqual(f.session.getSubagentInfo(f.childSessionId)?.state, { state: 'idle', stopReason: 'cancelled' })
+})
+
+test('each full resume replays one child history for Agent plus SendMessage, then closes both replay streams', async t => {
+  const f = createFixture(t)
+  appendFileSync(f.childFile, assistantMsg('first') + assistantMsg('second', 3))
+  f.setChildMeta('completed')
+  f.proc.getMessages = async () => ({ messages: [agentResult(f), {
+    role: 'toolResult', toolName: 'SendMessage', toolCallId: 'send', content: [], details: { agentId: f.childAgentId, resumed: true }
+  }] })
+  for (let pass = 0; pass < 2; pass++) {
+    f.conn.updates.length = 0
+    await f.agent.resumeSession({ sessionId: f.session.sessionId, cwd: f.root, replayFrom: { type: 'start' } })
+    const events = f.conn.updates.map(item => item.update)
+    assert.equal(events[0]?.type, 'subagent')
+    assert.deepEqual(events.flatMap(u => u.type === 'agent_message_chunk' && u.content.type === 'text' ? [u.content.text] : []), ['first', 'second'])
+    assert.equal(events.filter(u => u.type === 'subagent' && u.stopReason === 'end_turn').length, 1)
+    const result = events.filter(u => u.type === 'session_message' && !u.targetSessionId && u.senderSessionId === f.childSessionId)
+    assert.equal(result.length, 1)
+    assert.deepEqual(result[0]?.type === 'session_message' && result[0].content, [{ type: 'text', text: 'second' }])
+    for (const [i, event] of events.entries()) {
+      if (event.type !== 'agent_message_chunk') continue
+      const reset = events[i - 1]
+      assert.ok(reset?.type === 'agent_message' && reset.messageId === event.messageId)
+      assert.deepEqual(reset.content, [])
+    }
+    assert.deepEqual(events.filter(u => u.type === 'replay_complete').map(u => u.targetSessionId), [f.childSessionId, undefined])
+    assert.equal(events.findLast(u => u.targetSessionId === f.childSessionId)?.type, 'replay_complete')
+  }
+})
+
+test('resume publishes current background capabilities after history and before the parent snapshot', async t => {
+  const f = createFixture(t)
+  f.proc.getMessages = async () => ({ messages: [agentResult(f)] })
+  for (const replayFrom of [{ type: 'start' }, undefined]) {
+    f.conn.updates.length = 0
+    await f.agent.resumeSession({ sessionId: f.session.sessionId, cwd: f.root, replayFrom })
+    const events = f.conn.updates.map(item => item.update)
+    if (replayFrom) assert.equal(events.at(-3)?.type, 'replay_complete')
+    else assert.equal(events.length, 2)
+    const current = events.at(-2)
+    assert.ok(current?.type === 'subagent' && current.state === 'running' && current.capabilities?.cancel)
+    assert.deepEqual(events.at(-1), { type: 'turn_state', state: 'idle', background: [{ type: 'subagent', sessionId: f.childSessionId }] })
+  }
+})
+
+function workflowFixture(t: TestContext) {
+  const f = createFixture(t)
+  const runId = '11111111-2222-3333-4444-555555555555'
+  const runDir = join(f.root, 'workflows', 'parent-pi-1', runId)
+  const directory = join(runDir, 'agents')
+  mkdirSync(directory, { recursive: true })
+  writeMeta(join(runDir, 'run.json'), { state: 'running' })
+  const worker = (id: string, sessionId: string, state = 'running') => {
+    const sessionFile = join(directory, `time_${sessionId}.jsonl`)
+    writeFileSync(sessionFile, line({ type: 'session', id: sessionId, cwd: f.root }) +
+      line({ type: 'message', message: { role: 'user', content: `task for ${id}` } }))
+    writeMeta(join(directory, `agent-${id}.meta.json`), {
+      id, directory, sessionFile, state, outputFile: join(directory, `agent-${id}.output.md`)
+    })
+  }
+  const result = { role: 'toolResult', toolName: 'Workflow', toolCallId: 'wf', details: { runId } }
+  const launch = () => f.proc.emit({ type: 'tool_execution_end', toolName: 'Workflow', toolCallId: 'wf', result })
+  return { ...f, worker, launch, result, directory, runDir }
+}
+
+test('Workflow dispatch pairs have distinct, replay-stable IDs for each agent', async t => {
+  const f = workflowFixture(t)
+  f.worker('11111111', 'worker-a')
+  f.worker('22222222', 'worker-b')
+  f.launch()
+  const dispatches = () => f.conn.updates.flatMap(({ update }) => update.type === 'session_message' ? [update] : [])
+  await until(() => dispatches().length === 4, 'both dispatch pairs')
+  const live = dispatches()
+  assert.equal(new Set(live.map(u => u.messageId)).size, 4)
+  for (const out of live.filter(u => !u.targetSessionId)) {
+    const incoming = live.find(u => u.messageId === out.recipientMessageId)
+    assert.equal(incoming?.senderMessageId, out.messageId)
+    assert.equal(incoming?.targetSessionId, out.recipientSessionId)
+  }
+  f.conn.updates.length = 0
+  f.proc.getMessages = async () => ({ messages: [f.result] })
+  await f.agent.resumeSession({ sessionId: f.session.sessionId, cwd: f.root, replayFrom: { type: 'start' } })
+  assert.deepEqual(dispatches(), live)
+})
+
+test('Workflow publishes one complete background snapshot per change, including A to B handoff', async t => {
+  const f = workflowFixture(t)
+  const snapshots = () => f.conn.updates.flatMap(({ update: u }) =>
+    u.type === 'turn_state' && !u.targetSessionId && u.background ? [u.background] : [])
+  f.worker('11111111', 'worker-a')
+  f.launch()
+  await until(() => f.conn.updates.some(({ update }) => update.type === 'session_message'), 'first worker')
+  f.worker('11111111', 'worker-a', 'completed')
+  f.worker('22222222', 'worker-b')
+  await until(() => f.conn.updates.some(({ update: u }) => u.type === 'subagent' && u.sessionId === 'worker-b'), 'next worker')
+  assert.deepEqual(f.session.backgroundWork(), [{ type: 'subagent', sessionId: 'worker-b' }])
+  assert.deepEqual(snapshots(), [[{ type: 'subagent', sessionId: 'worker-a' }], f.session.backgroundWork()])
+  f.worker('22222222', 'worker-b', 'completed')
+  writeMeta(join(f.runDir, 'run.json'), { state: 'completed' })
+  await until(() => snapshots().at(-1)?.length === 0, 'last worker finished')
+  assert.equal(snapshots().length, 3)
+})
+
+test('Workflow waits for a stable session ID and retires missing agents when the run fails', async t => {
+  const f = workflowFixture(t)
+  const { runDir, directory } = f
+  const metaFile = join(directory, 'agent-abcd1234.meta.json')
+  const info = { id: 'abcd1234', directory, outputFile: join(directory, 'agent-abcd1234.output.md') }
+  writeMeta(metaFile, { ...info, state: 'starting' })
+  f.launch()
+  assert.deepEqual(f.session.backgroundWork(), [])
+  writeMeta(metaFile, { ...info, state: 'running', sessionFile: join(directory, 'time_worker.jsonl') })
+  await until(() => f.session.getSubagentInfo('worker')?.live === true, 'real child session')
+  rmSync(metaFile)
+  writeMeta(join(runDir, 'run.json'), { state: 'failed' })
+  await until(() => f.conn.updates.some(u => u.update.type === 'turn_state' && u.update.background?.length === 0), 'workflow cleanup')
+  assert.ok(!f.conn.updates.some(u => u.update.type === 'subagent' && u.update.sessionId === info.id))
+  assert.equal(f.session.getSubagentInfo('worker')?.live, false)
+  assert.deepEqual(f.session.backgroundWork(), [])
+})
+
+function cardContents(f: ReturnType<typeof createFixture>, toolCallId: string) {
+  return f.conn.updates.flatMap(({ update }) => {
+    const wire = translateUpdate(update)
+    return wire?.sessionUpdate === 'tool_call_update' && wire.toolCallId === toolCallId && wire.content !== undefined ? [wire.content] : []
+  })
+}
+
+const agentCard = (text: string, sessionId: string) => [
+  { type: 'content', content: { type: 'text', text } }, { type: 'session', sessionId }
+]
+
+test('v2 Agent card replacements keep the body and declared session together live and on replay', async t => {
+  const f = createFixture(t)
+  const call = { toolName: 'Agent', toolCallId: 'launch' }
+  // Legacy results resolve the actual session ID from metadata, not the agent ID.
+  const result = (status: string, text: string) => ({
+    ...call, role: 'toolResult', details: { agentId: f.childAgentId, status }, content: [{ type: 'text', text }]
+  })
+  f.proc.emit({ type: 'tool_execution_update', ...call, partialResult: result('running', 'working') })
+  const done = result('completed', 'done')
+  f.setChildMeta('completed')
+  f.proc.emit({ type: 'tool_execution_end', ...call, result: done })
+  await until(() => f.conn.updates.some(({ update }) => update.type === 'tool_call_update' && update.status === 'completed'), 'Agent result')
+  assert.deepEqual(cardContents(f, call.toolCallId), [agentCard('working', f.childSessionId), agentCard('done', f.childSessionId)])
+
+  f.conn.updates.length = 0
+  f.proc.getMessages = async () => ({ messages: [done] })
+  await f.agent.resumeSession({ sessionId: f.session.sessionId, cwd: f.root, replayFrom: { type: 'start' } })
+  assert.deepEqual(cardContents(f, call.toolCallId), [agentCard('done', f.childSessionId)])
+})
+
+test('a late child session ID replaces the Agent card reference without losing the launch result', async t => {
+  const f = createFixture(t)
+  f.setChildMeta('starting', { sessionFile: undefined })
+  f.proc.emit({
+    type: 'tool_execution_end', toolName: 'Agent', toolCallId: 'launch',
+    result: { content: [{ type: 'text', text: 'launched' }], details: { agentId: f.childAgentId, status: 'async_launched' } }
+  })
+  await until(() => cardContents(f, 'launch').length === 1, 'launch card')
+  f.setChildMeta('running')
+  await until(() => cardContents(f, 'launch').length === 2, 'session assignment')
+  assert.deepEqual(cardContents(f, 'launch'), [agentCard('launched', f.childAgentId), agentCard('launched', f.childSessionId)])
+})
 
 test('emits full subagent_update fields, session_message pairs, targetSessionId routing, and background: [] on completion', async t => {
   const f = createFixture(t)
@@ -295,6 +507,17 @@ test('nested grandchild subagent and workflow subagent emit subagent_update on d
     'grandchild assistant message'
   )
 
+  // The Agent result may arrive after the grandchild has already been discovered on disk.
+  appendFileSync(f.childFile, line({ type: 'message', message: {
+    role: 'toolResult', toolName: 'Agent', toolCallId: 'nested', content: [{ type: 'text', text: 'grand answer' }],
+    details: { agentId: grandAgentId, status: 'completed' }
+  } }))
+  await until(() => cardContents(f, 'nested').length > 0, 'nested Agent card')
+  assert.deepEqual(cardContents(f, 'nested'), [agentCard('grand answer', grandSessionId)])
+  const nested = f.conn.updates.find(({ update }) => update.type === 'tool_call_update' && update.toolCallId === 'nested')!.update
+  assert.equal(nested.targetSessionId, f.childSessionId)
+  assert.deepEqual(v1Update(nested)?._meta, nested._meta)
+
   // Workflow subagent under workflows/<parentPiId>/<runId>/agents/
   const runId = '11111111-2222-3333-4444-555555555555'
   const wfRunDir = join(f.root, 'workflows', 'parent-pi-1', runId)
@@ -347,6 +570,20 @@ test('nested grandchild subagent and workflow subagent emit subagent_update on d
     () => f.conn.updates.some(u => u.update.type === 'agent_message_chunk' && u.update.targetSessionId === wfSessionId),
     'workflow subagent message'
   )
+
+  f.proc.getMessages = async () => ({ messages: [
+    { ...agentResult(f), toolCallId: 'call-parent' },
+    { role: 'toolResult', toolName: 'Workflow', toolCallId: 'call-wf', details: { runId } }
+  ] })
+  for (let pass = 0; pass < 2; pass++) {
+    f.conn.updates.length = 0
+    await f.agent.resumeSession({ sessionId: f.session.sessionId, cwd: f.root, replayFrom: { type: 'start' } })
+    const events = f.conn.updates.map(item => item.update)
+    const finished = events.filter(u => u.type === 'replay_complete').map(u => u.targetSessionId)
+    assert.deepEqual(finished, [f.childSessionId, grandSessionId, wfSessionId, undefined])
+    assert.deepEqual(cardContents(f, 'nested'), [agentCard('grand answer', grandSessionId)])
+    assert.equal(events.filter(u => u.type === 'agent_message_chunk' && u.targetSessionId === grandSessionId).length, 1)
+  }
 })
 
 test('v2 wire connection routes child updates to child sessionId while v1 keeps root sessionId + _meta', async t => {

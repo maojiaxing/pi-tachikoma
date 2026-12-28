@@ -196,6 +196,24 @@ test('v2 resume replays only from start, then marks replay complete and reports 
   await assert.rejects(agent.resumeSession({ sessionId: 'lifecycle', cwd: root, replayFrom: { type: 'cursor' } }), { code: -32602 })
 })
 
+test('cold resume tracks saved Agents for SendMessage without streaming old child output', async t => {
+  const { agent, root, conn, processes } = fixture(t)
+  const directory = join(root, 'subagents', 'lifecycle')
+  mkdirSync(directory, { recursive: true })
+  const sessionFile = join(directory, 'time_child.jsonl')
+  const details = { agentId: 'abcd1234', status: 'completed', sessionFile }
+  const old = JSON.stringify({ type: 'session', id: 'child', cwd: root }) + '\n' + JSON.stringify({ type: 'message', message: { role: 'assistant', timestamp: 1, content: [{ type: 'text', text: 'old' }] } }) + '\n'
+  writeFileSync(sessionFile, old)
+  t.mock.method(LifecycleProcess.prototype, 'getMessages', async () => ({ messages: [{ role: 'toolResult', toolName: 'Agent', toolCallId: 'launch', details }] }))
+  await agent.resumeSession({ sessionId: 'lifecycle', cwd: root })
+  assert.deepEqual(conn.updates.map(({ update }) => update.type), ['turn_state'])
+  writeFileSync(sessionFile, old + JSON.stringify({ type: 'message', message: { role: 'assistant', timestamp: 2, content: [{ type: 'text', text: 'new' }] } }) + '\n')
+  processes[0]!.emit({ type: 'tool_execution_end', toolName: 'SendMessage', toolCallId: 'send', result: { details: { agentId: details.agentId, resumed: true } } })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(await agent.sessionStatus({ sessionId: 'child' }), { status: 'open', state: { state: 'running' } })
+  assert.deepEqual(conn.updates.flatMap(({ update: u }) => u.type === 'agent_message_chunk' && u.content.type === 'text' ? [u.content.text] : []), ['new'])
+})
+
 test('session status and saved title do not restore a Pi process', async t => {
   const { agent, root, file, calls, conn } = fixture(t)
   assert.deepEqual(await agent.sessionStatus({ sessionId: 'lifecycle' }), { status: 'saved' })
