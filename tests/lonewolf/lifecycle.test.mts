@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
+import type { AgentSession, ExtensionAPI, ExtensionCommandContext, ExtensionCommandContextActions, SessionEntry } from "@earendil-works/pi-coding-agent";
 import lonewolfExtension from "../../extensions/lonewolf.ts";
 import { registerCommandAliases } from "../../src/commands/aliases.ts";
 import { registerLonewolf } from "../../src/lonewolf/register.ts";
@@ -253,7 +253,7 @@ test("incremental tool withdrawal preserves --tools/--agent restrictions and res
 	assert.equal(env.statuses.get("lonewolf"), undefined);
 });
 
-test("turn_end ignores aborted/error outcomes, steers when loop continues, and defers to agent_settled when idle", async (t) => {
+test("turn_end ignores aborted/error outcomes and commits the handoff alongside queued messages", async (t) => {
 	const cwd = makeWorkspace(t);
 	const env = createMockEnv(cwd);
 	t.after(() => clearLonewolfHudState(env.sessionId));
@@ -268,11 +268,13 @@ test("turn_end ignores aborted/error outcomes, steers when loop continues, and d
 	assert.equal(env.sentUserMessages.length, 0);
 	assert.equal(getLonewolfHudState(env.sessionId)?.turnCount, 0);
 
-	// Completed turn with queued/pending messages steers immediately
+	// Boundary entries commit before Pi drains queued messages, without another input hook.
 	env.pendingMessages = true;
-	await env.emit("turn_end", { type: "turn_end", outcome: "completed", toolResults: [], context: { pendingMessages: [{ role: "user" }] } });
-	assert.equal(env.sentUserMessages.length, 1);
-	assert.deepEqual(env.sentUserMessages[0].options, { deliverAs: "steer" });
+	const boundary = await env.emit("turn_end", { type: "turn_end", outcome: "completed", toolResults: [], context: { pendingMessages: [{ role: "user" }] } });
+	assert.equal(boundary.continue, true);
+	assert.equal(boundary.entries[0].type, "custom_message");
+	assert.match(boundary.entries[0].content, /^\[LONEWOLF HANDOFF TRIGGERED\]/);
+	assert.equal(env.sentUserMessages.length, 0);
 	assert.ok(env.activeTools.includes(WRITE_HANDOFF_TOOL_NAME));
 
 	// In handoff_required: read/grep/find/ls/write_handoff allowed; edit/write/bash/codemode blocked
@@ -283,16 +285,16 @@ test("turn_end ignores aborted/error outcomes, steers when loop continues, and d
 
 	// User abort on agent_settled pauses without auto-retry
 	await env.emit("agent_settled", { type: "agent_settled", aborted: true });
-	assert.equal(env.sentUserMessages.length, 1);
+	assert.equal(env.sentUserMessages.length, 0);
 	assert.ok(env.notifications.some((n) => /paused after abort/i.test(n.message)));
 
 	// Settling without calling write_handoff retries up to maxHandoffRetries (2), then stops
 	await env.emit("agent_settled", { type: "agent_settled", aborted: false });
+	assert.equal(env.sentUserMessages.length, 1);
+	await env.emit("agent_settled", { type: "agent_settled", aborted: false });
 	assert.equal(env.sentUserMessages.length, 2);
 	await env.emit("agent_settled", { type: "agent_settled", aborted: false });
-	assert.equal(env.sentUserMessages.length, 3);
-	await env.emit("agent_settled", { type: "agent_settled", aborted: false });
-	assert.equal(env.sentUserMessages.length, 3, "retry fuse must stop after maxHandoffRetries");
+	assert.equal(env.sentUserMessages.length, 2, "retry fuse must stop after maxHandoffRetries");
 	assert.ok(env.notifications.some((n) => /Auto-retry stopped/i.test(n.message)));
 
 	// Execute write_handoff -> transitions to handoff_ready -> blocks ALL tools -> semi-auto prefills editor
@@ -315,6 +317,14 @@ test("turn_end ignores aborted/error outcomes, steers when loop continues, and d
 	assert.equal((await env.emit("tool_call", { type: "tool_call", toolName: WRITE_HANDOFF_TOOL_NAME, input: {} }))?.block, true);
 	await env.emit("agent_settled", { type: "agent_settled", aborted: false });
 	assert.equal(env.editorText, "/lonewolf next");
+	const checkpoint = env.branchEntries.at(-1);
+	await env.runCommand("handoff different focus");
+	assert.match(env.notifications.at(-1)!.message, /already ready.*lonewolf next/);
+	assert.equal(env.branchEntries.at(-1), checkpoint);
+	assert.equal(env.sentUserMessages.length, 2);
+	await env.emit("agent_settled", { aborted: true });
+	await env.emit("session_start", { reason: "reload" });
+	assert.equal(getLonewolfHudState(env.sessionId)?.phase, "handoff_ready");
 
 	await env.emit("session_shutdown", { type: "session_shutdown", reason: "quit" });
 });
@@ -358,7 +368,7 @@ test("session_before_compact handles manual, threshold, and overflow correctly",
 	await env.emit("agent_settled", { type: "agent_settled", aborted: false });
 	assert.equal(env.sentUserMessages.length, 1);
 
-	// Streaming threshold compaction immediately steers with user handoff message
+	// Compaction can happen after Pi has already taken a queued message for this request.
 	await env.runCommand("off");
 	await env.runCommand("on compact-stream-test");
 	env.idle = false;
@@ -369,8 +379,22 @@ test("session_before_compact handles manual, threshold, and overflow correctly",
 		signal: new AbortController().signal,
 	});
 	assert.deepEqual(streamThreshRes, { cancel: true });
-	assert.equal(env.sentUserMessages.length, 2);
-	assert.deepEqual(env.sentUserMessages[1].options, { deliverAs: "steer" });
+	const messages = [{ role: "user", content: "already queued" }];
+	await env.emit("context", { messages });
+	await env.emit("context", { messages });
+	assert.equal(messages.length, 2);
+	assert.match(messages[1].content, /^\[LONEWOLF HANDOFF TRIGGERED\]/);
+	assert.equal(env.sentUserMessages.length, 1);
+	assert.equal(await env.emit("session_before_compact", { reason: "manual" }), undefined);
+	assert.deepEqual(await env.emit("session_before_compact", { reason: "overflow", branchEntries: [] }), { cancel: true });
+	const ready = restoreState(env.branchEntries, DEFAULT_CONFIG)!;
+	assert.equal(ready.phase, "handoff_ready");
+	assert.match(readFileSync(ready.lastHandoffPath!, "utf8"), /EMERGENCY OVERFLOW FALLBACK/);
+	assert.equal(await env.emit("session_before_compact", { reason: "manual" }), undefined);
+	for (const reason of ["threshold", "overflow"]) {
+		assert.deepEqual(await env.emit("session_before_compact", { reason, branchEntries: [] }), { cancel: true });
+		assert.deepEqual(restoreState(env.branchEntries, DEFAULT_CONFIG), ready);
+	}
 	env.idle = true;
 
 	// Reset and test overflow emergency handoff
@@ -401,10 +425,20 @@ test("session_before_compact handles manual, threshold, and overflow correctly",
 	await env.emit("session_shutdown", { type: "session_shutdown", reason: "quit" });
 });
 
-function replaceSession(from: MockEnv, to: MockEnv) {
-	return async () => {
+function recordKickoff(env: MockEnv, content: string) {
+	env.branchEntries.push({
+		type: "message", id: "kickoff", parentId: env.branchEntries.at(-1)?.id ?? null, timestamp: new Date().toISOString(),
+		message: { role: "user", content: [{ type: "text", text: content }], timestamp: Date.now() },
+	});
+}
+
+function replaceSession(from: MockEnv, to: MockEnv, unrelated?: MockEnv) {
+	return async (options?: any) => {
 		await from.emit("session_shutdown", { reason: "new", targetSessionFile: to.sessionFile });
+		await options?.setup?.(to.ctx.sessionManager);
+		await unrelated?.emit("session_start", { reason: "new", previousSessionFile: "unrelated.jsonl" });
 		await to.emit("session_start", { reason: "new", previousSessionFile: from.sessionFile });
+		await options?.withSession?.({ ...to.ctx, async sendUserMessage(content: string) { recordKickoff(to, content); } });
 		return { cancelled: false };
 	};
 }
@@ -434,8 +468,15 @@ test("/clear carries only active Lonewolf settings into an independent chain, un
 	await plain.emit("session_start", { reason: "new" });
 	assert.equal(getLonewolfHudState(plain.sessionId), undefined);
 
-	previous.newSessionBehavior = replaceSession(previous, fresh);
+	previous.model = { provider: "openai", id: "alternate" };
+	fresh.thinkingLevel = plain.thinkingLevel = "low";
+	previous.newSessionBehavior = replaceSession(previous, fresh, plain);
 	await clear(previous);
+	assert.equal(getLonewolfHudState(plain.sessionId), undefined);
+	assert.equal(plain.model?.provider, "anthropic");
+	assert.equal(plain.thinkingLevel, "low");
+	assert.deepEqual(fresh.model, previous.model);
+	assert.equal(fresh.thinkingLevel, previous.thinkingLevel);
 	const next = restoreState(fresh.branchEntries, DEFAULT_CONFIG);
 	assert.ok(next?.enabled);
 	assert.equal(next.phase, "running");
@@ -490,15 +531,24 @@ test("/clear leaves an existing handoff pending and starts in the new workspace 
 });
 
 test("fresh chain setup releases the lock and restores tools if the checkpoint fails", async (t) => {
-	const env = createMockEnv(makeWorkspace(t));
+	const env = createMockEnv(makeWorkspace(t), { activeTools: ["Agent", "read", "Workflow", "edit"] });
 	registerLonewolf(env.pi);
 	const activeTools = [...env.activeTools];
-	t.mock.method(env.pi, "appendEntry", () => { throw new Error("checkpoint failed"); }, { times: 1 });
-	await assert.rejects(env.runCommand("on"), /checkpoint failed/);
+	const append = t.mock.method(env.pi, "appendEntry", () => { throw new Error("checkpoint failed"); });
+	for (const command of ["on", "handoff first focus"]) {
+		await assert.rejects(env.runCommand(command), /checkpoint failed/);
+		assert.equal(await env.emit("tool_call", { toolName: "edit", input: {} }), undefined);
+		assert.equal(env.sentUserMessages.length, 0);
+	}
 	const root = getHandoffRoot(env.cwd);
 	for (const chainId of listAllChainDirs(root)) assert.equal(readChainLock(root, chainId), undefined);
 	assert.deepEqual(env.activeTools, activeTools);
 	assert.equal(getLonewolfHudState(env.sessionId), undefined);
+	append.mock.restore();
+	await env.runCommand("handoff retry focus");
+	assert.equal(getLonewolfHudState(env.sessionId)?.phase, "handoff_required");
+	assert.match(String(env.sentUserMessages[0].content), /Requested Next-Session Focus: retry focus/);
+	await env.runCommand("off");
 });
 
 test("reload and resume recover only completed branch turns, preserving the latest config and handoff phase", async (t) => {
@@ -578,7 +628,15 @@ test("a busy lock suspends activation without overwriting the session, then relo
 	t.after(() => clearLonewolfHudState(env.sessionId));
 	registerLonewolf(env.pi);
 	await env.runCommand("on busy");
-	await env.emit("turn_end", { outcome: "completed", toolResults: [] });
+	const chat = async (id: string) => {
+		await env.emit("turn_start", {});
+		env.branchEntries.push({
+			type: "message", id, parentId: env.branchEntries.at(-1)?.id ?? null, timestamp: new Date().toISOString(),
+			message: { role: "assistant", stopReason: "stop" } as any,
+		});
+		await env.emit("turn_end", { outcome: "completed", messageEntryId: id, toolResults: [] });
+	};
+	await chat("one");
 	const chainId = getLonewolfHudState(env.sessionId)!.chainId;
 	await env.emit("session_shutdown", { reason: "resume" });
 	const saved = env.branchEntries.length;
@@ -587,10 +645,18 @@ test("a busy lock suspends activation without overwriting the session, then relo
 	assert.equal(getLonewolfHudState(env.sessionId), undefined);
 	assert.equal(env.branchEntries.length, saved);
 	assert.equal(readChainLock(root, chainId)?.pid, process.ppid);
+	await chat("paused");
+	await env.emit("session_start", { reason: "reload" });
+	await chat("still-paused");
 	assert.ok(releaseChainLock(root, chainId, process.ppid));
 	await env.emit("session_start", { reason: "reload" });
 	assert.equal(getLonewolfHudState(env.sessionId)?.turnCount, 1);
 	assert.equal(readChainLock(root, chainId)?.sessionId, env.sessionId);
+	await env.emit("session_start", { reason: "reload" });
+	assert.equal(getLonewolfHudState(env.sessionId)?.turnCount, 1);
+	await chat("two");
+	await env.emit("session_start", { reason: "reload" });
+	assert.equal(getLonewolfHudState(env.sessionId)?.turnCount, 2);
 	const other = createMockEnv(cwd);
 	other.branchEntries.push(...env.branchEntries);
 	registerLonewolf(other.pi);
@@ -601,6 +667,23 @@ test("a busy lock suspends activation without overwriting the session, then relo
 	await other.emit("session_start", { reason: "resume" });
 	assert.equal(getLonewolfHudState(other.sessionId), undefined, "metadata also guards an unlocked chain");
 	assert.equal(readChainLock(root, chainId), undefined);
+});
+
+test("clean --all cannot resurrect a completed segment via an earlier running branch", async (t) => {
+	const env = createMockEnv(makeWorkspace(t));
+	registerLonewolf(env.pi);
+	await env.runCommand("on history");
+	const { chainId } = getLonewolfHudState(env.sessionId)!;
+	const root = getHandoffRoot(env.cwd);
+	const tip = env.branchEntries.length;
+	await env.runCommand("off");
+	await env.runCommand("clean --all");
+	assert.equal(readChainMeta(root, chainId), undefined);
+	env.branchEntries.length = tip;
+	await env.emit("session_tree", {});
+	assert.equal(getLonewolfHudState(env.sessionId), undefined);
+	assert.deepEqual(listAllChainDirs(root), []);
+	assert.match(env.notifications.at(-1)!.message, /lonewolf on/);
 });
 
 test("cancelled or failed resume keeps the original lock and returns the target to the pending list", async (t) => {
@@ -624,16 +707,17 @@ test("cancelled or failed resume keeps the original lock and returns the target 
 		assert.equal(readChainLock(root, original)?.sessionId, env.sessionId);
 		assert.deepEqual(listPendingChains(root).map(item => item.chainId), [target]);
 	}
-	const next = createMockEnv(cwd);
-	registerLonewolf(next.pi);
-	t.after(() => clearLonewolfHudState(next.sessionId));
-	env.newSessionBehavior = async (options) => {
-		await env.emit("session_shutdown", { reason: "new" });
-		await next.emit("session_start", { reason: "new" });
-		await options.withSession({ ...next.ctx, async sendUserMessage() {} });
-		return { cancelled: false };
-	};
+	const next = createMockEnv(cwd, { sessionFile: undefined });
+	const unrelated = createMockEnv(cwd, { sessionFile: undefined });
+	for (const session of [next, unrelated]) {
+		registerLonewolf(session.pi);
+		t.after(() => clearLonewolfHudState(session.sessionId));
+	}
+	env.newSessionBehavior = replaceSession(env, next, unrelated);
 	await env.runCommand("resume");
+	assert.equal(getLonewolfHudState(unrelated.sessionId), undefined);
+	assert.equal(unrelated.branchEntries.length, 0);
+	assert.equal(next.branchEntries.at(-1)?.id, "kickoff");
 	assert.equal(readChainLock(root, original), undefined);
 	assert.equal(readChainLock(root, target)?.sessionId, next.sessionId);
 	assert.equal(getLonewolfHudState(next.sessionId)?.turnCount, 0);
@@ -690,12 +774,13 @@ test("cross-session handoff preserves lock across newSession, restores model/thi
 		assert.ok(readChainLock(root, chainId), "active.lock must survive same-chain newSession shutdown");
 
 		// 2. New instance runs session_start (reason: "new") -> claims pending handoff
+		await opts.setup(env2.ctx.sessionManager);
 		await env2.emit("session_start", { type: "session_start", reason: "new" });
 
 		// 3. withSession runs on replacementCtx
 		await opts.withSession({
 			...env2.ctx,
-			async sendUserMessage(content: string) { kickoffReceived = content; },
+			async sendUserMessage(content: string) { kickoffReceived = content; recordKickoff(env2, content); },
 		});
 		return { cancelled: false };
 	};
@@ -740,6 +825,7 @@ test("cross-session handoff preserves lock across newSession, restores model/thi
 	registerLonewolf(env3.pi);
 	env2.newSessionBehavior = async (opts) => {
 		await env2.emit("session_shutdown", { type: "session_shutdown", reason: "new" });
+		await opts.setup(env3.ctx.sessionManager);
 		await env3.emit("session_start", { type: "session_start", reason: "new" });
 		await opts.withSession({
 			...env3.ctx,
@@ -813,7 +899,7 @@ test("fork resets lonewolf to idle, session_tree restores branch state, and in-p
 	assert.ok(existsSync(join(root, "chains")));
 });
 
-test("real Pi SDK delivers handoff user message on the immediate next turn for mid-run compaction threshold and async input hooks", async (t) => {
+for (const trigger of ["compaction", "turn_end"]) test(`Pi SDK: ${trigger} delivers the handoff on the next request despite slow input and queued messages`, async (t) => {
 	const harness = createTestHarness();
 	const prevAgentDir = process.env.PI_CODING_AGENT_DIR;
 	const prevOffline = process.env.PI_OFFLINE;
@@ -832,7 +918,7 @@ test("real Pi SDK delivers handoff user message on the immediate next turn for m
 	const ai: typeof import("@earendil-works/pi-ai") = await import(harness.moduleUrl("@earendil-works/pi-ai"));
 
 	let turnIdx = 0;
-	const seenLastUsers: string[] = [];
+	const seenUsers: string[][] = [];
 	const settingsManager = sdk.SettingsManager.inMemory({
 		compaction: { enabled: true, reserveTokens: 5000, keepRecentTokens: 10 },
 		retry: { enabled: false },
@@ -840,12 +926,12 @@ test("real Pi SDK delivers handoff user message on the immediate next turn for m
 		defaultProjectTrust: "never",
 	});
 	const lonewolfEntry = harness.copyExtension("lonewolf.ts", "lonewolf.ts");
-	const services = await sdk.createAgentSessionServices({
+	const createServices = () => sdk.createAgentSessionServices({
 		cwd: harness.directory,
 		agentDir: process.env.PI_CODING_AGENT_DIR,
 		settingsManager,
 		resourceLoaderOptions: {
-			additionalExtensionPaths: [fileURLToPath(lonewolfEntry)],
+			additionalExtensionPaths: [fileURLToPath(lonewolfEntry), fileURLToPath(new URL("command-aliases.ts", lonewolfEntry))],
 			noExtensions: true,
 			noSkills: true,
 			noPromptTemplates: true,
@@ -853,9 +939,12 @@ test("real Pi SDK delivers handoff user message on the immediate next turn for m
 			noContextFiles: true,
 			extensionFactories: [
 				(api) => {
-					// Simulate an async input handler to ensure steer queuing never races getSteeringMessages().
-					api.on("input", async () => {
-						await new Promise((resolve) => setTimeout(resolve, 5));
+					api.on("turn_end", () => {
+						if (turnIdx === 2) api.sendMessage({ customType: "queued", content: "already queued", display: false }, { deliverAs: "steer" });
+					});
+					api.on("input", async event => {
+						if (trigger === "compaction" && event.text.startsWith("[LONEWOLF CONTINUATION")) return { action: "handled" };
+						await new Promise((resolve) => setTimeout(resolve, 120));
 						return { action: "continue" };
 					});
 					api.registerProvider("lw-sdk-test", {
@@ -878,9 +967,9 @@ test("real Pi SDK delivers handoff user message on the immediate next turn for m
 							const userTexts = context.messages
 								.filter((m) => m.role === "user")
 								.map((m) => (typeof m.content === "string" ? m.content : m.content.map((p) => (p.type === "text" ? p.text : "")).join("")));
-							seenLastUsers.push(userTexts.at(-1) ?? "");
+							seenUsers.push(userTexts);
 							const stream = ai.createAssistantMessageEventStream();
-							if (turnIdx === 1) {
+							if (turnIdx === 1 || turnIdx > 4) {
 								stream.push({
 									type: "done",
 									reason: "stop",
@@ -896,7 +985,7 @@ test("real Pi SDK delivers handoff user message on the immediate next turn for m
 									},
 								});
 							} else if (turnIdx === 2) {
-								// 16050 > 15000 compaction threshold, < 20000 maxTokens: triggers mid-run session_before_compact
+								// 16050 crosses Pi's compaction threshold. A 14000 hard limit fires at turn_end first.
 								stream.push({
 									type: "done",
 									reason: "toolUse",
@@ -966,18 +1055,23 @@ test("real Pi SDK delivers handoff user message on the immediate next turn for m
 		},
 	});
 
-	const { session } = await sdk.createAgentSessionFromServices({
-		services,
-		sessionManager: sdk.SessionManager.inMemory(harness.directory),
-	});
-	t.after(() => session.dispose());
+	const runtime = await sdk.createAgentSessionRuntime(async options => {
+		const services = await createServices();
+		const result = await sdk.createAgentSessionFromServices({ ...options, services });
+		return { ...result, services, diagnostics: services.diagnostics };
+	}, { cwd: harness.directory, agentDir: process.env.PI_CODING_AGENT_DIR, sessionManager: sdk.SessionManager.inMemory(harness.directory) });
+	t.after(() => runtime.dispose());
 	const errors: unknown[] = [];
-	await session.bindExtensions({
+	const bind = (session: AgentSession) => session.bindExtensions({
 		mode: "print",
 		onError: (err) => errors.push(err),
+		commandContextActions: { newSession: options => runtime.newSession(options) } as ExtensionCommandContextActions,
 	});
+	runtime.setRebindSession(bind);
+	const session = runtime.session;
+	await bind(session);
 
-	await session.prompt("/lonewolf on --max-tokens 20000 --auto-switch off");
+	await session.prompt(`/lonewolf on --max-tokens ${trigger === "compaction" ? 20000 : 14000} --auto-switch off`);
 	await session.prompt("turn 1 " + "x".repeat(200));
 	await session.waitForIdle();
 	await session.reload();
@@ -986,7 +1080,36 @@ test("real Pi SDK delivers handoff user message on the immediate next turn for m
 	await session.waitForIdle();
 
 	assert.deepEqual(errors, []);
-	assert.equal(seenLastUsers.length, 4, "no extra compaction LLM calls should occur");
-	assert.match(seenLastUsers[2], /^\[LONEWOLF HANDOFF TRIGGERED\]/, "turn 3 must immediately receive the steered user handoff message");
-	assert.equal(seenLastUsers.some((text) => text.startsWith("<conversation>")), false, "threshold compaction must stay cancelled during handoff_required");
+	assert.equal(seenUsers.length, 4, "no extra compaction LLM calls should occur");
+	assert.ok(seenUsers[2].includes("already queued"));
+	const prompts = seenUsers[2].filter(text => text.startsWith("[LONEWOLF HANDOFF TRIGGERED]"));
+	assert.equal(prompts.length, 1);
+	assert.match(prompts[0], trigger === "compaction" ? /compaction intercepted/ : /hard limit reached/);
+	assert.equal(seenUsers.flat().some(text => text.startsWith("<conversation>")), false);
+
+	const root = getHandoffRoot(harness.directory);
+	const { chainId } = getLonewolfHudState(session.sessionManager.getSessionId())!;
+	const pending = readChainMeta(root, chainId);
+	assert.equal(pending?.status, "pending");
+	await session.prompt("/lonewolf next");
+	assert.notEqual(runtime.session, session);
+	const target = runtime.session.sessionManager;
+	if (trigger === "turn_end") {
+		assert.match(seenUsers[4].at(-1)!, /^\[LONEWOLF CONTINUATION/);
+		assert.equal(getLonewolfHudState(target.getSessionId())?.chainIndex, 2);
+		assert.equal(readChainMeta(root, chainId)?.activeSessionId, target.getSessionId());
+		await runtime.session.prompt("/clear");
+		const fresh = getLonewolfHudState(runtime.session.sessionManager.getSessionId());
+		assert.equal(fresh?.maxTokens, 14000);
+		assert.notEqual(fresh?.chainId, chainId);
+		assert.deepEqual(errors, []);
+		return;
+	}
+	// A handled input resolves sendUserMessage but does not append a user entry.
+	assert.equal(target.getBranch().some(entry => entry.type === "message"), false);
+	assert.equal(restoreState(target.getBranch(), DEFAULT_CONFIG)?.phase, "idle");
+	assert.equal(getLonewolfHudState(target.getSessionId()), undefined);
+	assert.deepEqual(readChainMeta(root, chainId), pending);
+	assert.deepEqual(listPendingChains(root).map(item => item.chainId), [chainId]);
+	assert.deepEqual(errors, []);
 });

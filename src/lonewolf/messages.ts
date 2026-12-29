@@ -110,6 +110,7 @@ export const COMMAND_TEXT = {
 		focus
 			? `Manual handoff started for chain "${chainId}" (focus: ${focus}).`
 			: `Manual handoff started for chain "${chainId}".`,
+	handoffAlreadyReady: "A handoff is already ready. Run /lonewolf next to continue or /lonewolf off to end the chain.",
 	noActiveHandoff: (chainId?: string): string =>
 		chainId
 			? `No handoff document has been written yet for chain "${chainId}". Run /lonewolf handoff first.`
@@ -139,7 +140,8 @@ export const LIFECYCLE_TEXT = {
 	lockLostFallback: (chainId: string, pid: number): string =>
 		`Lonewolf chain "${chainId}" is locked by another live process (PID ${pid}). Run /reload after the lock is released to restore it.`,
 	staleSession: (chainId: string): string =>
-		`This session no longer owns an active segment of lonewolf chain "${chainId}". Lonewolf remains disabled.`,
+		`This session no longer owns an active segment of lonewolf chain "${chainId}". Run /lonewolf on to start a new chain.`,
+	kickoffNotRecorded: "The kickoff message was not recorded on the replacement session branch",
 	kickoffFailedFallback: (handoffPath: string, errorMessage: string): string =>
 		`Failed to start the next lonewolf session turn (${errorMessage}). Chain status reverted to pending. Handoff file: ${handoffPath}. Fix the issue and run /lonewolf resume.`,
 	hardTokenLimitReason: (tokens: number, maxTokens: number): string =>
@@ -162,7 +164,7 @@ export const LIFECYCLE_TEXT = {
 	softTokenWarn: (tokens: number, maxTokens: number): string =>
 		`Lonewolf: context usage reached ${tokens}/${maxTokens} tokens; handoff will trigger at ${maxTokens}.`,
 	abortedDuringHandoff: (phase: string): string =>
-		`Lonewolf handoff paused after abort (phase: ${phase}). Run /lonewolf handoff, /lonewolf next, or /lonewolf off to proceed.`,
+		`Lonewolf handoff paused after abort (phase: ${phase}). Run /lonewolf ${phase === "handoff_ready" ? "next" : "handoff"} or /lonewolf off to proceed.`,
 	handoffRetryExhausted: (maxRetries: number): string =>
 		`Lonewolf: model did not call write_handoff after ${maxRetries} retry attempt(s). Auto-retry stopped; run /lonewolf handoff or /lonewolf off.`,
 	maxChainsReached: (chainIndex: number, maxChains: number, chainId: string): string =>

@@ -199,7 +199,9 @@ export function claimRestoredChain(
 	state: LonewolfState,
 ): AcquireLockResult | { ok: false; stale: true } {
 	const { chainId, chainIndex, phase, lastHandoffPath } = state;
-	if (!chainId || !validateChainId(chainId)) return { ok: false, stale: true };
+	if (!chainId || !validateChainId(chainId) || !existsSync(getChainDir(root, chainId))) {
+		return { ok: false, stale: true };
+	}
 	const lock = readChainLock(root, chainId);
 	if (lock?.pid === process.pid && lock.sessionId !== sessionId) return { ok: false, stale: true };
 	const result = acquireChainLock(root, chainId, sessionId);
@@ -208,18 +210,20 @@ export function claimRestoredChain(
 	// Validate after taking the lock: a concurrent handoff may have advanced the chain.
 	const meta = readChainMeta(root, chainId);
 	const ready = phase === "handoff_ready";
+	// Legacy active metadata names the handoff that started the *next* segment.
+	const legacyHandoff = meta?.status === "active" && !meta.activeSessionId && meta.handoffPath;
 	if (
-		meta?.status === "completed" ||
-		(meta && meta.chainIndex > chainIndex) ||
-		(meta?.activeSessionId && meta.activeSessionId !== sessionId) ||
-		ready !== (meta?.status === "pending") ||
-		(ready && (!lastHandoffPath || meta?.handoffPath !== lastHandoffPath || !existsSync(lastHandoffPath)))
+		!meta || meta.status === "completed" || meta.chainIndex > chainIndex ||
+		(meta.activeSessionId && meta.activeSessionId !== sessionId) ||
+		(legacyHandoff && (lastHandoffPath !== legacyHandoff || chainIndex !== meta.chainIndex + 1)) ||
+		ready !== (meta.status === "pending") ||
+		(ready && (chainIndex !== meta.chainIndex || !lastHandoffPath || meta.handoffPath !== lastHandoffPath || !existsSync(lastHandoffPath)))
 	) {
 		releaseChainLock(root, chainId);
 		return { ok: false, stale: true };
 	}
 	// Older handoffs left active metadata at the previous segment until the next handoff.
-	if (meta?.status === "active" && sessionId && (!meta.activeSessionId || meta.chainIndex < chainIndex)) {
+	if (meta.status === "active" && sessionId && (!meta.activeSessionId || meta.chainIndex < chainIndex)) {
 		try {
 			writeChainMeta(root, chainId, { ...meta, activeSessionId: sessionId, chainIndex, updatedAt: new Date().toISOString() });
 		} catch (error) {

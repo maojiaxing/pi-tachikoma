@@ -69,6 +69,7 @@ test("/clear creates a new session without using the old UI after a successful r
 	assert.ok(clear);
 	let newSessions = 0;
 	const context = {
+		sessionManager: {},
 		async newSession() { newSessions++; return { cancelled: false }; },
 		get ui() { throw new Error("old session UI is stale after replacement"); },
 	} as unknown as ExtensionCommandContext;
@@ -82,6 +83,7 @@ test("/clear preserves cancellation feedback", async (testContext) => {
 	assert.ok(clear);
 	const notifications: Array<{ text: string; level: string }> = [];
 	await clear.handler("", {
+		sessionManager: {},
 		async newSession() { return { cancelled: true }; },
 		ui: { notify(text: string, level: string) { notifications.push({ text, level }); } },
 	} as unknown as ExtensionCommandContext);
@@ -94,6 +96,7 @@ test("/clear preserves model and thinking level across session replacement", asy
 		const commands = new Map<string, { handler: (args: string, ctx: ExtensionCommandContext) => Promise<void> }>();
 		const startHandlers: SessionStartHandler[] = [];
 		const events: string[] = [];
+		const sessionManager = {};
 		let model = initialModel;
 		let thinkingLevel = initialThinking;
 		const pi = {
@@ -112,11 +115,13 @@ test("/clear preserves model and thinking level across session replacement", asy
 		registerCommandAliases(pi);
 		return {
 			commands,
+			sessionManager,
 			events,
 			get model() { return model; },
 			get thinkingLevel() { return thinkingLevel; },
 			async emitStart(reason: string, registryModels: Array<{ provider: string; id: string }> = []) {
 				const ctx = {
+					sessionManager,
 					get model() { return model; },
 					modelRegistry: { find: (p: string, id: string) => registryModels.find((m) => m.provider === p && m.id === id) },
 				} as unknown as ExtensionContext;
@@ -134,7 +139,9 @@ test("/clear preserves model and thinking level across session replacement", asy
 	assert.ok(clear);
 	await clear.handler("", {
 		model: previous.model,
-		async newSession() {
+		sessionManager: previous.sessionManager,
+		async newSession({ setup }: { setup: (manager: object) => Promise<void> }) {
+			await setup(replacement.sessionManager);
 			await replacement.emitStart("new", [prevModel, defaultModel]);
 			return { cancelled: false };
 		},
@@ -148,6 +155,7 @@ test("/clear preserves model and thinking level across session replacement", asy
 	const untouched = makeSession(defaultModel, "medium");
 	await clear.handler("", {
 		model: prevModel,
+		sessionManager: previous.sessionManager,
 		async newSession() { return { cancelled: true }; },
 		ui: { notify() {} },
 	} as unknown as ExtensionCommandContext);

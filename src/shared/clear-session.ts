@@ -1,12 +1,12 @@
-/** /clear spans two extension runtimes. The command owns the snapshot until newSession returns. */
+/** Pi passes the same manager to newSession.setup and the replacement's session_start. */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 export interface ClearSnapshot {
-	readonly sourceSessionId?: string;
 	readonly model?: ExtensionContext["model"];
 	readonly thinkingLevel?: ReturnType<ExtensionAPI["getThinkingLevel"]>;
 	lonewolfConfig?: unknown;
 }
 
-export const PENDING_CLEAR_KEY = Symbol.for("pi-tachikoma:pending-clear-state");
-export const clearGlobals = globalThis as typeof globalThis & { [PENDING_CLEAR_KEY]?: ClearSnapshot };
+const key = Symbol.for("pi-tachikoma:pending-clears");
+const shared = globalThis as typeof globalThis & { [key]?: WeakMap<ExtensionContext["sessionManager"], ClearSnapshot> };
+export const pendingClears = shared[key] ??= new WeakMap<ExtensionContext["sessionManager"], ClearSnapshot>();

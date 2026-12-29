@@ -89,6 +89,23 @@ test("O_EXCL lock prevents duplicate claim by live PID, allows re-entry by same 
 	assert.equal(readChainLock(root, chainId), undefined);
 });
 
+test("a legacy handoff belongs only to the branch that started the following segment", (t) => {
+	const root = makeTempRoot(t);
+	const chainId = "legacy-handoff";
+	const handoffPath = join(getChainDir(root, chainId), "handoff-001.md");
+	writeChainMeta(root, chainId, { status: "active", handoffPath, chainIndex: 1, config: DEFAULT_CONFIG, updatedAt: new Date().toISOString() });
+	writeFileSync(handoffPath, "handoff");
+	const state = { ...createIdleState(), enabled: true, phase: "running" as const, chainId, chainIndex: 1 };
+	for (const branch of [state, { ...state, chainIndex: 2, lastHandoffPath: "other" }, { ...state, chainIndex: 3, lastHandoffPath: handoffPath }]) {
+		assert.deepEqual(claimRestoredChain(root, "historical", branch), { ok: false, stale: true });
+		assert.equal(readChainMeta(root, chainId)?.activeSessionId, undefined);
+		assert.equal(readChainLock(root, chainId), undefined);
+	}
+	assert.ok(claimRestoredChain(root, "current", { ...state, chainIndex: 2, lastHandoffPath: handoffPath }).ok);
+	assert.equal(readChainMeta(root, chainId)?.activeSessionId, "current");
+	assert.equal(readChainMeta(root, chainId)?.chainIndex, 2);
+});
+
 test("only a current active session can upgrade legacy chain metadata", (t) => {
 	const root = makeTempRoot(t);
 	const chainId = "legacy-1111";

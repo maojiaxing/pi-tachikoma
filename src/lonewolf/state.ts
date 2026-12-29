@@ -5,6 +5,7 @@ import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-wor
 import { clearLonewolfHudState, setLonewolfHudState, type LonewolfHudSnapshot } from "../shared/lonewolf-hud.ts";
 
 export const LONEWOLF_STATE_ENTRY_TYPE = "pi-tachikoma:lonewolf-state";
+export const LONEWOLF_PAUSE_ENTRY_TYPE = "pi-tachikoma:lonewolf-pause";
 export const WRITE_HANDOFF_TOOL_NAME = "write_handoff";
 
 export const BUILTIN_MULTI_AGENT_TOOLS = [
@@ -288,6 +289,7 @@ function restoreTurns(entries: readonly SessionEntry[], tip: number, latest: Rec
 
 	for (let i = start + 1; i < entries.length; i++) {
 		const entry = entries[i];
+		if (entry.type === "custom" && entry.customType === LONEWOLF_PAUSE_ENTRY_TYPE) running = false;
 		if (isSnapshot(entry)) running = entry.data.phase === "running";
 		if (!running || entry.type !== "message" || entry.message.role !== "assistant") continue;
 		const reason = entry.message.stopReason;
@@ -302,15 +304,18 @@ function restoreTurns(entries: readonly SessionEntry[], tip: number, latest: Rec
 export function restoreState(
 	branchEntries: readonly SessionEntry[],
 	fallbackConfig: LonewolfConfig,
-): LonewolfState | undefined {
+): (LonewolfState & { countingPaused?: true }) | undefined {
+	let countingPaused = false;
 	for (let i = branchEntries.length - 1; i >= 0; i--) {
 		const entry = branchEntries[i];
+		if (entry.type === "custom" && entry.customType === LONEWOLF_PAUSE_ENTRY_TYPE) countingPaused = true;
 		if (!isSnapshot(entry)) continue;
 		const data = entry.data;
 		const withdrawn = Array.isArray(data.withdrawnTools)
 			? data.withdrawnTools.filter((item): item is string => typeof item === "string" && item.length > 0)
 			: [];
 		return {
+			...(countingPaused ? { countingPaused } : {}),
 			enabled: data.enabled,
 			phase: data.phase,
 			...(typeof data.chainId === "string" && data.chainId.length > 0 ? { chainId: data.chainId } : {}),

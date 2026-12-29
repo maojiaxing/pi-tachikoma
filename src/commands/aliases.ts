@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { clearGlobals, PENDING_CLEAR_KEY, type ClearSnapshot } from "../shared/clear-session.ts";
+import { pendingClears, type ClearSnapshot } from "../shared/clear-session.ts";
 
 // Claude Code's own farewells for /exit.
 const FAREWELLS = ["Goodbye!", "See ya!", "Bye!", "Catch you later!"];
@@ -7,7 +7,7 @@ const FAREWELLS = ["Goodbye!", "See ya!", "Bye!", "Catch you later!"];
 export function registerCommandAliases(pi: ExtensionAPI): void {
 	pi.on("session_start", async (event, ctx) => {
 		if (event.reason !== "new") return;
-		const pending = clearGlobals[PENDING_CLEAR_KEY];
+		const pending = pendingClears.get(ctx.sessionManager);
 		if (!pending) return;
 
 		if (pending.model && (ctx.model?.provider !== pending.model.provider || ctx.model?.id !== pending.model.id)) {
@@ -26,18 +26,22 @@ export function registerCommandAliases(pi: ExtensionAPI): void {
 		handler: async (_args, ctx) => {
 			let thinkingLevel: ClearSnapshot["thinkingLevel"];
 			try { thinkingLevel = pi.getThinkingLevel(); } catch { /* Unbound or older host. */ }
-			const snapshot: ClearSnapshot = {
-				sourceSessionId: ctx.sessionManager?.getSessionId?.(),
-				model: ctx.model,
-				thinkingLevel,
-			};
-			clearGlobals[PENDING_CLEAR_KEY] = snapshot;
+			const snapshot: ClearSnapshot = { model: ctx.model, thinkingLevel };
+			let manager = ctx.sessionManager;
+			// The source's shutdown hook supplies the active Lonewolf settings before setup runs.
+			pendingClears.set(manager, snapshot);
 			try {
-				const result = await ctx.newSession();
+				const result = await ctx.newSession({
+					async setup(target) {
+						pendingClears.delete(manager);
+						manager = target;
+						pendingClears.set(manager, snapshot);
+					},
+				});
 				// A successful replacement invalidates ctx; only a cancelled switch may use its UI.
 				if (result.cancelled) ctx.ui.notify("New session cancelled", "info");
 			} finally {
-				if (clearGlobals[PENDING_CLEAR_KEY] === snapshot) delete clearGlobals[PENDING_CLEAR_KEY];
+				pendingClears.delete(manager);
 			}
 		},
 	});
