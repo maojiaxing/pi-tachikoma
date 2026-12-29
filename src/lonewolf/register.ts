@@ -91,7 +91,7 @@ const SUBCOMMANDS = [
 ] as const;
 
 const ON_FLAGS = [
-	{ flag: "--max-tokens", description: "Hard context token limit (default 150000)" },
+	{ flag: "--max-tokens", description: "Hard context token limit (default 190000)" },
 	{ flag: "--max-turns", description: "Soft turn limit (default 70)" },
 	{ flag: "--min-handoff-tokens", description: "Min context tokens for turn handoff (default 120000)" },
 	{ flag: "--auto-switch", description: "Auto-switch on handoff ready (on|off)" },

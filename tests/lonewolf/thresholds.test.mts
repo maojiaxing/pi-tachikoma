@@ -59,13 +59,14 @@ test("tokens === null never triggers handoff and warns once at maxTurns", () => 
 test("soft token warning triggers at maxTokens * softWarnRatio before maxTurns", () => {
 	const state = createIdleState(DEFAULT_CONFIG);
 	state.turnCount = 10;
-	assert.deepEqual(evaluateThresholds(state, 134_999), { kind: "none" });
-	assert.deepEqual(evaluateThresholds(state, 135_000), { kind: "soft_token_warn", alreadyWarned: false });
+	assert.deepEqual(evaluateThresholds(state, 170_999), { kind: "none" });
+	assert.deepEqual(evaluateThresholds(state, 171_000), { kind: "soft_token_warn", alreadyWarned: false });
 	state.softWarned = true;
-	assert.deepEqual(evaluateThresholds(state, 140_000), { kind: "soft_token_warn", alreadyWarned: true });
+	assert.deepEqual(evaluateThresholds(state, 180_000), { kind: "soft_token_warn", alreadyWarned: true });
 });
 
 test("resolveMinHandoffTokens converges to 80% when maxTokens is lowered without explicit minHandoffTokens", () => {
+	assert.equal(resolveMinHandoffTokens(190_000, undefined, 120_000), 120_000);
 	assert.equal(resolveMinHandoffTokens(150_000, undefined, 120_000), 120_000);
 	assert.equal(resolveMinHandoffTokens(100_000, undefined, 120_000), 80_000);
 	assert.equal(resolveMinHandoffTokens(200_000, undefined, 120_000), 120_000);

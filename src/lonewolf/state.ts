@@ -49,7 +49,7 @@ export interface LonewolfConfig {
 }
 
 export const DEFAULT_CONFIG: LonewolfConfig = {
-	maxTokens: 150_000,
+	maxTokens: 190_000,
 	softWarnRatio: 0.9,
 	maxTurns: 70,
 	minHandoffTokens: 120_000,

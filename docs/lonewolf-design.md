@@ -11,7 +11,7 @@
 ## 1. 核心设计原则
 
 * **单兵作战（No Subagents）**：开启独狼模式后，从 **Tool Loadout 撤回**（`pi.setActiveTools()` + `event.systemPromptOptions.selectedTools`）、**System Prompt 约束段**（`event.systemPromptOptions.sections.pi_tachikoma_lonewolf`）与 **`tool_call` 硬拦截**三层限制 `pi-tachikoma` 自身及第三方多 Agent 工具（`Agent`、`Workflow`、`SendMessage` 等），并拦截 `bash` / `powershell` 递归拉起子 `pi` 进程。
-* **非对称阈值控制**：上下文达到 `150,000 tokens` 为**硬控上限**，无论轮次多少均强制交接；`70` 轮为**软控阈值**，需结合最小交接上下文门槛（默认 `120,000 tokens`）共同触发交接，避免轻量任务因高频工具调用反复冷启动。
+* **非对称阈值控制**：上下文达到 `190,000 tokens` 为**硬控上限**，无论轮次多少均强制交接；`70` 轮为**软控阈值**，需结合最小交接上下文门槛（默认 `120,000 tokens`）共同触发交接，避免轻量任务因高频工具调用反复冷启动。
 * **模拟用户输入驱动交接**：触发交接时通过 `pi.sendUserMessage()` 模拟正常用户输入发送指令（流式运行态使用 `deliverAs: "steer"` 插队转向），获得更稳定的模型遵从度与清晰的会话记录。
 * **契约式轻量交接**：交接文档定位为“运输中的临时契约”，遵循 **OS 临时目录存放、只引用不复制、强制脱敏、区分事实与假设、记录已否决方案、按下一棒焦点裁剪** 六项要点。
 * **按 `chainId` 隔离防冲突**：不使用全局单指针文件；每条任务链拥有独立目录，配合 `O_EXCL` 长周期进程锁（`active.lock`）、PID 存活检测与仓库共享的原子写入（`writeFileAtomic`）及短事务文件锁（`withFileLock`），避免多终端覆盖与重复认领。
@@ -144,19 +144,19 @@ $TMPDIR/pi-lonewolf/<repoHash>/
 
 ### 4.1 非对称阈值判定矩阵（`evaluateThresholds`）
 
-默认参数：`maxTokens = 150_000`（硬控上限）、`softWarnRatio = 0.9`（约 `135,000` 软预警）、`maxTurns = 70`（轮次软阈值）、`minHandoffTokens = 120_000`（最小交接上下文门槛）。
+默认参数：`maxTokens = 190_000`（硬控上限）、`softWarnRatio = 0.9`（约 `171,000` 软预警）、`maxTurns = 70`（轮次软阈值）、`minHandoffTokens = 120_000`（最小交接上下文门槛）。
 
 判定按以下优先级自上而下执行：
 
 | 优先级 | 轮次条件 | 上下文 Token 条件 | 判定动作 (`ThresholdOutcome`) | 系统行为 |
 | :---: | :--- | :--- | :--- | :--- |
-| **1** | 任意 | `tokens !== null && tokens >= maxTokens`（`150k`） | `handoff`（硬控） | 立即切入 `handoff_required`，锁定写与命令工具，激活 `write_handoff`，以 `steer` 模拟用户输入触发交接。 |
+| **1** | 任意 | `tokens !== null && tokens >= maxTokens`（`190k`） | `handoff`（硬控） | 立即切入 `handoff_required`，锁定写与命令工具，激活 `write_handoff`，以 `steer` 模拟用户输入触发交接。 |
 | **2** | `turnCount >= maxTurns`（`70`） | `tokens !== null && tokens >= minHandoffTokens`（`120k`）且 `< maxTokens` | `handoff`（组合触发） | 切入 `handoff_required`，强制编写交接文档。 |
-| **3** | `turnCount >= maxTurns`（`70`） | `tokens === null` 或 `tokens < minHandoffTokens`（`120k`） | `soft_turn_warn` | **不锁工具、不交接**；仅在 `turnWarned === false` 时通知一次并置 `turnWarned = true`，不向模型注入多余消息；HUD 显示 `wait 120k`；继续运行直至达到 `120k` 或 `150k`。 |
-| **4** | `turnCount < maxTurns`（`70`） | `tokens !== null && tokens >= maxTokens * softWarnRatio`（`135k`）且 `< maxTokens` | `soft_token_warn` | 仅在 `softWarned === false` 时通知一次并置 `softWarned = true`，不锁工具。 |
+| **3** | `turnCount >= maxTurns`（`70`） | `tokens === null` 或 `tokens < minHandoffTokens`（`120k`） | `soft_turn_warn` | **不锁工具、不交接**；仅在 `turnWarned === false` 时通知一次并置 `turnWarned = true`，不向模型注入多余消息；HUD 显示 `wait 120k`；继续运行直至达到 `120k` 或 `190k`。 |
+| **4** | `turnCount < maxTurns`（`70`） | `tokens !== null && tokens >= maxTokens * softWarnRatio`（`171k`）且 `< maxTokens` | `soft_token_warn` | 仅在 `softWarned === false` 时通知一次并置 `softWarned = true`，不锁工具。 |
 | **5** | 其他情况 | 低于软预警线或为 `null` | `none` | 正常递增轮次并刷新 HUD。 |
 
-> **关键边界**：若 `turnCount` 已超过 `70` 轮，某轮上下文从 `100k` 增长至 `122k`，会在该轮 `turn_end` 直接命中优先级 2 触发交接，无需等待 `135k` 或 `150k`。
+> **关键边界**：若 `turnCount` 已超过 `70` 轮，某轮上下文从 `100k` 增长至 `122k`，会在该轮 `turn_end` 直接命中优先级 2 触发交接，无需等待 `171k` 或 `190k`。
 
 ### 4.2 四态有限状态机
 
@@ -277,7 +277,7 @@ $TMPDIR/pi-lonewolf/<repoHash>/
    *(当 `usage` 为空/未知时，省略 `• usage` 部分，最后逐级回退至状态短标签 → `LONEWOLF #2` → `LONEWOLF`；当 `model` 为空时自动跳过仅含 `model` 的冗余级。)*
 
 4. **原生 Footer 兼容兜底**：
-   `syncHudAndStatus()` 在更新 `lonewolf-hud.ts` 的同时，仍调用 `ctx.ui.setStatus("lonewolf", text)`（同样使用全称 `LONEWOLF`，如 `LONEWOLF [fix-auth-a1b2] #2 | 42/70t | 112k/150k`，`idle` 时传 `undefined` 清除）。若用户在设置中排除了 `extensions/context-meter.ts` 与 `extensions/footer.ts`，Pi 原生 Footer 仍可展示该状态。
+   `syncHudAndStatus()` 在更新 `lonewolf-hud.ts` 的同时，仍调用 `ctx.ui.setStatus("lonewolf", text)`（同样使用全称 `LONEWOLF`，如 `LONEWOLF [fix-auth-a1b2] #2 | 42/70t | 112k/190k`，`idle` 时传 `undefined` 清除）。若用户在设置中排除了 `extensions/context-meter.ts` 与 `extensions/footer.ts`，Pi 原生 Footer 仍可展示该状态。
 
 ---
 
@@ -288,7 +288,7 @@ $TMPDIR/pi-lonewolf/<repoHash>/
 | 导出对象 / 函数 | 覆盖范围 |
 | :--- | :--- |
 | **`COMMAND_TEXT`** | `/lonewolf` 命令描述、用法与非法参数提示、启停/原地更新通知、状态摘要、多链选择提示、非 TUI 提示、锁冲突提示、worktree 预警、已有后台任务预警、清理结果汇总。 |
-| **`LIFECYCLE_TEXT`** | 未续接链启动提醒、`/fork` 自动关闭提示、`withSession` 续接失败回退提示、150k 硬上限与 70 轮/120k 组合触发原因、`threshold` 压缩拦截原因、`overflow` 应急交接提示、轮次与上下文软提醒、用户 `Esc` 中断提示、重试上限熔断、`maxChains` 熔断、任务完成、半自动按回车提示。 |
+| **`LIFECYCLE_TEXT`** | 未续接链启动提醒、`/fork` 自动关闭提示、`withSession` 续接失败回退提示、190k 硬上限与 70 轮/120k 组合触发原因、`threshold` 压缩拦截原因、`overflow` 应急交接提示、轮次与上下文软提醒、用户 `Esc` 中断提示、重试上限熔断、`maxChains` 熔断、任务完成、半自动按回车提示。 |
 | **`GUARD_TEXT`** | `before_agent_start` 系统约束、多 Agent 工具拦截原因、`bash`/`powershell` 嵌套 `pi` 拦截原因、`handoff_required` 与 `handoff_ready` 拦截原因。 |
 | **`HANDOFF_TOOL_TEXT`** | `write_handoff` 工具的 `label`、`description`、各参数 `description` 及写入完成后的返回文本。 |
 | **`buildHandoffUserPrompt()`** | 模拟用户发起的英文交接指令（含原因、可选 `focus` 与 5 条编写铁律）。 |
@@ -401,8 +401,8 @@ $TMPDIR/pi-lonewolf/<repoHash>/
 export type Phase = "idle" | "running" | "handoff_required" | "handoff_ready";
 
 export interface LonewolfConfig {
-	maxTokens: number;              // 上下文硬控上限，默认 150_000
-	softWarnRatio: number;          // 上下文软预警比例，默认 0.9（即 135k）
+	maxTokens: number;              // 上下文硬控上限，默认 190_000
+	softWarnRatio: number;          // 上下文软预警比例，默认 0.9（即 171k）
 	maxTurns: number;               // 对话轮次软阈值，默认 70
 	minHandoffTokens: number;       // 轮次触发交接的最小上下文门槛，默认 120_000
 	maxChains: number;              // 最大连续接力次数熔断上限，默认 8
@@ -415,7 +415,7 @@ export interface LonewolfConfig {
 }
 
 export const DEFAULT_CONFIG: LonewolfConfig = {
-	maxTokens: 150_000,
+	maxTokens: 190_000,
 	softWarnRatio: 0.9,
 	maxTurns: 70,
 	minHandoffTokens: 120_000,
