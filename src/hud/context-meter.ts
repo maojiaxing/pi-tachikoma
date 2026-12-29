@@ -330,7 +330,7 @@ function stateKey(
 	const usagePart = usage ? `${usage.tokens ?? "?"}|${usage.contextWindow}|${usage.percent ?? "?"}` : "none";
 	const modelPart = model ? `${model.id}|${model.reasoning ? "1" : "0"}|${thinkingLevel ?? ""}` : "none";
 	const lonewolfPart = lonewolf
-		? `${lonewolf.phase}|${lonewolf.chainId}|${lonewolf.chainIndex}|${lonewolf.turnCount}|${lonewolf.maxTurns}|${lonewolf.minHandoffTokens}|${lonewolf.maxTokens}|${lonewolf.waitingForMinTokens ? "1" : "0"}`
+		? `${lonewolf.phase}|${lonewolf.enhancement ?? ""}|${lonewolf.chainId}|${lonewolf.chainIndex}|${lonewolf.turnCount}|${lonewolf.maxTurns}|${lonewolf.minHandoffTokens}|${lonewolf.maxTokens}|${lonewolf.waitingForMinTokens ? "1" : "0"}`
 		: "none";
 	return `${usagePart}#${modelPart}#${lonewolfPart}`;
 }
