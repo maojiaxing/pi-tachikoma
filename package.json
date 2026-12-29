@@ -40,6 +40,7 @@
       "./extensions/context-meter.ts",
       "./extensions/footer.ts",
       "./extensions/agents.ts",
+      "./extensions/lonewolf.ts",
       "./extensions/command-aliases.ts",
       "./extensions/transcript.ts",
       "./extensions/spinner.ts"

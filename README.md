@@ -153,6 +153,26 @@ Enable Teams with `PI_TACHIKOMA_AGENT_TEAMS=1` or `tachikoma.agents.teams: true`
 
 For development from a checkout, install dependencies with `npm ci` (the test suite also uses the Pi peers). `acorn` and `ajv` are loaded only when script parsing/schema validation is needed.
 
+### Lonewolf mode (single-session automated handoff)
+
+`extensions/lonewolf.ts` keeps long-running, high-complexity tasks inside a single main session—blocking multi-agent delegation (`Agent`, `Workflow`, `SendMessage`, task-board tools, and nested `pi -p`/`--print`/`--headless`/`run` commands) while monitoring context and turn thresholds to trigger structured handoffs into fresh sessions.
+
+| Command | Behavior |
+| --- | --- |
+| `/lonewolf on [name] [--max-tokens N] [--max-turns N] [--min-handoff-tokens N] [--auto-switch on\|off]` | Enable lonewolf mode with an isolated per-chain ID (or update thresholds in place while `running`) |
+| `/lonewolf off` | Disable lonewolf mode, mark the chain completed, release its lock, and restore only lonewolf-withdrawn tools |
+| `/lonewolf status` | Show current phase, chain ID/index, turn count, context usage, and last handoff path (default when no subcommand is given) |
+| `/lonewolf handoff [focus]` | Enter `handoff_required` immediately and prompt the model to call `write_handoff` |
+| `/lonewolf next` | Wait for idle if needed, start a linked replacement session, and kick off from the latest handoff |
+| `/lonewolf resume [chainId]` | Claim and resume an unlocked `pending` handoff chain for this repository (interactive selector in TUI when multiple exist) |
+| `/lonewolf clean [--all]` | Clean archived handoffs of non-pending unlocked chains; `--all` removes all unlocked chain directories while preserving live locked chains |
+
+- **Asymmetric thresholds**: Context reaching `maxTokens` (default `150,000`) always triggers handoff immediately; reaching `maxTurns` (default `70`) waits until context reaches `minHandoffTokens` (default `120,000`) before handing off so lightweight tool-heavy runs do not cold-start unnecessarily.
+- **HUD integration**: Active lonewolf chains appear on the input box's top border alongside the context meter with the full `LONEWOLF` label, segmented colors, and narrow-terminal fallback (`setStatus("lonewolf", ...)` remains populated for Pi's native footer if `context-meter` is excluded).
+- **Isolated temporary storage & locks**: Handoffs are written atomically under `$TMPDIR/pi-lonewolf/<repoHash>/chains/<chainId>/` with `O_EXCL` PID locks, secret redaction, Write-Before-Archive rotation, and emergency fallback handoffs on context overflow—keeping the repository working tree clean.
+
+Configure defaults in `settings.json` under `tachikoma.lonewolf` (all 11 fields: `maxTokens`, `softWarnRatio`, `maxTurns`, `minHandoffTokens`, `maxChains`, `maxHandoffRetries`, `autoSwitch`, `keepLast`, `retentionDays`, `disallowSubagents`, `blockedSubagentTools`, where `blockedSubagentTools` appends to built-in blocks) or override via environment variables (`PI_TACHIKOMA_LONEWOLF_MAX_TOKENS`, `PI_TACHIKOMA_LONEWOLF_MAX_TURNS`, `PI_TACHIKOMA_LONEWOLF_MIN_HANDOFF_TOKENS`, `PI_TACHIKOMA_LONEWOLF_MAX_CHAINS`, `PI_TACHIKOMA_LONEWOLF_AUTO_SWITCH`, `PI_TACHIKOMA_LONEWOLF_DISALLOW_SUBAGENTS`). Priority: CLI arguments > environment variables > `tachikoma.lonewolf` > defaults.
+
 ## ACP server
 
 With the package installed, configure your ACP client to launch `pi --mode rpc --acp`. See the [ACP guide](docs/acp.md). It negotiates ACP v1 or experimental v2; the [migration design](docs/acp-server-design.md) records protocol coverage and remaining platform checks.

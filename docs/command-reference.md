@@ -19,6 +19,7 @@
 | `/exit-worktree` | 无静态同名 slash，参照 `ExitWorktree`：`Exited worktree. Your work is preserved at PATH …`、`Exited and removed worktree at PATH.` | 当前 context 明确通知删除或保留路径。修改或新提交始终保留，不提供 `discard_changes` | 256992967、256994083、256995098 |
 | `/clear` | 同名，别名 `reset/new`；`Start a new session with empty context; previous session stays on disk (resumable with /resume)` | `/new` 的别名，通过 `newSession()` 切换；成功后不调用旧 context 通知 | 250170779 |
 | `/exit` | 同名，别名 `quit`；`Goodbye!`、`See ya!`、`Bye!`、`Catch you later!` | 随机采用四句 farewell，通知失败仍通过公开 `shutdown()` 正常关闭 | 250685836、282305362 |
+| `/lonewolf` | `pi-tachikoma` 原生命令（非 Claude Code 参照） | 单会话独狼模式与自动交接入口：`on [name] [--max-tokens N] [--max-turns N] [--min-handoff-tokens N] [--auto-switch on\|off]`、`off`、`status`（默认）、`handoff [focus]`、`next`、`resume [chainId]`、`clean [--all]`；支持子命令/参数/pending 链补全，状态接入输入框上边框 `LONEWOLF` HUD 与 `setStatus("lonewolf", ...)` 兜底 | — |
 
 本包通过 `/workflow-authoring` 加载编写参考；用户目录和受信项目中的工作流根据脚本的 `meta.name` 注册为命令，不预置研究命令。
 

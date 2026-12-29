@@ -80,7 +80,158 @@ try {
 	handlers.get("session_shutdown")?.({}, ctx);
 	assert.equal(timers.active.size, 0);
 	assert.doesNotMatch(custom.render(80)[0], /%/);
-	console.log("PASS: plain/busy/idle borders, real render, widths 1–160, scrolling, unknown/zero usage, stale context, reload and shutdown");
+
+	// Lonewolf HUD integration: segmented colors, full LONEWOLF label, 4-state width degradation (1-160), cleanup.
+	const { setLonewolfHudState, clearLonewolfHudState, LONEWOLF_HUD_EVENT } = await import("../../src/shared/lonewolf-hud.ts");
+	const eventListeners = new Map<string, Set<(data: unknown) => void>>();
+	const eventsBus = {
+		on(channel: string, handler: (data: unknown) => void) {
+			let set = eventListeners.get(channel);
+			if (!set) { set = new Set(); eventListeners.set(channel, set); }
+			set.add(handler);
+			return () => { set?.delete(handler); };
+		},
+		emit(channel: string, data: unknown) {
+			for (const listener of eventListeners.get(channel) ?? []) listener(data);
+		},
+	};
+	const styledCalls: Array<{ text: string; fg?: string }> = [];
+	const coloredTheme = {
+		style(text: string, opts?: { fg?: string }) {
+			styledCalls.push({ text, fg: opts?.fg });
+			return text;
+		},
+		fg(_color: string, text: string) { return text; },
+	};
+	const lwHandlers = new Map<string, Function>();
+	const lwPi = {
+		on(event: string, callback: Function) { lwHandlers.set(event, callback); },
+		appendEntry() {},
+		events: eventsBus,
+		getThinkingLevel: () => "high",
+	};
+	let lwUsage: any = { tokens: 112000, contextWindow: 200000, percent: 56 };
+	const lwCtx = {
+		hasUI: true,
+		mode: "tui",
+		model: { id: "deepseek-v4-pro", reasoning: true },
+		sessionManager: { getSessionId: () => "lw-session-1" },
+		ui: { get theme() { return coloredTheme; }, notify() {} },
+		getContextUsage: () => lwUsage,
+	};
+	reloaded(lwPi);
+	lwHandlers.get("session_start")!({}, lwCtx);
+
+	// 1. running (normal) -> accent prefix, usage retains green/success
+	styledCalls.length = 0;
+	setLonewolfHudState("lw-session-1", {
+		phase: "running",
+		chainId: "fix-auth-a1b2",
+		chainIndex: 2,
+		turnCount: 42,
+		maxTurns: 70,
+		minHandoffTokens: 120000,
+		maxTokens: 150000,
+		waitingForMinTokens: false,
+	}, eventsBus);
+	const runningWide = editor.renderTopBorder(140, 0);
+	assert.match(runningWide, /LONEWOLF \[fix-auth-a1b2\] #2 42\/70t • deepseek-v4-pro \(high\) • 112k \(56%\)/);
+	assert.doesNotMatch(runningWide, /\bLW\b/, "HUD must use full LONEWOLF label, never LW");
+	assert.ok(styledCalls.some((c) => c.text.includes("LONEWOLF") && c.fg === "accent"), "running prefix uses accent");
+	assert.ok(styledCalls.some((c) => c.text.includes("112k (56%)") && c.fg === "success"), "usage keeps independent meter color");
+
+	// 2. running (waiting for minHandoffTokens) -> warning prefix
+	styledCalls.length = 0;
+	setLonewolfHudState("lw-session-1", {
+		phase: "running",
+		chainId: "fix-auth-a1b2",
+		chainIndex: 2,
+		turnCount: 74,
+		maxTurns: 70,
+		minHandoffTokens: 120000,
+		maxTokens: 150000,
+		waitingForMinTokens: true,
+	}, eventsBus);
+	const waitingWide = editor.renderTopBorder(150, 0);
+	assert.match(waitingWide, /LONEWOLF \[fix-auth-a1b2\] #2 74\/70t \(wait 120k\) • deepseek-v4-pro \(high\) • 112k \(56%\)/);
+	assert.ok(styledCalls.some((c) => c.text.includes("wait 120k") && c.fg === "warning"), "waiting prefix uses warning");
+	// Narrow width degrades cleanly from full -> short -> usage
+	const waitingNarrow = editor.renderTopBorder(45, 0);
+	assert.equal(visibleWidth(waitingNarrow), 45);
+	assert.match(waitingNarrow, /LONEWOLF #2/);
+
+	// 3. handoff_required -> warning prefix
+	styledCalls.length = 0;
+	setLonewolfHudState("lw-session-1", {
+		phase: "handoff_required",
+		chainId: "fix-auth-a1b2",
+		chainIndex: 2,
+		turnCount: 74,
+		maxTurns: 70,
+		minHandoffTokens: 120000,
+		maxTokens: 150000,
+		waitingForMinTokens: false,
+	}, eventsBus);
+	const handoffWide = editor.renderTopBorder(140, 0);
+	assert.match(handoffWide, /LONEWOLF HANDOFF #2 74\/70t • deepseek-v4-pro \(high\) • 112k \(56%\)/);
+	assert.ok(styledCalls.some((c) => c.text.includes("LONEWOLF HANDOFF") && c.fg === "warning"));
+
+	// 4. handoff_ready -> success prefix
+	styledCalls.length = 0;
+	setLonewolfHudState("lw-session-1", {
+		phase: "handoff_ready",
+		chainId: "fix-auth-a1b2",
+		chainIndex: 2,
+		turnCount: 74,
+		maxTurns: 70,
+		minHandoffTokens: 120000,
+		maxTokens: 150000,
+		waitingForMinTokens: false,
+	}, eventsBus);
+	const readyWide = editor.renderTopBorder(140, 0);
+	assert.match(readyWide, /LONEWOLF READY #2 switching\.\.\. • deepseek-v4-pro \(high\) • 112k \(56%\)/);
+	assert.ok(styledCalls.some((c) => c.text.includes("LONEWOLF READY") && c.fg === "success"));
+
+	// Verify exact rendered width across widths 1-160 for all 4 states and when usage is null.
+	const allStates = [
+		{ phase: "running" as const, waitingForMinTokens: false },
+		{ phase: "running" as const, waitingForMinTokens: true },
+		{ phase: "handoff_required" as const, waitingForMinTokens: false },
+		{ phase: "handoff_ready" as const, waitingForMinTokens: false },
+	];
+	for (const sample of allStates) {
+		setLonewolfHudState("lw-session-1", {
+			phase: sample.phase,
+			chainId: "fix-auth-a1b2",
+			chainIndex: 2,
+			turnCount: 74,
+			maxTurns: 70,
+			minHandoffTokens: 120000,
+			maxTokens: 150000,
+			waitingForMinTokens: sample.waitingForMinTokens,
+		}, eventsBus);
+		for (const u of [{ tokens: 112000, contextWindow: 200000, percent: 56 }, { tokens: null, contextWindow: 200000, percent: null }]) {
+			lwUsage = u;
+			timers.tick();
+			for (let width = 1; width <= 160; width++) {
+				assert.equal(visibleWidth(custom.renderTopBorder(width, 0)), width, `lonewolf ${sample.phase} busy width ${width}`);
+				assert.equal(visibleWidth(editor.renderTopBorder(width, 0)), width, `lonewolf ${sample.phase} plain width ${width}`);
+			}
+		}
+	}
+
+	// Clearing lonewolf state restores original meter cleanly.
+	lwUsage = { tokens: 112000, contextWindow: 200000, percent: 56 };
+	clearLonewolfHudState("lw-session-1", eventsBus);
+	const restoredBorder = editor.renderTopBorder(120, 0);
+	assert.doesNotMatch(restoredBorder, /LONEWOLF/);
+	assert.match(restoredBorder, /deepseek-v4-pro \(high\) • 112k \(56%\)/);
+
+	// Shutdown unsubscribes from LONEWOLF_HUD_EVENT.
+	lwHandlers.get("session_shutdown")?.({}, lwCtx);
+	assert.equal(eventListeners.get(LONEWOLF_HUD_EVENT)?.size ?? 0, 0, "shutdown must unsubscribe lonewolf HUD listener");
+
+	console.log("PASS: plain/busy/idle borders, real render, widths 1–160, scrolling, unknown/zero usage, stale context, reload, shutdown and LONEWOLF HUD states");
 } finally {
 	try { handlers.get("session_shutdown")?.({}, undefined); }
 	finally { timers.restore(); harness.dispose(); }

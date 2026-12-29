@@ -1,0 +1,527 @@
+/** Lifecycle tests: hooks, tool blocking, incremental tool policy, session_tree/fork, worktree cwd drift, cross-session handoff, and child session isolation. */
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
+import lonewolfExtension from "../../extensions/lonewolf.ts";
+import { registerLonewolf } from "../../src/lonewolf/register.ts";
+import { getHandoffRoot, readChainLock, readChainMeta } from "../../src/lonewolf/lock.ts";
+import { LONEWOLF_STATE_ENTRY_TYPE, WRITE_HANDOFF_TOOL_NAME } from "../../src/lonewolf/state.ts";
+import { clearBackgroundActivity, setBackgroundAgentCount } from "../../src/shared/background-activity.ts";
+import { runInChildSessionContext } from "../../src/shared/child-session-context.ts";
+import { clearLonewolfHudState, getLonewolfHudState } from "../../src/shared/lonewolf-hud.ts";
+
+interface MockEnv {
+	pi: ExtensionAPI;
+	ctx: ExtensionCommandContext;
+	readonly handlers: Map<string, Array<(...args: any[]) => any>>;
+	readonly tools: Map<string, any>;
+	readonly commands: Map<string, any>;
+	readonly notifications: Array<{ message: string; type: string }>;
+	readonly statuses: Map<string, string | undefined>;
+	readonly sentUserMessages: Array<{ content: unknown; options?: unknown }>;
+	readonly branchEntries: SessionEntry[];
+	activeTools: string[];
+	allToolNames: string[];
+	tokens: number | null;
+	idle: boolean;
+	pendingMessages: boolean;
+	editorText: string;
+	mode: "tui" | "rpc" | "print" | "json";
+	hasUI: boolean;
+	cwd: string;
+	sessionFile: string | undefined;
+	sessionId: string;
+	model: { provider: string; id: string } | undefined;
+	thinkingLevel: string;
+	selectChoice: string | undefined;
+	newSessionBehavior?: (options: any) => Promise<{ cancelled: boolean }>;
+	emit: (eventName: string, event: any) => Promise<any>;
+	runCommand: (args: string) => Promise<void>;
+}
+
+function createMockEnv(cwd: string, options?: {
+	sessionId?: string;
+	activeTools?: string[];
+	allToolNames?: string[];
+	mode?: "tui" | "rpc" | "print" | "json";
+	sessionFile?: string | undefined;
+}): MockEnv {
+	const handlers = new Map<string, Array<(...args: any[]) => any>>();
+	const tools = new Map<string, any>();
+	const commands = new Map<string, any>();
+	const notifications: Array<{ message: string; type: string }> = [];
+	const statuses = new Map<string, string | undefined>();
+	const sentUserMessages: Array<{ content: unknown; options?: unknown }> = [];
+	const branchEntries: SessionEntry[] = [];
+	const eventBusListeners = new Map<string, Set<(data: unknown) => void>>();
+
+	const env: MockEnv = {
+		handlers,
+		tools,
+		commands,
+		notifications,
+		statuses,
+		sentUserMessages,
+		branchEntries,
+		activeTools: options?.activeTools ? [...options.activeTools] : ["read", "edit", "write", "bash", "Agent", "Workflow", "SendMessage"],
+		allToolNames: options?.allToolNames
+			? [...options.allToolNames]
+			: ["read", "edit", "write", "bash", "grep", "find", "ls", "codemode", "Agent", "Workflow", "SendMessage", WRITE_HANDOFF_TOOL_NAME],
+		tokens: 10_000,
+		idle: true,
+		pendingMessages: false,
+		editorText: "",
+		mode: options?.mode ?? "tui",
+		hasUI: (options?.mode ?? "tui") === "tui" || options?.mode === "rpc",
+		cwd,
+		sessionFile: options && "sessionFile" in options ? options.sessionFile : join(cwd, "session-1.jsonl"),
+		sessionId: options?.sessionId ?? `sess-${Math.random().toString(16).slice(2, 8)}`,
+		model: { provider: "anthropic", id: "claude-sonnet-4" },
+		thinkingLevel: "high",
+		selectChoice: undefined,
+		pi: null as unknown as ExtensionAPI,
+		ctx: null as unknown as ExtensionCommandContext,
+		async emit(eventName: string, event: any) {
+			let lastResult: any;
+			for (const fn of handlers.get(eventName) ?? []) {
+				const res = await fn(event, env.ctx);
+				if (res !== undefined) lastResult = res;
+			}
+			return lastResult;
+		},
+		async runCommand(args: string) {
+			const cmd = commands.get("lonewolf");
+			assert.ok(cmd, "lonewolf command must be registered");
+			await cmd.handler(args, env.ctx);
+		},
+	};
+
+	env.pi = {
+		on(eventName: string, handler: (...args: any[]) => any) {
+			const list = handlers.get(eventName) ?? [];
+			list.push(handler);
+			handlers.set(eventName, list);
+			return () => {
+				const idx = list.indexOf(handler);
+				if (idx >= 0) list.splice(idx, 1);
+			};
+		},
+		registerTool(tool: any) {
+			tools.set(tool.name, tool);
+			if (!env.allToolNames.includes(tool.name)) env.allToolNames.push(tool.name);
+		},
+		registerCommand(name: string, cmd: any) {
+			commands.set(name, cmd);
+		},
+		appendEntry(customType: string, data?: unknown) {
+			branchEntries.push({
+				type: "custom",
+				id: `e-${branchEntries.length + 1}`,
+				parentId: branchEntries.at(-1)?.id ?? null,
+				timestamp: new Date().toISOString(),
+				customType,
+				data,
+			});
+		},
+		sendUserMessage(content: unknown, opts?: unknown) {
+			sentUserMessages.push({ content, options: opts });
+		},
+		getActiveTools: () => [...env.activeTools],
+		setActiveTools(next: string[]) { env.activeTools = [...next]; },
+		getAllTools: () => env.allToolNames.map((name) => ({ name })) as any,
+		getSettings: () => ({}) as any,
+		getThinkingLevel: () => env.thinkingLevel as any,
+		setThinkingLevel(level: string) { env.thinkingLevel = level; },
+		async setModel(model: any) { env.model = model; return true; },
+		async exec() { return { stdout: "", stderr: "", code: 1, killed: false }; },
+		events: {
+			emit(channel: string, data: unknown) {
+				for (const fn of eventBusListeners.get(channel) ?? []) fn(data);
+			},
+			on(channel: string, fn: (data: unknown) => void) {
+				let set = eventBusListeners.get(channel);
+				if (!set) { set = new Set(); eventBusListeners.set(channel, set); }
+				set.add(fn);
+				return () => { set?.delete(fn); };
+			},
+		},
+	} as unknown as ExtensionAPI;
+
+	env.ctx = {
+		get cwd() { return env.cwd; },
+		get mode() { return env.mode; },
+		get hasUI() { return env.hasUI; },
+		get model() { return env.model as any; },
+		modelRegistry: { find: (provider: string, id: string) => ({ provider, id }) as any },
+		sessionManager: {
+			getSessionId: () => env.sessionId,
+			getSessionFile: () => env.sessionFile,
+			getBranch: () => [...env.branchEntries],
+		},
+		ui: {
+			notify(message: string, type = "info") { notifications.push({ message, type }); },
+			setStatus(key: string, text: string | undefined) { statuses.set(key, text); },
+			setEditorText(text: string) { env.editorText = text; },
+			async select(_title: string, opts: string[]) { return env.selectChoice ?? opts[0]; },
+		},
+		isIdle: () => env.idle,
+		hasPendingMessages: () => env.pendingMessages,
+		getContextUsage: () => ({ tokens: env.tokens, contextWindow: 200_000, percent: env.tokens === null ? null : (env.tokens / 200_000) * 100 }),
+		async waitForIdle() { env.idle = true; },
+		async newSession(opts?: any) {
+			if (env.newSessionBehavior) return env.newSessionBehavior(opts);
+			return { cancelled: false };
+		},
+	} as unknown as ExtensionCommandContext;
+
+	return env;
+}
+
+function makeWorkspace(t: { after: (fn: () => void) => void }): string {
+	const dir = mkdtempSync(join(tmpdir(), "pi-lonewolf-lifecycle-"));
+	t.after(() => {
+		rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+		rmSync(getHandoffRoot(dir), { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+	});
+	return dir;
+}
+
+test("child session context completely skips lonewolf extension registration", async () => {
+	const env = createMockEnv(tmpdir());
+	await runInChildSessionContext(async () => {
+		lonewolfExtension(env.pi);
+	});
+	assert.equal(env.handlers.size, 0);
+	assert.equal(env.tools.size, 0);
+	assert.equal(env.commands.size, 0);
+});
+
+test("incremental tool withdrawal preserves --tools/--agent restrictions and restores only withdrawn tools on off", async (t) => {
+	const cwd = makeWorkspace(t);
+	// Simulate --tools / --agent narrowing: only read, Agent, Workflow are active (edit/write are NOT active).
+	const env = createMockEnv(cwd, {
+		activeTools: ["read", "Agent", "Workflow"],
+		allToolNames: ["read", "edit", "write", "bash", "Agent", "Workflow", WRITE_HANDOFF_TOOL_NAME],
+	});
+	t.after(() => {
+		clearLonewolfHudState(env.sessionId);
+		clearBackgroundActivity(env.sessionId);
+	});
+	registerLonewolf(env.pi);
+	await env.emit("session_start", { type: "session_start", reason: "startup" });
+
+	// Background work warning triggers on /lonewolf on
+	setBackgroundAgentCount(env.sessionId, 2);
+	await env.runCommand("on narrow-test");
+	assert.ok(env.notifications.some((n) => n.type === "warning" && /2 background/.test(n.message)));
+	assert.deepEqual(env.activeTools, ["read"]);
+	assert.ok(getLonewolfHudState(env.sessionId)?.phase === "running");
+	assert.match(env.statuses.get("lonewolf") ?? "", /^LONEWOLF \[narrow-test-/);
+
+	// before_agent_start removes agent/workflow sections & tools, injects lonewolf section
+	const promptOpts = {
+		selectedTools: ["read", "Agent", "Workflow", WRITE_HANDOFF_TOOL_NAME],
+		sections: {
+			pi_tachikoma_agents: "delegate freely",
+			pi_tachikoma_workflow: "use workflow",
+		} as Record<string, string>,
+	};
+	await env.emit("before_agent_start", { type: "before_agent_start", systemPromptOptions: promptOpts });
+	assert.ok(promptOpts.sections.pi_tachikoma_lonewolf);
+	assert.equal(promptOpts.sections.pi_tachikoma_agents, undefined);
+	assert.equal(promptOpts.sections.pi_tachikoma_workflow, undefined);
+	assert.deepEqual(promptOpts.selectedTools, ["read"]);
+
+	// tool_call blocks multi-agent tools and nested pi CLI calls in bash/powershell
+	assert.equal((await env.emit("tool_call", { type: "tool_call", toolName: "Agent", input: {} }))?.block, true);
+	assert.equal((await env.emit("tool_call", { type: "tool_call", toolName: "Workflow", input: {} }))?.block, true);
+	assert.equal((await env.emit("tool_call", { type: "tool_call", toolName: "bash", input: { command: "pi -p hi" } }))?.block, true);
+	assert.equal((await env.emit("tool_call", { type: "tool_call", toolName: "powershell", input: { command: "pi.exe --print hi" } }))?.block, true);
+	assert.equal(await env.emit("tool_call", { type: "tool_call", toolName: "bash", input: { command: "git status" } }), undefined);
+
+	// /lonewolf off restores ONLY Agent & Workflow, never enabling edit/write
+	await env.runCommand("off");
+	assert.deepEqual([...env.activeTools].sort(), ["Agent", "Workflow", "read"]);
+	assert.equal(getLonewolfHudState(env.sessionId), undefined);
+	assert.equal(env.statuses.get("lonewolf"), undefined);
+});
+
+test("turn_end ignores aborted/error outcomes, steers when loop continues, and defers to agent_settled when idle", async (t) => {
+	const cwd = makeWorkspace(t);
+	const env = createMockEnv(cwd);
+	t.after(() => clearLonewolfHudState(env.sessionId));
+	registerLonewolf(env.pi);
+	await env.emit("session_start", { type: "session_start", reason: "startup" });
+	await env.runCommand("on thresh --max-tokens 8000 --max-turns 5 --auto-switch off");
+
+	// Aborted and error turns must not count or trigger handoff even when tokens >= maxTokens
+	env.tokens = 9000;
+	await env.emit("turn_end", { type: "turn_end", outcome: "aborted", toolResults: [], context: { pendingMessages: [] } });
+	await env.emit("turn_end", { type: "turn_end", outcome: "error", toolResults: [], context: { pendingMessages: [] } });
+	assert.equal(env.sentUserMessages.length, 0);
+	assert.equal(getLonewolfHudState(env.sessionId)?.turnCount, 0);
+
+	// Completed turn with queued/pending messages steers immediately
+	env.pendingMessages = true;
+	await env.emit("turn_end", { type: "turn_end", outcome: "completed", toolResults: [], context: { pendingMessages: [{ role: "user" }] } });
+	assert.equal(env.sentUserMessages.length, 1);
+	assert.deepEqual(env.sentUserMessages[0].options, { deliverAs: "steer" });
+	assert.ok(env.activeTools.includes(WRITE_HANDOFF_TOOL_NAME));
+
+	// In handoff_required: read/grep/find/ls/write_handoff allowed; edit/write/bash/codemode blocked
+	assert.equal(await env.emit("tool_call", { type: "tool_call", toolName: "read", input: {} }), undefined);
+	assert.equal(await env.emit("tool_call", { type: "tool_call", toolName: WRITE_HANDOFF_TOOL_NAME, input: {} }), undefined);
+	assert.equal((await env.emit("tool_call", { type: "tool_call", toolName: "edit", input: {} }))?.block, true);
+	assert.equal((await env.emit("tool_call", { type: "tool_call", toolName: "codemode", input: {} }))?.block, true);
+
+	// User abort on agent_settled pauses without auto-retry
+	await env.emit("agent_settled", { type: "agent_settled", aborted: true });
+	assert.equal(env.sentUserMessages.length, 1);
+	assert.ok(env.notifications.some((n) => /paused after abort/i.test(n.message)));
+
+	// Settling without calling write_handoff retries up to maxHandoffRetries (2), then stops
+	await env.emit("agent_settled", { type: "agent_settled", aborted: false });
+	assert.equal(env.sentUserMessages.length, 2);
+	await env.emit("agent_settled", { type: "agent_settled", aborted: false });
+	assert.equal(env.sentUserMessages.length, 3);
+	await env.emit("agent_settled", { type: "agent_settled", aborted: false });
+	assert.equal(env.sentUserMessages.length, 3, "retry fuse must stop after maxHandoffRetries");
+	assert.ok(env.notifications.some((n) => /Auto-retry stopped/i.test(n.message)));
+
+	// Execute write_handoff -> transitions to handoff_ready -> blocks ALL tools -> semi-auto prefills editor
+	const writeHandoff = env.tools.get(WRITE_HANDOFF_TOOL_NAME);
+	await writeHandoff.execute(
+		"call-1",
+		{
+			nextSessionFocus: "Finish tests",
+			verifiedState: ["Checked parser"],
+			uncertaintiesAndBlockers: ["Verify edge case"],
+			rejectedAlternatives: ["Global pointer"],
+			artifactRefs: ["src/lonewolf/register.ts"],
+			nextActions: ["Run npm test"],
+		},
+		undefined,
+		undefined,
+		env.ctx,
+	);
+	assert.equal((await env.emit("tool_call", { type: "tool_call", toolName: "read", input: {} }))?.block, true);
+	assert.equal((await env.emit("tool_call", { type: "tool_call", toolName: WRITE_HANDOFF_TOOL_NAME, input: {} }))?.block, true);
+	await env.emit("agent_settled", { type: "agent_settled", aborted: false });
+	assert.equal(env.editorText, "/lonewolf next");
+
+	await env.emit("session_shutdown", { type: "session_shutdown", reason: "quit" });
+});
+
+test("session_before_compact handles manual, threshold, and overflow correctly", async (t) => {
+	const cwd = makeWorkspace(t);
+	const env = createMockEnv(cwd, { sessionFile: undefined }); // also test --no-session in-memory
+	t.after(() => clearLonewolfHudState(env.sessionId));
+	registerLonewolf(env.pi);
+	await env.emit("session_start", { type: "session_start", reason: "startup" });
+	await env.runCommand("on compact-test");
+
+	// manual /compact passes through
+	const manualRes = await env.emit("session_before_compact", {
+		type: "session_before_compact",
+		reason: "manual",
+		branchEntries: [],
+		signal: new AbortController().signal,
+	});
+	assert.equal(manualRes, undefined);
+
+	// threshold compaction cancels and queues handoff prompt for agent_settled
+	const threshRes = await env.emit("session_before_compact", {
+		type: "session_before_compact",
+		reason: "threshold",
+		branchEntries: [],
+		signal: new AbortController().signal,
+	});
+	assert.deepEqual(threshRes, { cancel: true });
+	assert.equal(getLonewolfHudState(env.sessionId)?.phase, "handoff_required");
+	await env.emit("agent_settled", { type: "agent_settled", aborted: false });
+	assert.equal(env.sentUserMessages.length, 1);
+
+	// Reset and test overflow emergency handoff
+	await env.runCommand("off");
+	await env.runCommand("on overflow-test");
+	const overflowRes = await env.emit("session_before_compact", {
+		type: "session_before_compact",
+		reason: "overflow",
+		branchEntries: [
+			{
+				type: "message",
+				id: "m1",
+				parentId: null,
+				timestamp: new Date().toISOString(),
+				message: { role: "user", content: "Keep going on overflow test" } as any,
+			},
+		],
+		signal: new AbortController().signal,
+	});
+	assert.deepEqual(overflowRes, { cancel: true });
+	assert.equal(getLonewolfHudState(env.sessionId)?.phase, "handoff_ready");
+	// autoSwitch is on by default -> agent_settled sends /lonewolf next
+	await env.emit("agent_settled", { type: "agent_settled", aborted: false });
+	const lastMsg = env.sentUserMessages.at(-1);
+	assert.equal(lastMsg?.content, "/lonewolf next");
+	assert.deepEqual(lastMsg?.options, { expandPromptTemplates: true });
+
+	await env.emit("session_shutdown", { type: "session_shutdown", reason: "quit" });
+});
+
+test("cross-session handoff preserves lock across newSession, restores model/thinking, and reverts meta on withSession error", async (t) => {
+	const cwd = makeWorkspace(t);
+	const env1 = createMockEnv(cwd, { sessionId: "sess-chain-1" });
+	env1.model = { provider: "openai", id: "gpt-5" };
+	env1.thinkingLevel = "medium";
+	t.after(() => clearLonewolfHudState(env1.sessionId));
+
+	registerLonewolf(env1.pi);
+	await env1.emit("session_start", { type: "session_start", reason: "startup" });
+	await env1.runCommand("on relay-task");
+	const chainId = getLonewolfHudState(env1.sessionId)!.chainId;
+	const root = getHandoffRoot(cwd);
+
+	// Trigger manual handoff and write handoff doc
+	await env1.runCommand("handoff Next focus");
+	await env1.tools.get(WRITE_HANDOFF_TOOL_NAME).execute(
+		"call-relay",
+		{
+			nextSessionFocus: "Continue relay",
+			verifiedState: ["Step 1 done"],
+			uncertaintiesAndBlockers: [],
+			rejectedAlternatives: [],
+			artifactRefs: ["README.md"],
+			nextActions: ["Step 2"],
+		},
+		undefined,
+		undefined,
+		env1.ctx,
+	);
+
+	// Simulate mid-session /enter-worktree changing cwd before /lonewolf next: handoffRoot must stay anchored!
+	const worktreeCwd = mkdtempSync(join(tmpdir(), "pi-lonewolf-wt-"));
+	t.after(() => rmSync(worktreeCwd, { recursive: true, force: true }));
+	env1.cwd = worktreeCwd;
+
+	// Create second extension instance simulating Pi's newSession() reload + withSession()
+	const env2 = createMockEnv(worktreeCwd, { sessionId: "sess-chain-2" });
+	env2.model = { provider: "anthropic", id: "default-model" };
+	env2.thinkingLevel = "low";
+	t.after(() => clearLonewolfHudState(env2.sessionId));
+	registerLonewolf(env2.pi);
+
+	let kickoffReceived = "";
+	env1.newSessionBehavior = async (opts) => {
+		// 1. Old session shuts down with reason "new" -> lock MUST NOT be released because switchingChainId matches!
+		await env1.emit("session_shutdown", { type: "session_shutdown", reason: "new" });
+		assert.ok(readChainLock(root, chainId), "active.lock must survive same-chain newSession shutdown");
+
+		// 2. New instance runs session_start (reason: "new") -> claims pending handoff
+		await env2.emit("session_start", { type: "session_start", reason: "new" });
+
+		// 3. withSession runs on replacementCtx
+		await opts.withSession({
+			...env2.ctx,
+			async sendUserMessage(content: string) { kickoffReceived = content; },
+		});
+		return { cancelled: false };
+	};
+
+	await env1.runCommand("next");
+	assert.match(kickoffReceived, /LONEWOLF CONTINUATION — Chain #2/);
+	assert.match(kickoffReceived, /Continue relay/);
+	assert.deepEqual(env2.model, { provider: "openai", id: "gpt-5" }, "model restored on new session");
+	assert.equal(env2.thinkingLevel, "medium", "thinkingLevel restored on new session");
+	assert.equal(getLonewolfHudState(env2.sessionId)?.chainIndex, 2);
+	assert.equal(getLonewolfHudState(env2.sessionId)?.phase, "running");
+	assert.equal(readChainMeta(root, chainId)?.status, "active");
+
+	// Now test withSession failure reverting meta.json to pending
+	await env2.runCommand("handoff Fail test");
+	await env2.tools.get(WRITE_HANDOFF_TOOL_NAME).execute(
+		"call-fail",
+		{
+			nextSessionFocus: "Recover",
+			verifiedState: ["Ok"],
+			uncertaintiesAndBlockers: [],
+			rejectedAlternatives: [],
+			artifactRefs: ["README.md"],
+			nextActions: ["Retry"],
+		},
+		undefined,
+		undefined,
+		env2.ctx,
+	);
+	const env3 = createMockEnv(worktreeCwd, { sessionId: "sess-chain-3" });
+	t.after(() => clearLonewolfHudState(env3.sessionId));
+	registerLonewolf(env3.pi);
+	env2.newSessionBehavior = async (opts) => {
+		await env2.emit("session_shutdown", { type: "session_shutdown", reason: "new" });
+		await env3.emit("session_start", { type: "session_start", reason: "new" });
+		await opts.withSession({
+			...env3.ctx,
+			async sendUserMessage() { throw new Error("No API key configured"); },
+		});
+		return { cancelled: false };
+	};
+	await env2.runCommand("next");
+	assert.equal(readChainMeta(root, chainId)?.status, "pending", "failed kickoff must revert meta to pending");
+	assert.ok(env3.notifications.some((n) => n.type === "error" && /No API key configured/.test(n.message)));
+
+	await env3.emit("session_shutdown", { type: "session_shutdown", reason: "quit" });
+	assert.equal(readChainLock(root, chainId), undefined, "quit releases active.lock");
+});
+
+test("fork resets lonewolf to idle, session_tree restores branch state, and in-place update + completions work", async (t) => {
+	const cwd = makeWorkspace(t);
+	const env = createMockEnv(cwd);
+	t.after(() => clearLonewolfHudState(env.sessionId));
+	registerLonewolf(env.pi);
+	await env.emit("session_start", { type: "session_start", reason: "startup" });
+	await env.runCommand("on branch-task --max-tokens 100000 --max-turns 50");
+	const chainId = getLonewolfHudState(env.sessionId)!.chainId;
+	const root = getHandoffRoot(cwd);
+
+	// In-place update while running updates config and keeps chainId/chainIndex
+	await env.runCommand("on --max-tokens 60000 --max-turns 20");
+	const hudAfterUpdate = getLonewolfHudState(env.sessionId);
+	assert.equal(hudAfterUpdate?.chainId, chainId);
+	assert.equal(hudAfterUpdate?.maxTokens, 60_000);
+	assert.equal(hudAfterUpdate?.minHandoffTokens, 48_000);
+
+	// Completions for subcommands and flags
+	const cmd = env.commands.get("lonewolf");
+	assert.ok(cmd.getArgumentCompletions("").some((i: any) => i.label === "resume"));
+	assert.ok(cmd.getArgumentCompletions("on --max").some((i: any) => i.label === "--max-tokens"));
+	assert.ok(cmd.getArgumentCompletions("clean ").some((i: any) => i.label === "--all"));
+
+	// /lonewolf resume rejects path traversal
+	await env.runCommand("resume ../evil");
+	assert.ok(env.notifications.some((n) => n.type === "error" && /Invalid chain ID/.test(n.message)));
+
+	// Forked session inherits branch entries containing enabled=true -> auto-disables without touching parent lock
+	const forkEnv = createMockEnv(cwd, { sessionId: "sess-fork" });
+	forkEnv.branchEntries.push(...env.branchEntries);
+	t.after(() => clearLonewolfHudState(forkEnv.sessionId));
+	registerLonewolf(forkEnv.pi);
+	await forkEnv.emit("session_start", { type: "session_start", reason: "fork" });
+	assert.equal(getLonewolfHudState(forkEnv.sessionId), undefined);
+	assert.ok(readChainLock(root, chainId), "fork must not delete parent's active.lock");
+	const lastForkEntry = forkEnv.branchEntries.at(-1);
+	assert.equal(lastForkEntry?.type, "custom");
+	if (lastForkEntry?.type === "custom") {
+		assert.equal(lastForkEntry.customType, LONEWOLF_STATE_ENTRY_TYPE);
+		assert.equal((lastForkEntry.data as any).enabled, false);
+	}
+
+	// session_tree navigating to an earlier idle branch releases lock and restores idle
+	env.branchEntries.length = 0;
+	await env.emit("session_tree", { type: "session_tree", newLeafId: null, oldLeafId: "e-1" });
+	assert.equal(getLonewolfHudState(env.sessionId), undefined);
+	assert.equal(readChainLock(root, chainId), undefined);
+	assert.ok(existsSync(join(root, "chains")));
+});

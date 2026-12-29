@@ -1,0 +1,348 @@
+/**
+ * Centralized English runtime messages, prompts, guard reasons, and Markdown templates for lonewolf.
+ * User-supplied arguments (chain names, focus strings, paths) are passed through verbatim.
+ */
+
+export const MAX_KICKOFF_INLINE_BYTES = 24 * 1024;
+
+export interface StatusSummaryData {
+	readonly enabled: boolean;
+	readonly phase: string;
+	readonly chainId?: string;
+	readonly chainIndex: number;
+	readonly turnCount: number;
+	readonly maxTurns: number;
+	readonly minHandoffTokens: number;
+	readonly tokens: number | null;
+	readonly maxTokens: number;
+	readonly autoSwitch: boolean;
+	readonly lastHandoffPath?: string;
+}
+
+export interface HandoffMarkdownInput {
+	readonly chainId: string;
+	readonly chainIndex: number;
+	readonly createdAt: string;
+	readonly triggerReason: string;
+	readonly sourceSession: string;
+	readonly nextSessionFocus: string;
+	readonly verifiedState: readonly string[];
+	readonly uncertaintiesAndBlockers: readonly string[];
+	readonly rejectedAlternatives: readonly string[];
+	readonly artifactRefs: readonly string[];
+	readonly nextActions: readonly string[];
+	readonly suggestedSkills?: readonly string[];
+	readonly gitSnapshot?: string;
+	readonly isEmergencyOverflow?: boolean;
+}
+
+export const COMMAND_TEXT = {
+	description: "Single-session lonewolf mode with automated context/turn handoff",
+	usage: [
+		"Usage: /lonewolf <subcommand> [options]",
+		"  on [name] [--max-tokens N] [--max-turns N] [--min-handoff-tokens N] [--auto-switch on|off]",
+		"  off",
+		"  status",
+		"  handoff [focus]",
+		"  next",
+		"  resume [chainId]",
+		"  clean [--all]",
+	].join("\n"),
+	unknownSubcommand: (sub: string): string => `Unknown /lonewolf subcommand: "${sub}".\n${COMMAND_TEXT.usage}`,
+	invalidFlag: (flag: string): string => `Unknown option for /lonewolf on: "${flag}".\n${COMMAND_TEXT.usage}`,
+	invalidNumber: (flag: string, raw: string | undefined): string =>
+		`Invalid positive integer for ${flag}: "${raw ?? ""}".`,
+	invalidAutoSwitch: (raw: string | undefined): string =>
+		`Invalid value for --auto-switch: "${raw ?? ""}". Expected on, off, true, or false.`,
+	invalidChainId: (raw: string): string =>
+		`Invalid chain ID "${raw}". Must match /^[a-z0-9][a-z0-9-]{0,63}$/.`,
+	alreadyRunningNoUpdates: (chainId: string): string =>
+		`Lonewolf mode is already active on chain "${chainId}". Pass threshold flags to update settings in place, or run /lonewolf off first.`,
+	cannotUpdateInPhase: (phase: string, chainId: string): string =>
+		`Cannot update lonewolf config while chain "${chainId}" is in phase "${phase}". Finish the handoff (/lonewolf next) or run /lonewolf off.`,
+	configUpdated: (
+		chainId: string,
+		maxTokens: number,
+		maxTurns: number,
+		minHandoffTokens: number,
+		autoSwitch: boolean,
+	): string =>
+		`Updated lonewolf chain "${chainId}" (maxTokens=${maxTokens}, maxTurns=${maxTurns}, minHandoffTokens=${minHandoffTokens}, autoSwitch=${autoSwitch ? "on" : "off"}).`,
+	enabled: (
+		chainId: string,
+		chainIndex: number,
+		maxTokens: number,
+		maxTurns: number,
+		minHandoffTokens: number,
+		autoSwitch: boolean,
+	): string =>
+		`Lonewolf mode enabled on chain "${chainId}" (#${chainIndex}; maxTokens=${maxTokens}, maxTurns=${maxTurns}, minHandoffTokens=${minHandoffTokens}, autoSwitch=${autoSwitch ? "on" : "off"}).`,
+	disabled: (chainId?: string): string =>
+		chainId ? `Lonewolf mode disabled (chain "${chainId}" marked completed).` : "Lonewolf mode disabled.",
+	notEnabled: "Lonewolf mode is not currently enabled.",
+	backgroundWorkWarning: (count: number): string =>
+		`Warning: ${count} background agent/workflow job${count === 1 ? " is" : "s are"} currently active. Lonewolf mode will block new delegations, while existing jobs continue running.`,
+	worktreeWarning: (others: readonly { chainId: string; pid: number }[]): string => {
+		const list = others.map((entry) => `${entry.chainId} (PID ${entry.pid})`).join(", ");
+		return `Warning: Another active lonewolf session is running in this repository: ${list}. Consider /enter-worktree or git worktree to isolate parallel edits.`;
+	},
+	lockBusy: (chainId: string, pid: number): string =>
+		`Chain "${chainId}" is already locked by running process PID ${pid}.`,
+	statusSummary: (data: StatusSummaryData): string => {
+		if (!data.enabled && data.phase === "idle") {
+			return [
+				"Lonewolf Status: idle (disabled)",
+				`Defaults: maxTokens=${data.maxTokens}, maxTurns=${data.maxTurns}, minHandoffTokens=${data.minHandoffTokens}, autoSwitch=${data.autoSwitch ? "on" : "off"}`,
+			].join("\n");
+		}
+		const tokenText = data.tokens === null ? "unknown" : `${data.tokens}`;
+		const lines = [
+			`Lonewolf Status: ${data.phase}`,
+			`Chain: ${data.chainId ?? "(none)"} (Chain #${data.chainIndex})`,
+			`Turns: ${data.turnCount}/${data.maxTurns} (minHandoffTokens=${data.minHandoffTokens})`,
+			`Context: ${tokenText}/${data.maxTokens} tokens`,
+			`Auto-Switch: ${data.autoSwitch ? "on" : "off"}`,
+		];
+		if (data.lastHandoffPath) lines.push(`Last Handoff: ${data.lastHandoffPath}`);
+		return lines.join("\n");
+	},
+	manualHandoffTriggered: (chainId: string, focus?: string): string =>
+		focus
+			? `Manual handoff started for chain "${chainId}" (focus: ${focus}).`
+			: `Manual handoff started for chain "${chainId}".`,
+	noActiveHandoff: (chainId?: string): string =>
+		chainId
+			? `No handoff document has been written yet for chain "${chainId}". Run /lonewolf handoff first.`
+			: "No active lonewolf handoff is ready. Run /lonewolf handoff or /lonewolf resume.",
+	handoffFileMissing: (path: string): string =>
+		`Handoff document not found on disk: ${path}`,
+	noPendingChains: "No unlocked pending lonewolf chains found for this repository.",
+	pendingChainNotFound: (chainId: string): string =>
+		`No pending handoff found for chain "${chainId}".`,
+	selectPendingTitle: "Select a pending lonewolf chain to resume:",
+	nonTuiMultiplePending: (chainIds: readonly string[]): string =>
+		`Multiple pending lonewolf chains found: ${chainIds.join(", ")}. Specify one explicitly: /lonewolf resume <chainId>`,
+	switchCancelled: "Handoff session switch was cancelled; chain remains pending.",
+	cleanSummary: (removedArchives: number, removedChains: number, skippedLocked: number): string =>
+		`Lonewolf cleanup complete: removed ${removedArchives} archived handoff file(s), ${removedChains} chain directory(ies); skipped ${skippedLocked} active locked chain(s).`,
+} as const;
+
+export const LIFECYCLE_TEXT = {
+	pendingFound: (count: number, sampleChainId: string): string =>
+		count === 1
+			? `Found 1 pending lonewolf handoff ("${sampleChainId}"). Run /lonewolf resume to continue.`
+			: `Found ${count} pending lonewolf handoffs (e.g. "${sampleChainId}"). Run /lonewolf resume to choose one.`,
+	forkDisabled: (previousChainId?: string): string =>
+		previousChainId
+			? `Forked session detached from lonewolf chain "${previousChainId}" and reset to idle. Run /lonewolf on to start a new chain.`
+			: "Forked session reset lonewolf mode to idle. Run /lonewolf on to start a new chain.",
+	lockLostFallback: (chainId: string, pid: number): string =>
+		`Lonewolf chain "${chainId}" is locked by another live process (PID ${pid}). Falling back to idle in this session.`,
+	kickoffFailedFallback: (handoffPath: string, errorMessage: string): string =>
+		`Failed to start the next lonewolf session turn (${errorMessage}). Chain status reverted to pending. Handoff file: ${handoffPath}. Fix the issue and run /lonewolf resume or /lonewolf next.`,
+	hardTokenLimitReason: (tokens: number, maxTokens: number): string =>
+		`Context hard limit reached (${tokens} >= ${maxTokens} tokens).`,
+	combinedThresholdReason: (
+		turnCount: number,
+		maxTurns: number,
+		tokens: number,
+		minHandoffTokens: number,
+	): string =>
+		`Turn soft limit (${turnCount}/${maxTurns}) and minimum handoff context (${tokens} >= ${minHandoffTokens} tokens) reached.`,
+	compactInterceptReason: "Automatic context threshold compaction intercepted in lonewolf mode.",
+	manualHandoffReason: (focus?: string): string =>
+		focus ? `Manual handoff requested (focus: ${focus}).` : "Manual handoff requested by user.",
+	overflowEmergencyReason: "Context window overflow detected during compaction; emergency fallback handoff generated.",
+	overflowEmergencyNotice: (handoffPath: string): string =>
+		`Context overflow detected. Generated emergency fallback handoff at ${handoffPath} and queued session handoff.`,
+	softTurnWarn: (turnCount: number, maxTurns: number, minHandoffTokens: number): string =>
+		`Lonewolf: reached ${turnCount}/${maxTurns} turns, waiting for context to reach ${minHandoffTokens} tokens before handoff.`,
+	softTokenWarn: (tokens: number, maxTokens: number): string =>
+		`Lonewolf: context usage reached ${tokens}/${maxTokens} tokens; handoff will trigger at ${maxTokens}.`,
+	abortedDuringHandoff: (phase: string): string =>
+		`Lonewolf handoff paused after abort (phase: ${phase}). Run /lonewolf handoff, /lonewolf next, or /lonewolf off to proceed.`,
+	handoffRetryExhausted: (maxRetries: number): string =>
+		`Lonewolf: model did not call write_handoff after ${maxRetries} retry attempt(s). Auto-retry stopped; run /lonewolf handoff or /lonewolf off.`,
+	maxChainsReached: (chainIndex: number, maxChains: number, chainId: string): string =>
+		`Lonewolf: reached maxChains limit (${chainIndex}/${maxChains}) on chain "${chainId}". Stopping auto-handoff; chain remains pending for manual /lonewolf resume.`,
+	taskCompleted: (chainId: string, chainIndex: number): string =>
+		`Lonewolf: task marked complete on chain "${chainId}" (Chain #${chainIndex}). Returning to idle.`,
+	semiAutoNextReady: (chainId: string, chainIndex: number, isTui: boolean): string =>
+		isTui
+			? `Lonewolf handoff ready for chain "${chainId}" (Chain #${chainIndex}). Press Enter to run /lonewolf next.`
+			: `Lonewolf handoff ready for chain "${chainId}" (Chain #${chainIndex}). Run /lonewolf next to continue.`,
+} as const;
+
+export const GUARD_TEXT = {
+	systemPromptConstraint: [
+		"LONEWOLF MODE IS ACTIVE (Single-Session Execution Policy):",
+		"- Work independently inside this single main session. Do NOT spawn subagents, teammates, workflows, or nested `pi` processes.",
+		"- Do NOT attempt to invoke Agent, Workflow, SendMessage, TaskStop, ListAgents, or task-board delegation tools.",
+		"- When a handoff is triggered, stop editing files and call `write_handoff` to produce a concise, factual, secret-free handoff contract.",
+	].join("\n"),
+	subagentBlocked: (toolName: string): string =>
+		`Blocked by lonewolf mode: "${toolName}" is a multi-agent/delegation tool and is disabled in single-session lonewolf mode. Complete the work directly in this session.`,
+	nestedPiBlocked: (toolName: string): string =>
+		`Blocked by lonewolf mode: spawning nested Pi CLI processes via "${toolName}" is prohibited in single-session lonewolf mode.`,
+	handoffRequiredBlocked: (toolName: string): string =>
+		`Blocked by lonewolf handoff lock: tool "${toolName}" is not permitted while handoff is required. Only read-only inspection (read, grep, find, ls) and write_handoff are allowed. Call write_handoff now.`,
+	handoffReadyBlocked: (toolName: string): string =>
+		`Blocked by lonewolf handoff lock: handoff is already written and waiting for session switch. Tool "${toolName}" cannot execute in this retiring session.`,
+} as const;
+
+export const HANDOFF_TOOL_TEXT = {
+	label: "Write Handoff",
+	description: [
+		"Write the structured lonewolf handoff contract to the OS temporary handoff directory so a fresh session can seamlessly continue this task.",
+		"Rules:",
+		"1. Reference only — never copy large code blocks, diffs, or full specs; cite file paths, line ranges, commit hashes, or URLs.",
+		"2. Never include secrets, API keys, tokens, passwords, or private credentials.",
+		"3. Strictly separate verified facts from unverified assumptions/blockers and rejected alternatives.",
+		"4. Suggest helpful skills, slash commands, or verification scripts for the next session.",
+		"5. Focus strictly on what the next session needs for nextSessionFocus.",
+	].join("\n"),
+	params: {
+		nextSessionFocus: "One-sentence primary objective for the next session.",
+		verifiedState: "Objective facts confirmed directly by reading files or running commands (no guesses).",
+		uncertaintiesAndBlockers: "Unverified assumptions, open questions, or blockers that must be checked before editing.",
+		rejectedAlternatives: "Approaches already tried or ruled out, with brief reasons not to retry them.",
+		artifactRefs: "Paths, line ranges, commit hashes, specs, plans, or URLs (references only, no pasted code).",
+		nextActions: "Ordered, immediately actionable next steps (step 1 must name an exact file or command).",
+		suggestedSkills: "Optional skills, slash commands, or verification scripts recommended for the next session.",
+		isTaskComplete: "Set true only if the entire user task is finished and verified, ending the handoff chain.",
+	},
+	writtenComplete: (handoffPath: string, chainId: string, chainIndex: number): string =>
+		`Handoff recorded at ${handoffPath} and chain "${chainId}" (Chain #${chainIndex}) marked completed. No further session switch is needed.`,
+	writtenContinue: (handoffPath: string, chainId: string, chainIndex: number): string =>
+		`Handoff document written to ${handoffPath} for chain "${chainId}" (Chain #${chainIndex}). Stop calling tools now so the session can hand off cleanly.`,
+} as const;
+
+export const HANDOFF_RETRY_PROMPT = [
+	"[LONEWOLF HANDOFF REQUIRED]",
+	"You ended your response without calling the `write_handoff` tool.",
+	"Write/shell tools remain locked until the handoff contract is saved.",
+	"Call `write_handoff` now with verified facts, uncertainties, rejected alternatives, artifact references, and concrete next actions.",
+].join("\n");
+
+export function buildHandoffUserPrompt(reason: string, focus?: string): string {
+	const lines = [
+		"[LONEWOLF HANDOFF TRIGGERED]",
+		`Reason: ${reason}`,
+	];
+	if (focus) {
+		lines.push(`Requested Next-Session Focus: ${focus}`);
+	}
+	lines.push(
+		"",
+		"Stop making further edits and immediately call the `write_handoff` tool to hand off this task to a fresh session. Follow these 5 rules:",
+		"1. Reference only: cite file paths, line ranges, commit hashes, or URLs — do not paste code blocks or diffs.",
+		"2. No secrets: omit all API keys, tokens, passwords, and credentials.",
+		"3. Separate facts from assumptions: only put directly verified observations in `verifiedState`, and list unverified hypotheses in `uncertaintiesAndBlockers`.",
+		"4. Record dead ends: list failed or ruled-out approaches in `rejectedAlternatives` so the next session does not repeat them.",
+		"5. Make step 1 actionable: tailor every section around `nextSessionFocus` and start `nextActions` with an exact file or command.",
+	);
+	return lines.join("\n");
+}
+
+function formatBulletList(items: readonly string[], prefix = "- ", fallback = "- (none)"): string {
+	const cleaned = items.map((item) => item.trim()).filter(Boolean);
+	if (cleaned.length === 0) return fallback;
+	return cleaned.map((item) => `${prefix}${item}`).join("\n");
+}
+
+function formatNumberedList(items: readonly string[]): string {
+	const cleaned = items.map((item) => item.trim()).filter(Boolean);
+	if (cleaned.length === 0) return "1. Inspect the repository state and verify next steps.";
+	return cleaned.map((item, idx) => `${idx + 1}. ${item}`).join("\n");
+}
+
+export function renderHandoffMarkdown(input: HandoffMarkdownInput): string {
+	const sections: string[] = [
+		`# Lonewolf Handoff Document (Chain #${input.chainIndex})`,
+		"",
+	];
+
+	if (input.isEmergencyOverflow) {
+		sections.push(
+			"> **[EMERGENCY OVERFLOW FALLBACK]** This handoff was generated automatically by the lonewolf runtime after a context window overflow prevented the model from writing a structured summary. Inspect the workspace and Git state carefully before making edits.",
+			"",
+		);
+	}
+
+	sections.push(
+		"> **Cold-Start Note:** You have no chat history from the previous session. If anything below conflicts with the repository on disk or Git state, trust the disk and Git state. Verify every item under Unverified Assumptions before editing.",
+		"",
+		`- **Chain ID:** \`${input.chainId}\``,
+		`- **Created At:** ${input.createdAt}`,
+		`- **Trigger Reason:** ${input.triggerReason}`,
+		`- **Source Session:** \`${input.sourceSession}\``,
+		`- **Next Session Focus:** ${input.nextSessionFocus}`,
+		"",
+		"## 1. Verified Current State",
+		formatBulletList(input.verifiedState, "- [Verified] "),
+		"",
+		"## 2. Unverified Assumptions & Blockers",
+		formatBulletList(input.uncertaintiesAndBlockers, "- [To Verify] "),
+		"",
+		"## 3. Rejected Alternatives (Do Not Retry)",
+		formatBulletList(input.rejectedAlternatives, "- "),
+		"",
+		"## 4. Key Artifact References (Paths / URLs Only)",
+		formatBulletList(
+			input.artifactRefs.map((ref) => (ref.startsWith("`") && ref.endsWith("`") ? ref : `\`${ref}\``)),
+			"- ",
+		),
+		"",
+		"## 5. Next Actions",
+		formatNumberedList(input.nextActions),
+		"",
+		"## 6. Suggested Skills & Tools",
+		formatBulletList(input.suggestedSkills ?? [], "- "),
+	);
+
+	if (input.gitSnapshot && input.gitSnapshot.trim().length > 0) {
+		sections.push(
+			"",
+			"## 7. Git State Snapshot",
+			"```text",
+			input.gitSnapshot.trimEnd(),
+			"```",
+		);
+	}
+
+	return sections.join("\n") + "\n";
+}
+
+function truncateUtf8Bytes(text: string, maxBytes: number): { text: string; truncated: boolean } {
+	const buf = Buffer.from(text, "utf8");
+	if (buf.byteLength <= maxBytes) return { text, truncated: false };
+	// Slice cleanly without splitting multi-byte UTF-8 code points.
+	let end = maxBytes;
+	while (end > 0 && (buf[end] & 0xc0) === 0x80) {
+		end--;
+	}
+	return { text: buf.subarray(0, end).toString("utf8"), truncated: true };
+}
+
+export function buildKickoffPrompt(
+	chainId: string,
+	nextChainIndex: number,
+	handoffPath: string,
+	handoffContent: string,
+): string {
+	const { text: body, truncated } = truncateUtf8Bytes(handoffContent, MAX_KICKOFF_INLINE_BYTES);
+	const lines = [
+		`[LONEWOLF CONTINUATION — Chain #${nextChainIndex} (${chainId})]`,
+		`You are continuing an ongoing task in a fresh single-session lonewolf context. Full handoff path on disk: \`${handoffPath}\`.`,
+		"Trust the repository files and Git state on disk if anything conflicts with the notes below. Verify items listed under Unverified Assumptions before editing, then execute Next Actions directly.",
+		"",
+		body.trimEnd(),
+	];
+	if (truncated) {
+		lines.push(
+			"",
+			`[Handoff content truncated at 24KB inline limit. Use the \`read\` tool on \`${handoffPath}\` to inspect the full handoff document.]`,
+		);
+	}
+	return lines.join("\n");
+}

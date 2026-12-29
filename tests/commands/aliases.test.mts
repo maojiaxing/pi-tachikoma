@@ -57,6 +57,7 @@ test("every command the package registers is described in English", async (testC
 		"workflows": "Browse running and completed workflows; pause, resume, stop or save them",
 		"enter-worktree": "Create an isolated worktree and switch this session into it",
 		"exit-worktree": "Return to the original session, keeping or removing the worktree",
+		"lonewolf": "Single-session lonewolf mode with automated context/turn handoff",
 		"clear": "Start a new session with empty context (alias of /new)",
 		"exit": "Exit Pi (alias of /quit)",
 	});

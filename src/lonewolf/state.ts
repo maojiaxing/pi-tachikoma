@@ -1,0 +1,414 @@
+/**
+ * Lonewolf state model, asymmetric threshold evaluation, persistence, tool policy sync, and HUD sync.
+ */
+import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
+import { clearLonewolfHudState, setLonewolfHudState, type LonewolfHudSnapshot } from "../shared/lonewolf-hud.ts";
+
+export const LONEWOLF_STATE_ENTRY_TYPE = "pi-tachikoma:lonewolf-state";
+export const WRITE_HANDOFF_TOOL_NAME = "write_handoff";
+
+export const BUILTIN_MULTI_AGENT_TOOLS = [
+	"Agent",
+	"Workflow",
+	"SendMessage",
+	"TaskStop",
+	"ListAgents",
+	"TaskCreate",
+	"TaskUpdate",
+	"TaskGet",
+	"TaskList",
+] as const;
+
+export const HANDOFF_READONLY_WHITELIST = new Set<string>([
+	WRITE_HANDOFF_TOOL_NAME,
+	"read",
+	"grep",
+	"find",
+	"ls",
+]);
+
+export const SUBAGENT_TOOL_REGEX = /(sub[-_]?agent|spawn[-_]?agent|delegate|parallel[-_]?agent)/i;
+
+export const NESTED_PI_COMMAND_REGEX =
+	/(?:^|(?:&&|\|\||[;&|\r\n])\s*)pi(?:\.exe|\.cmd)?\s+(?:-p|--print|--headless|run)\b/i;
+
+export type Phase = "idle" | "running" | "handoff_required" | "handoff_ready";
+
+export interface LonewolfConfig {
+	maxTokens: number;
+	softWarnRatio: number;
+	maxTurns: number;
+	minHandoffTokens: number;
+	maxChains: number;
+	maxHandoffRetries: number;
+	autoSwitch: boolean;
+	keepLast: number;
+	retentionDays: number;
+	disallowSubagents: boolean;
+	blockedSubagentTools: string[];
+}
+
+export const DEFAULT_CONFIG: LonewolfConfig = {
+	maxTokens: 150_000,
+	softWarnRatio: 0.9,
+	maxTurns: 70,
+	minHandoffTokens: 120_000,
+	maxChains: 8,
+	maxHandoffRetries: 2,
+	autoSwitch: true,
+	keepLast: 5,
+	retentionDays: 7,
+	disallowSubagents: true,
+	blockedSubagentTools: [
+		"Agent",
+		"Workflow",
+		"SendMessage",
+		"TaskStop",
+		"ListAgents",
+		"TaskCreate",
+		"TaskUpdate",
+		"TaskGet",
+		"TaskList",
+		"subagent",
+		"task",
+		"delegate",
+		"spawn_agent",
+		"run_subagent",
+	],
+};
+
+export interface LonewolfState {
+	enabled: boolean;
+	phase: Phase;
+	chainId?: string;
+	handoffRoot?: string;
+	withdrawnTools?: string[];
+	turnCount: number;
+	chainIndex: number;
+	softWarned: boolean;
+	turnWarned: boolean;
+	handoffRetryCount: number;
+	lastHandoffPath?: string;
+	triggerReason?: string;
+	config: LonewolfConfig;
+}
+
+export type ThresholdOutcome =
+	| { readonly kind: "handoff"; readonly reason: "hard_token_limit" | "turn_and_min_tokens" }
+	| { readonly kind: "soft_turn_warn"; readonly alreadyWarned: boolean }
+	| { readonly kind: "soft_token_warn"; readonly alreadyWarned: boolean }
+	| { readonly kind: "none" };
+
+export function cloneConfig(config: LonewolfConfig): LonewolfConfig {
+	return {
+		...config,
+		blockedSubagentTools: [...config.blockedSubagentTools],
+	};
+}
+
+export function createIdleState(config: LonewolfConfig = DEFAULT_CONFIG): LonewolfState {
+	return {
+		enabled: false,
+		phase: "idle",
+		turnCount: 0,
+		chainIndex: 0,
+		softWarned: false,
+		turnWarned: false,
+		handoffRetryCount: 0,
+		withdrawnTools: [],
+		config: cloneConfig(config),
+	};
+}
+
+/**
+ * Converge minHandoffTokens when maxTokens is lowered without an explicit minHandoffTokens.
+ * Always capped at maxTokens.
+ */
+export function resolveMinHandoffTokens(
+	maxTokens: number,
+	explicitMinHandoff: number | undefined,
+	baseMinHandoff: number,
+): number {
+	const target =
+		explicitMinHandoff !== undefined && explicitMinHandoff > 0
+			? explicitMinHandoff
+			: Math.min(baseMinHandoff, Math.round(maxTokens * 0.8));
+	return Math.max(1, Math.min(target, maxTokens));
+}
+
+/**
+ * Asymmetric threshold matrix:
+ * 1. Hard token limit (tokens >= maxTokens) -> immediate handoff regardless of turnCount.
+ * 2. Combined trigger (turnCount >= maxTurns && tokens >= minHandoffTokens) -> handoff.
+ * 3. Soft turn warning (turnCount >= maxTurns && (tokens === null || tokens < minHandoffTokens)) -> warn once, wait.
+ * 4. Soft token warning (turnCount < maxTurns && tokens >= maxTokens * softWarnRatio) -> warn once.
+ * 5. Otherwise -> none.
+ */
+export function evaluateThresholds(
+	state: Pick<LonewolfState, "turnCount" | "softWarned" | "turnWarned" | "config">,
+	tokens: number | null,
+): ThresholdOutcome {
+	const { maxTokens, softWarnRatio, maxTurns, minHandoffTokens } = state.config;
+	if (tokens !== null && tokens >= maxTokens) {
+		return { kind: "handoff", reason: "hard_token_limit" };
+	}
+	if (state.turnCount >= maxTurns) {
+		if (tokens !== null && tokens >= minHandoffTokens) {
+			return { kind: "handoff", reason: "turn_and_min_tokens" };
+		}
+		return { kind: "soft_turn_warn", alreadyWarned: state.turnWarned };
+	}
+	if (tokens !== null && tokens >= maxTokens * softWarnRatio) {
+		return { kind: "soft_token_warn", alreadyWarned: state.softWarned };
+	}
+	return { kind: "none" };
+}
+
+export function isWaitingForMinTokens(state: LonewolfState, tokens: number | null): boolean {
+	return (
+		state.enabled &&
+		state.phase === "running" &&
+		state.turnCount >= state.config.maxTurns &&
+		(tokens === null || tokens < state.config.minHandoffTokens)
+	);
+}
+
+export function isBlockedSubagentTool(toolName: string, config: LonewolfConfig): boolean {
+	const normalized = toolName.toLowerCase();
+	for (const builtin of BUILTIN_MULTI_AGENT_TOOLS) {
+		if (builtin.toLowerCase() === normalized) return true;
+	}
+	for (const blocked of config.blockedSubagentTools) {
+		if (blocked.toLowerCase() === normalized) return true;
+	}
+	return SUBAGENT_TOOL_REGEX.test(toolName);
+}
+
+export function isNestedPiCommand(command: string): boolean {
+	return NESTED_PI_COMMAND_REGEX.test(command);
+}
+
+export function persistState(pi: Pick<ExtensionAPI, "appendEntry">, state: LonewolfState): void {
+	const snapshot: LonewolfState = {
+		enabled: state.enabled,
+		phase: state.phase,
+		...(state.chainId !== undefined ? { chainId: state.chainId } : {}),
+		...(state.handoffRoot !== undefined ? { handoffRoot: state.handoffRoot } : {}),
+		...(state.withdrawnTools !== undefined ? { withdrawnTools: [...state.withdrawnTools] } : {}),
+		turnCount: state.turnCount,
+		chainIndex: state.chainIndex,
+		softWarned: state.softWarned,
+		turnWarned: state.turnWarned,
+		handoffRetryCount: state.handoffRetryCount,
+		...(state.lastHandoffPath !== undefined ? { lastHandoffPath: state.lastHandoffPath } : {}),
+		...(state.triggerReason !== undefined ? { triggerReason: state.triggerReason } : {}),
+		config: cloneConfig(state.config),
+	};
+	pi.appendEntry(LONEWOLF_STATE_ENTRY_TYPE, snapshot);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isPhase(value: unknown): value is Phase {
+	return value === "idle" || value === "running" || value === "handoff_required" || value === "handoff_ready";
+}
+
+function normalizeConfig(raw: unknown, fallback: LonewolfConfig): LonewolfConfig {
+	if (!isRecord(raw)) return cloneConfig(fallback);
+	const blockedRaw = Array.isArray(raw.blockedSubagentTools)
+		? raw.blockedSubagentTools.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+		: fallback.blockedSubagentTools;
+	return {
+		maxTokens: typeof raw.maxTokens === "number" && Number.isInteger(raw.maxTokens) && raw.maxTokens > 0
+			? raw.maxTokens
+			: fallback.maxTokens,
+		softWarnRatio: typeof raw.softWarnRatio === "number" && Number.isFinite(raw.softWarnRatio) && raw.softWarnRatio > 0 && raw.softWarnRatio <= 1
+			? raw.softWarnRatio
+			: fallback.softWarnRatio,
+		maxTurns: typeof raw.maxTurns === "number" && Number.isInteger(raw.maxTurns) && raw.maxTurns > 0
+			? raw.maxTurns
+			: fallback.maxTurns,
+		minHandoffTokens: typeof raw.minHandoffTokens === "number" && Number.isInteger(raw.minHandoffTokens) && raw.minHandoffTokens > 0
+			? raw.minHandoffTokens
+			: fallback.minHandoffTokens,
+		maxChains: typeof raw.maxChains === "number" && Number.isInteger(raw.maxChains) && raw.maxChains > 0
+			? raw.maxChains
+			: fallback.maxChains,
+		maxHandoffRetries: typeof raw.maxHandoffRetries === "number" && Number.isInteger(raw.maxHandoffRetries) && raw.maxHandoffRetries >= 0
+			? raw.maxHandoffRetries
+			: fallback.maxHandoffRetries,
+		autoSwitch: typeof raw.autoSwitch === "boolean" ? raw.autoSwitch : fallback.autoSwitch,
+		keepLast: typeof raw.keepLast === "number" && Number.isInteger(raw.keepLast) && raw.keepLast >= 0
+			? raw.keepLast
+			: fallback.keepLast,
+		retentionDays: typeof raw.retentionDays === "number" && Number.isInteger(raw.retentionDays) && raw.retentionDays >= 0
+			? raw.retentionDays
+			: fallback.retentionDays,
+		disallowSubagents: typeof raw.disallowSubagents === "boolean" ? raw.disallowSubagents : fallback.disallowSubagents,
+		blockedSubagentTools: [...blockedRaw],
+	};
+}
+
+/** Restore the latest lonewolf state from the current session branch (not full session entries). */
+export function restoreState(
+	branchEntries: readonly SessionEntry[],
+	fallbackConfig: LonewolfConfig,
+): LonewolfState | undefined {
+	for (let i = branchEntries.length - 1; i >= 0; i--) {
+		const entry = branchEntries[i];
+		if (entry.type !== "custom" || entry.customType !== LONEWOLF_STATE_ENTRY_TYPE) continue;
+		const data = entry.data;
+		if (!isRecord(data) || typeof data.enabled !== "boolean" || !isPhase(data.phase)) continue;
+		const withdrawn = Array.isArray(data.withdrawnTools)
+			? data.withdrawnTools.filter((item): item is string => typeof item === "string" && item.length > 0)
+			: [];
+		return {
+			enabled: data.enabled,
+			phase: data.phase,
+			...(typeof data.chainId === "string" && data.chainId.length > 0 ? { chainId: data.chainId } : {}),
+			...(typeof data.handoffRoot === "string" && data.handoffRoot.length > 0 ? { handoffRoot: data.handoffRoot } : {}),
+			withdrawnTools: withdrawn,
+			turnCount: typeof data.turnCount === "number" && Number.isInteger(data.turnCount) && data.turnCount >= 0 ? data.turnCount : 0,
+			chainIndex: typeof data.chainIndex === "number" && Number.isInteger(data.chainIndex) && data.chainIndex >= 0 ? data.chainIndex : 0,
+			softWarned: data.softWarned === true,
+			turnWarned: data.turnWarned === true,
+			handoffRetryCount: typeof data.handoffRetryCount === "number" && Number.isInteger(data.handoffRetryCount) && data.handoffRetryCount >= 0
+				? data.handoffRetryCount
+				: 0,
+			...(typeof data.lastHandoffPath === "string" && data.lastHandoffPath.length > 0 ? { lastHandoffPath: data.lastHandoffPath } : {}),
+			...(typeof data.triggerReason === "string" && data.triggerReason.length > 0 ? { triggerReason: data.triggerReason } : {}),
+			config: normalizeConfig(data.config, fallbackConfig),
+		};
+	}
+	return undefined;
+}
+
+function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
+	if (a.length !== b.length) return false;
+	for (let i = 0; i < a.length; i++) {
+		if (a[i] !== b[i]) return false;
+	}
+	return true;
+}
+
+/**
+ * Incrementally enforce tool visibility without overriding --tools, settings, or --agent narrowing.
+ * Tracks only tools withdrawn by lonewolf itself so disable/complete restores only those tools.
+ */
+export function syncToolPolicy(
+	pi: Pick<ExtensionAPI, "getActiveTools" | "getAllTools" | "setActiveTools">,
+	state: LonewolfState,
+): void {
+	let active: string[];
+	let allToolNames: Set<string>;
+	try {
+		active = pi.getActiveTools();
+		allToolNames = new Set(pi.getAllTools().map((tool) => tool.name));
+	} catch {
+		return;
+	}
+
+	const next: string[] = [];
+	if (!state.enabled || state.phase === "idle") {
+		for (const tool of active) {
+			if (tool !== WRITE_HANDOFF_TOOL_NAME) next.push(tool);
+		}
+		for (const restored of state.withdrawnTools ?? []) {
+			if (allToolNames.has(restored) && !next.includes(restored)) {
+				next.push(restored);
+			}
+		}
+		state.withdrawnTools = [];
+	} else {
+		const withdrawn = new Set(state.withdrawnTools ?? []);
+		for (const tool of active) {
+			if (tool === WRITE_HANDOFF_TOOL_NAME) continue;
+			if (state.config.disallowSubagents && isBlockedSubagentTool(tool, state.config)) {
+				withdrawn.add(tool);
+				continue;
+			}
+			next.push(tool);
+		}
+		if (state.phase === "handoff_required" && allToolNames.has(WRITE_HANDOFF_TOOL_NAME)) {
+			next.push(WRITE_HANDOFF_TOOL_NAME);
+		}
+		state.withdrawnTools = [...withdrawn];
+	}
+
+	if (!sameStringArray(active, next)) {
+		pi.setActiveTools(next);
+	}
+}
+
+function formatCompactTokens(n: number): string {
+	if (n < 1000) return `${n}`;
+	if (n < 1_000_000) {
+		const value = n / 1000;
+		return `${n < 100_000 && n % 1000 !== 0 ? value.toFixed(1) : Math.round(value)}k`;
+	}
+	return `${(n / 1_000_000).toFixed(2).replace(/\.?0+$/, "")}M`;
+}
+
+export function formatFooterStatus(state: LonewolfState, tokens: number | null): string | undefined {
+	if (!state.enabled || state.phase === "idle" || !state.chainId) return undefined;
+	const maxLabel = formatCompactTokens(state.config.maxTokens);
+	const tokLabel = tokens === null ? "?" : formatCompactTokens(tokens);
+	if (state.phase === "handoff_ready") {
+		return `LONEWOLF READY #${state.chainIndex} | switching...`;
+	}
+	if (state.phase === "handoff_required") {
+		return `LONEWOLF HANDOFF #${state.chainIndex} | ${state.turnCount}/${state.config.maxTurns}t | ${tokLabel}/${maxLabel}`;
+	}
+	if (isWaitingForMinTokens(state, tokens)) {
+		const minLabel = formatCompactTokens(state.config.minHandoffTokens);
+		return `LONEWOLF [${state.chainId}] #${state.chainIndex} | ${state.turnCount}/${state.config.maxTurns}t (wait ${minLabel}) | ${tokLabel}/${maxLabel}`;
+	}
+	return `LONEWOLF [${state.chainId}] #${state.chainIndex} | ${state.turnCount}/${state.config.maxTurns}t | ${tokLabel}/${maxLabel}`;
+}
+
+export function syncHudAndStatus(
+	pi: Pick<ExtensionAPI, "events">,
+	ctx: ExtensionContext,
+	state: LonewolfState,
+	tokensOverride?: number | null,
+): void {
+	let tokens: number | null = tokensOverride !== undefined ? tokensOverride : null;
+	if (tokensOverride === undefined) {
+		try {
+			tokens = ctx.getContextUsage()?.tokens ?? null;
+		} catch {
+			tokens = null;
+		}
+	}
+	let sessionId = "";
+	try {
+		sessionId = ctx.sessionManager?.getSessionId?.() ?? "";
+	} catch {
+		sessionId = "";
+	}
+
+	if (!state.enabled || state.phase === "idle" || !state.chainId) {
+		clearLonewolfHudState(sessionId, pi.events);
+		try { ctx.ui.setStatus("lonewolf", undefined); } catch { /* Best-effort UI cleanup. */ }
+		return;
+	}
+
+	const snapshot: LonewolfHudSnapshot = {
+		phase: state.phase,
+		chainId: state.chainId,
+		chainIndex: state.chainIndex,
+		turnCount: state.turnCount,
+		maxTurns: state.config.maxTurns,
+		minHandoffTokens: state.config.minHandoffTokens,
+		maxTokens: state.config.maxTokens,
+		waitingForMinTokens: isWaitingForMinTokens(state, tokens),
+	};
+	setLonewolfHudState(sessionId, snapshot, pi.events);
+	try {
+		ctx.ui.setStatus("lonewolf", formatFooterStatus(state, tokens));
+	} catch {
+		/* Best-effort status fallback. */
+	}
+}

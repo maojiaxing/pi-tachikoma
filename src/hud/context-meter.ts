@@ -15,6 +15,7 @@
 import { CustomEditor, type ContextUsage, type ExtensionAPI, type ExtensionContext, type Theme } from "@earendil-works/pi-coding-agent";
 import { Editor, sliceByColumn, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { EDITOR_PATCH_SYMBOL_KEY, REFRESH_ERROR_ENTRY_TYPE } from "../shared/legacy-names.ts";
+import { getLonewolfHudState, LONEWOLF_HUD_EVENT, type LonewolfHudEvent, type LonewolfHudSnapshot } from "../shared/lonewolf-hud.ts";
 
 const REFRESH_MS = 1000;
 const MIN_PREFIX_WIDTH = 8;
@@ -34,12 +35,14 @@ let meterUi: { readonly theme: Theme } | undefined;
 let cachedUsage: ContextUsage | undefined;
 let cachedModel: MeterModelInfo | undefined;
 let cachedThinkingLevel: string | undefined;
+let cachedLonewolf: LonewolfHudSnapshot | undefined;
 let lastKey = "";
 /** Retry failed paints even when the next usage reading has not changed. */
 let repaintPending = false;
 /** The editor's TUI, captured from the patched render; drives repaints on change. */
 let lastTui: { requestRender(): void } | undefined;
 let refreshTimer: ReturnType<typeof setInterval> | undefined;
+let unsubscribeLonewolfHud: (() => void) | undefined;
 
 function stripAnsi(text: string): string {
 	return text.replace(ANSI_RE, "");
@@ -68,8 +71,64 @@ function meterColor(tokens: number): "success" | "warning" | "error" {
 	return "error";
 }
 
+/** Compact token label for threshold hints, e.g. 120000 -> "120k", 20000 -> "20k", 5500 -> "5.5k". */
+function formatThresholdTokens(n: number): string {
+	if (n < 1000) return `${n}`;
+	if (n < 1_000_000) {
+		const value = n / 1000;
+		return `${n < 100_000 && n % 1000 !== 0 ? value.toFixed(1) : Math.round(value)}k`;
+	}
+	return `${(n / 1_000_000).toFixed(2).replace(/\.?0+$/, "")}M`;
+}
+
 function dimText(theme: Theme, text: string): string {
 	return typeof theme.fg === "function" ? theme.fg("dim", text) : text;
+}
+
+function lonewolfColor(snapshot: LonewolfHudSnapshot): "accent" | "warning" | "success" {
+	if (snapshot.phase === "handoff_ready") return "success";
+	if (snapshot.phase === "handoff_required" || snapshot.waitingForMinTokens) return "warning";
+	return "accent";
+}
+
+function styleLonewolfText(theme: Theme, text: string, color: "accent" | "warning" | "success"): string {
+	if (typeof theme.style === "function") return theme.style(text, { fg: color });
+	return typeof theme.fg === "function" ? theme.fg(color, text) : text;
+}
+
+function lonewolfPrefixLevels(snapshot: LonewolfHudSnapshot): readonly [string, string, string, string] {
+	const { phase, chainId, chainIndex, turnCount, maxTurns, minHandoffTokens, waitingForMinTokens } = snapshot;
+	if (phase === "handoff_ready") {
+		return [
+			`LONEWOLF READY #${chainIndex} switching...`,
+			`LONEWOLF READY #${chainIndex}`,
+			`LONEWOLF READY #${chainIndex}`,
+			"LONEWOLF READY",
+		];
+	}
+	if (phase === "handoff_required") {
+		return [
+			`LONEWOLF HANDOFF #${chainIndex} ${turnCount}/${maxTurns}t`,
+			`LONEWOLF HANDOFF #${chainIndex}`,
+			`LONEWOLF HANDOFF #${chainIndex}`,
+			"LONEWOLF HANDOFF",
+		];
+	}
+	if (waitingForMinTokens) {
+		const minLabel = formatThresholdTokens(minHandoffTokens);
+		return [
+			`LONEWOLF [${chainId}] #${chainIndex} ${turnCount}/${maxTurns}t (wait ${minLabel})`,
+			`LONEWOLF #${chainIndex} ${turnCount}/${maxTurns}t (wait ${minLabel})`,
+			`LONEWOLF #${chainIndex} (wait ${minLabel})`,
+			`LONEWOLF #${chainIndex}`,
+		];
+	}
+	return [
+		`LONEWOLF [${chainId}] #${chainIndex} ${turnCount}/${maxTurns}t`,
+		`LONEWOLF #${chainIndex} ${turnCount}/${maxTurns}t`,
+		`LONEWOLF #${chainIndex} ${turnCount}/${maxTurns}t`,
+		`LONEWOLF #${chainIndex}`,
+	];
 }
 
 /** "296k (59%)", colored green/yellow/red by token count — or "" while unknown or zero. */
@@ -92,27 +151,73 @@ function formatModelInfo(model: MeterModelInfo | undefined, thinkingLevel: strin
 
 /**
  * Returns candidate right-hand labels in preference order:
+ * Without lonewolf:
  * 1. "deepseek-v4-pro (high) • 296k (59%)"
  * 2. "296k (59%)" (graceful fallback on narrow terminals)
- * Or model-only when usage is unknown/zero and a model is active.
+ * With lonewolf:
+ * Prepends segmented-color LONEWOLF status prefix with 4-state progressive width degradation.
  */
 function buildMeterCandidates(
 	usage: ContextUsage | undefined,
 	model: MeterModelInfo | undefined,
 	thinkingLevel: string | undefined,
+	lonewolf: LonewolfHudSnapshot | undefined,
 	theme: Theme,
 ): string[] {
 	const usageText = buildUsageText(usage, theme);
 	const modelText = formatModelInfo(model, thinkingLevel);
 	const candidates: string[] = [];
-	if (usageText && modelText) {
-		candidates.push(`${dimText(theme, `${modelText} • `)}${usageText}`);
-		candidates.push(usageText);
-	} else if (usageText) {
-		candidates.push(usageText);
-	} else if (modelText) {
-		candidates.push(dimText(theme, modelText));
+	const pushUnique = (value: string): void => {
+		if (value && !candidates.includes(value)) candidates.push(value);
+	};
+
+	if (!lonewolf) {
+		if (usageText && modelText) {
+			pushUnique(`${dimText(theme, `${modelText} • `)}${usageText}`);
+			pushUnique(usageText);
+		} else if (usageText) {
+			pushUnique(usageText);
+		} else if (modelText) {
+			pushUnique(dimText(theme, modelText));
+		}
+		return candidates;
 	}
+
+	const color = lonewolfColor(lonewolf);
+	const colorize = (text: string): string => styleLonewolfText(theme, text, color);
+	const sep = dimText(theme, " • ");
+	const [level1, level2, level3, level4] = lonewolfPrefixLevels(lonewolf);
+
+	if (usageText && modelText) {
+		const modelAndUsage = `${dimText(theme, `${modelText} • `)}${usageText}`;
+		pushUnique(`${colorize(level1)}${sep}${modelAndUsage}`);
+		pushUnique(`${colorize(level2)}${sep}${modelAndUsage}`);
+		pushUnique(`${colorize(level3)}${sep}${usageText}`);
+		pushUnique(`${colorize(level4)}${sep}${usageText}`);
+		pushUnique(usageText);
+	} else if (usageText) {
+		pushUnique(`${colorize(level1)}${sep}${usageText}`);
+		pushUnique(`${colorize(level2)}${sep}${usageText}`);
+		pushUnique(`${colorize(level3)}${sep}${usageText}`);
+		pushUnique(`${colorize(level4)}${sep}${usageText}`);
+		pushUnique(usageText);
+	} else if (modelText) {
+		const dimModel = dimText(theme, modelText);
+		pushUnique(`${colorize(level1)}${sep}${dimModel}`);
+		pushUnique(`${colorize(level2)}${sep}${dimModel}`);
+		pushUnique(colorize(level3));
+		pushUnique(colorize(level4));
+		pushUnique(colorize(`LONEWOLF #${lonewolf.chainIndex}`));
+		pushUnique(colorize("LONEWOLF"));
+	} else {
+		pushUnique(colorize(level1));
+		pushUnique(colorize(level2));
+		pushUnique(colorize(level3));
+		pushUnique(colorize(level4));
+		pushUnique(colorize(`LONEWOLF #${lonewolf.chainIndex}`));
+		pushUnique(colorize("LONEWOLF"));
+	}
+
 	return candidates;
 }
 
@@ -122,7 +227,7 @@ function renderMeter(this: any, base: string, width: number, hiddenLineCount: nu
 	if (hiddenLineCount > 0 || !meterUi) return base;
 	let candidates: string[];
 	try {
-		candidates = buildMeterCandidates(cachedUsage, cachedModel, cachedThinkingLevel, meterUi.theme);
+		candidates = buildMeterCandidates(cachedUsage, cachedModel, cachedThinkingLevel, cachedLonewolf, meterUi.theme);
 	} catch {
 		// A render can race session replacement; never read stale UI unsafely.
 		return base;
@@ -193,10 +298,32 @@ function readThinkingLevel(pi: ExtensionAPI, ctx: ExtensionContext): string | un
 	return undefined;
 }
 
-function stateKey(usage: ContextUsage | undefined, model: MeterModelInfo | undefined, thinkingLevel: string | undefined): string {
+function readSessionId(ctx: ExtensionContext): string | undefined {
+	try {
+		const id = ctx.sessionManager?.getSessionId?.();
+		return typeof id === "string" && id.length > 0 ? id : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+function readLonewolfSnapshot(ctx: ExtensionContext): LonewolfHudSnapshot | undefined {
+	const sessionId = readSessionId(ctx);
+	return sessionId ? getLonewolfHudState(sessionId) : undefined;
+}
+
+function stateKey(
+	usage: ContextUsage | undefined,
+	model: MeterModelInfo | undefined,
+	thinkingLevel: string | undefined,
+	lonewolf: LonewolfHudSnapshot | undefined,
+): string {
 	const usagePart = usage ? `${usage.tokens ?? "?"}|${usage.contextWindow}|${usage.percent ?? "?"}` : "none";
 	const modelPart = model ? `${model.id}|${model.reasoning ? "1" : "0"}|${thinkingLevel ?? ""}` : "none";
-	return `${usagePart}#${modelPart}`;
+	const lonewolfPart = lonewolf
+		? `${lonewolf.phase}|${lonewolf.chainId}|${lonewolf.chainIndex}|${lonewolf.turnCount}|${lonewolf.maxTurns}|${lonewolf.minHandoffTokens}|${lonewolf.maxTokens}|${lonewolf.waitingForMinTokens ? "1" : "0"}`
+		: "none";
+	return `${usagePart}#${modelPart}#${lonewolfPart}`;
 }
 
 /** Only Pi's explicit stale-context error ends session-bound polling. */
@@ -225,11 +352,16 @@ export function registerContextMeter(pi: ExtensionAPI): void {
 	/** Cleanup is best-effort: a stopped TUI must not break shutdown/reload. */
 	const clearMeter = (): void => {
 		stopPolling();
+		if (unsubscribeLonewolfHud) {
+			try { unsubscribeLonewolfHud(); } catch { /* Best-effort unsubscribe. */ }
+			unsubscribeLonewolfHud = undefined;
+		}
 		activeContext = undefined;
 		meterUi = undefined;
 		cachedUsage = undefined;
 		cachedModel = undefined;
 		cachedThinkingLevel = undefined;
+		cachedLonewolf = undefined;
 		lastKey = "";
 		repaintPending = true;
 		try { lastTui?.requestRender(); } catch { /* The old TUI may already be stopped. */ }
@@ -271,10 +403,12 @@ export function registerContextMeter(pi: ExtensionAPI): void {
 			const usage = current.getContextUsage();
 			const model = readModel(current);
 			const thinkingLevel = readThinkingLevel(pi, current);
-			const key = stateKey(usage, model, thinkingLevel);
+			const lonewolf = readLonewolfSnapshot(current);
+			const key = stateKey(usage, model, thinkingLevel, lonewolf);
 			cachedUsage = usage;
 			cachedModel = model;
 			cachedThinkingLevel = thinkingLevel;
+			cachedLonewolf = lonewolf;
 			if (key !== lastKey) repaintPending = true;
 			lastKey = key;
 			reportedErrors.delete("usage");
@@ -305,6 +439,16 @@ export function registerContextMeter(pi: ExtensionAPI): void {
 		reportedErrors.clear();
 		if (!ctx.hasUI || ctx.mode !== "tui") return;
 		patchEditorTopBorder();
+		const subscribe = pi.events?.on?.bind(pi.events);
+		if (typeof subscribe === "function") {
+			unsubscribeLonewolfHud = subscribe(LONEWOLF_HUD_EVENT, (data: unknown) => {
+				if (!activeContext) return;
+				const event = data as Partial<LonewolfHudEvent> | undefined;
+				const currentSessionId = readSessionId(activeContext);
+				if (event?.sessionId && currentSessionId && event.sessionId !== currentSessionId) return;
+				refreshUsage();
+			});
+		}
 		refreshUsage(ctx);
 		ensurePolling();
 	});

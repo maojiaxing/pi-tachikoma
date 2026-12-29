@@ -41,6 +41,7 @@ const SETTINGS = /^src\/agents\/settings\.ts$/;
 const CORE = /^src\/agents\/core\//;
 const TRANSCRIPT = /^src\/transcript\//;
 const ACTIVITY = /^src\/activity\//;
+const LONEWOLF = /^src\/lonewolf\//;
 const AGENT_VIEWS = /^src\/agents\/presentation\//;
 const WORKTREE_VIEW = /^src\/agents\/presentation\/worktree\//;
 const WORKFLOW_SUITE = /^src\/agents\/workflow-suite\.ts$/;
@@ -64,6 +65,7 @@ const LAYER_RULES: LayerRule[] = [
 	{ layer: "activity", matches: ACTIVITY, mayImport: [ACTIVITY, SHARED] },
 	{ layer: "agent presentation", matches: AGENT_VIEWS, mayImport: [AGENT_VIEWS, CORE, CONTRACTS, WORKFLOW_SUITE, TOOLS, SHARED] },
 	{ layer: "hud", matches: /^src\/hud\//, mayImport: [/^src\/hud\//, SHARED] },
+	{ layer: "lonewolf", matches: LONEWOLF, mayImport: [LONEWOLF, SHARED] },
 	{ layer: "commands", matches: /^src\/commands\//, mayImport: [/^src\/commands\//, SHARED] },
 	{ layer: "contracts", matches: CONTRACTS, mayImport: [] },
 	{ layer: "settings", matches: SETTINGS, mayImport: [SHARED] },
@@ -141,4 +143,14 @@ test("Claude Code's tool parameter spellings stay at the tool boundary", () => {
 	for (const file of [...sourceFiles("src/agents/core"), ...sourceFiles("src/agents/runtime")]) {
 		assert.doesNotMatch(codeOf(file), /\b(?:subagent_type|run_in_background|task_id)\b/, `${file} uses a tool parameter name; convert it in src/agents/tools`);
 	}
+});
+
+test("package.json loads extensions/lonewolf.ts after extensions/agents.ts", () => {
+	const manifest = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")) as { pi?: { extensions?: string[] } };
+	const entries = manifest.pi?.extensions ?? [];
+	const agentsIndex = entries.indexOf("./extensions/agents.ts");
+	const lonewolfIndex = entries.indexOf("./extensions/lonewolf.ts");
+	assert.ok(agentsIndex >= 0, "package.json must list ./extensions/agents.ts");
+	assert.ok(lonewolfIndex >= 0, "package.json must list ./extensions/lonewolf.ts");
+	assert.ok(lonewolfIndex > agentsIndex, "./extensions/lonewolf.ts must load after ./extensions/agents.ts so before_agent_start can remove agent prompt sections");
 });
