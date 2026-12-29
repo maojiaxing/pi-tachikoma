@@ -97,7 +97,8 @@ export function registerSessionAgent(extensionApi: ExtensionAPI, suite: AgentSui
 			return;
 		}
 		if (!agent || !policy) return;
-		event.systemPromptOptions.selectedTools = restrictSessionTools(extensionApi, policy);
+		const allowed = new Set(restrictSessionTools(extensionApi, policy));
+		event.systemPromptOptions.selectedTools = event.systemPromptOptions.selectedTools.filter(name => allowed.has(name));
 		// As with --system-prompt, the body replaces Pi's own preamble; context files and skills still follow it.
 		if (agent.body.trim()) event.systemPromptOptions.customPrompt = agent.body;
 		applyAgentPrompt(event.systemPromptOptions, { skills: agent.skills });

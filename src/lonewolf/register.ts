@@ -46,6 +46,7 @@ import {
 	HANDOFF_RETRY_PROMPT,
 	HANDOFF_TOOL_TEXT,
 	LIFECYCLE_TEXT,
+	normalizeChecklist,
 	renderHandoffMarkdown,
 } from "./messages.ts";
 import { registerEnhancement } from "./enhancement.ts";
@@ -646,7 +647,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 			pi.appendEntry(LONEWOLF_PAUSE_ENTRY_TYPE);
 			pauseOnTurn = false;
 		}
-		if (state.enabled && !enhancement.isEnhancing()) syncToolPolicy(pi, state);
+		if (state.enabled) syncToolPolicy(pi, state, enhancement.turnTool());
 	});
 
 	// Compaction may run after Pi has already polled steering. Inject at the actual request instead.
@@ -805,17 +806,24 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 			return;
 		}
 
+		const deferHandoff = (prompt: string, next = false) => {
+			pi.sendUserMessage(prompt, next ? { expandPromptTemplates: true } : undefined);
+			// RPC observes this settlement before Pi drains the deferred prompt.
+			if (ctx.mode === "rpc") pi.appendEntry("pi-tachikoma:lonewolf-deferred", {
+				sessionId: safeSessionId(ctx), chainId: state.chainId, chainIndex: state.chainIndex + (next ? 1 : 0),
+			});
+		};
 		if (state.phase === "handoff_required") {
 			if (pendingHandoffPrompt) {
 				const prompt = pendingHandoffPrompt;
 				pendingHandoffPrompt = undefined;
-				pi.sendUserMessage(prompt);
+				deferHandoff(prompt);
 				return;
 			}
 			if (state.handoffRetryCount < state.config.maxHandoffRetries) {
 				state.handoffRetryCount += 1;
 				persistState(pi, state);
-				pi.sendUserMessage(HANDOFF_RETRY_PROMPT);
+				deferHandoff(HANDOFF_RETRY_PROMPT);
 			} else {
 				safeNotify(
 					ctx,
@@ -841,7 +849,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 			}
 
 			if (state.config.autoSwitch) {
-				pi.sendUserMessage("/lonewolf next", { expandPromptTemplates: true });
+				deferHandoff("/lonewolf next", true);
 			} else {
 				const isTui = ctx.hasUI && ctx.mode === "tui";
 				if (isTui) {
@@ -936,7 +944,8 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 				gitSnapshot,
 			});
 
-			const isTaskComplete = params.isTaskComplete === true;
+			const isTaskComplete = params.isTaskComplete === true &&
+				normalizeChecklist(params.taskChecklist ?? []).every(item => item.mark === "x");
 			const committed = commitHandoff({
 				handoffRoot,
 				chainId,

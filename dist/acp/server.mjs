@@ -5554,12 +5554,12 @@ function defaultOnErrorOptionalStringTag(schema, key) {
     if (value === null || typeof value !== "object" || Array.isArray(value)) {
       return value;
     }
-    const record4 = value;
-    const tag = record4[key];
+    const record5 = value;
+    const tag = record5[key];
     if (tag === void 0 || tag === null || typeof tag === "string") {
       return value;
     }
-    const normalized = { ...record4 };
+    const normalized = { ...record5 };
     delete normalized[key];
     return normalized;
   }, schema);
@@ -5578,8 +5578,8 @@ function wideInt() {
 function forbidKeys(schema, keys) {
   return unknown().transform((value, context) => {
     if (value !== null && typeof value === "object" && !Array.isArray(value)) {
-      const record4 = value;
-      const present = keys.filter((key) => Object.hasOwn(record4, key) && record4[key] !== void 0);
+      const record5 = value;
+      const present = keys.filter((key) => Object.hasOwn(record5, key) && record5[key] !== void 0);
       if (present.length > 0) {
         for (const key of present) {
           context.addIssue({
@@ -5638,8 +5638,8 @@ function exactlyOneByRequiredKeys(options, requiredKeys) {
       });
       return NEVER;
     }
-    const record4 = value;
-    const candidates = requiredKeys.flatMap((keys, index) => keys.every((key) => Object.hasOwn(record4, key) && record4[key] !== void 0) ? [index] : []);
+    const record5 = value;
+    const candidates = requiredKeys.flatMap((keys, index) => keys.every((key) => Object.hasOwn(record5, key) && record5[key] !== void 0) ? [index] : []);
     if (candidates.length !== 1) {
       context.addIssue({
         code: "custom",
@@ -18286,20 +18286,20 @@ function boundedFallback(result) {
   return boundedText(toolResultToText(result));
 }
 function piResultParts(result) {
-  const record4 = result ?? {};
-  const details = record4.details ?? {};
+  const record5 = result ?? {};
+  const details = record5.details ?? {};
   const text3 = (value) => typeof value === "string" ? value : void 0;
   const number3 = (value) => typeof value === "number" ? value : void 0;
-  if (Array.isArray(record4.content)) {
-    const texts = record4.content.map(
+  if (Array.isArray(record5.content)) {
+    const texts = record5.content.map(
       (block) => block && typeof block === "object" && "type" in block && "text" in block && block.type === "text" ? text3(block.text) : ""
     ).filter(Boolean);
     if (texts.length) return { contentText: texts.join("") };
   }
   return {
-    stdout: text3(details.stdout) ?? text3(record4.stdout) ?? text3(details.output) ?? text3(record4.output),
-    stderr: text3(details.stderr) ?? text3(record4.stderr),
-    exitCode: number3(details.exitCode) ?? number3(record4.exitCode) ?? number3(details.code) ?? number3(record4.code),
+    stdout: text3(details.stdout) ?? text3(record5.stdout) ?? text3(details.output) ?? text3(record5.output),
+    stderr: text3(details.stderr) ?? text3(record5.stderr),
+    exitCode: number3(details.exitCode) ?? number3(record5.exitCode) ?? number3(details.code) ?? number3(record5.code),
     contentText: void 0
   };
 }
@@ -18416,8 +18416,8 @@ function isBashTool(toolName) {
   return toolName.toLowerCase() === "bash";
 }
 function bashCommand(value) {
-  const record4 = value;
-  const command = record4?.command ?? record4?.cmd ?? record4?.args?.command ?? record4?.args?.cmd ?? record4?.input?.command ?? record4?.input?.cmd ?? record4?.rawInput?.command ?? record4?.rawInput?.cmd ?? record4?.toolInput?.command ?? record4?.toolInput?.cmd ?? record4?.details?.command ?? record4?.details?.cmd;
+  const record5 = value;
+  const command = record5?.command ?? record5?.cmd ?? record5?.args?.command ?? record5?.args?.cmd ?? record5?.input?.command ?? record5?.input?.cmd ?? record5?.rawInput?.command ?? record5?.rawInput?.cmd ?? record5?.toolInput?.command ?? record5?.toolInput?.cmd ?? record5?.details?.command ?? record5?.details?.cmd;
   return typeof command === "string" && command.trim() ? command : void 0;
 }
 function bashResultText(result) {
@@ -18544,15 +18544,15 @@ function findUniqueLineNumber(text3, needle) {
   return line;
 }
 function getToolPath(args) {
-  const record4 = args;
-  if (typeof record4?.path === "string") return record4.path;
-  if (typeof record4?.file_path === "string") return record4.file_path;
+  const record5 = args;
+  if (typeof record5?.path === "string") return record5.path;
+  if (typeof record5?.file_path === "string") return record5.file_path;
   return void 0;
 }
 function getEditOldTexts(args) {
-  const record4 = args;
+  const record5 = args;
   const oldTexts = [];
-  let edits = record4?.edits;
+  let edits = record5?.edits;
   if (typeof edits === "string") {
     try {
       edits = JSON.parse(edits);
@@ -18560,7 +18560,7 @@ function getEditOldTexts(args) {
       edits = void 0;
     }
   }
-  const legacyPaired = typeof record4?.oldText === "string" && typeof record4?.newText === "string" ? record4.oldText : void 0;
+  const legacyPaired = typeof record5?.oldText === "string" && typeof record5?.newText === "string" ? record5.oldText : void 0;
   if (legacyPaired !== void 0) oldTexts.push(legacyPaired);
   const malformed = [];
   if (Array.isArray(edits)) {
@@ -18574,7 +18574,7 @@ function getEditOldTexts(args) {
       }
     }
   }
-  if (typeof record4?.oldText === "string" && !oldTexts.includes(record4.oldText)) oldTexts.push(record4.oldText);
+  if (typeof record5?.oldText === "string" && !oldTexts.includes(record5.oldText)) oldTexts.push(record5.oldText);
   oldTexts.push(...malformed);
   return oldTexts;
 }
@@ -19135,9 +19135,9 @@ function isPlainTextRequest(event) {
 }
 function isAcceptedFormResponse(value) {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const record4 = value;
-  if (record4.action !== "accept") return false;
-  return typeof record4.content === "object" && record4.content !== null && !Array.isArray(record4.content);
+  const record5 = value;
+  if (record5.action !== "accept") return false;
+  return typeof record5.content === "object" && record5.content !== null && !Array.isArray(record5.content);
 }
 async function unsupported(host, method, reason) {
   await host.emit({
@@ -19188,10 +19188,10 @@ function waitForDialog(event, host, request) {
 import { randomUUID as randomUUID5 } from "node:crypto";
 function messageKey(message) {
   if (typeof message !== "object" || message === null) return void 0;
-  const record4 = message;
-  if (record4.role !== "assistant" && record4.role !== "user") return void 0;
-  if (typeof record4.timestamp !== "number" || !Number.isFinite(record4.timestamp)) return void 0;
-  return `${record4.role}:${record4.timestamp}`;
+  const record5 = message;
+  if (record5.role !== "assistant" && record5.role !== "user") return void 0;
+  if (typeof record5.timestamp !== "number" || !Number.isFinite(record5.timestamp)) return void 0;
+  return `${record5.role}:${record5.timestamp}`;
 }
 var MessageIds = class {
   occurrences = /* @__PURE__ */ new Map();
@@ -20380,6 +20380,9 @@ var SubagentBridge = class {
 };
 
 // src/acp/core/session.ts
+function record3(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? value : void 0;
+}
 function toUsageUpdate(stats) {
   const used = stats?.contextUsage?.tokens;
   const size = stats?.contextUsage?.contextWindow;
@@ -20405,6 +20408,7 @@ function keepaliveIntervalMs() {
 }
 var PiAcpSession = class {
   sessionId;
+  piSessionId;
   cwd;
   mcpServers;
   mcpInjection;
@@ -20453,7 +20457,7 @@ var PiAcpSession = class {
   keepaliveTimer = null;
   lastUpdateSentAt = Date.now();
   constructor(opts) {
-    this.sessionId = opts.sessionId;
+    this.sessionId = this.piSessionId = opts.sessionId;
     this.cwd = opts.cwd;
     this.mcpServers = opts.mcpServers;
     this.mcpInjection = opts.mcpInjection ?? null;
@@ -20558,6 +20562,8 @@ var PiAcpSession = class {
     this.interactions.abort();
     this.unsubscribe?.();
     const turn = this.pendingTurn;
+    clearTimeout(turn?.lonewolf?.deadline);
+    clearTimeout(turn?.deferred?.deadline);
     this.pendingTurn = null;
     const queued = this.turnQueue.splice(0);
     void this.flushEmits().then(() => {
@@ -20600,7 +20606,7 @@ var PiAcpSession = class {
         this.cancelRequested = true;
         this.interactions.abort();
         this.tools.failOutstanding("Cancelled.");
-        void this.proc.abort().catch(() => {
+        void this.abortTurn().catch(() => {
         });
       } else {
         const index = this.turnQueue.indexOf(queued);
@@ -20637,7 +20643,12 @@ var PiAcpSession = class {
       for (const t of queued) t.resolve("cancelled");
       this.emitQueueState(Boolean(this.pendingTurn));
     }
-    await this.proc.abort();
+    await this.abortTurn();
+  }
+  async abortTurn() {
+    const gate = this.pendingTurn?.lonewolf;
+    const revoke = gate && this.proc.prompt(`/lonewolf cancel-submission ${gate.chainId} ${gate.chainIndex} ${gate.u1}`, [], 5e3);
+    await Promise.all([revoke, this.proc.abort(), this.pendingTurn?.checkingSession]);
   }
   wasCancelRequested() {
     return this.cancelRequested;
@@ -20773,19 +20784,104 @@ var PiAcpSession = class {
     await this.flushEmits();
     return stats;
   }
-  async settleTurn() {
+  handleLonewolfCheckpoint(entry) {
+    const turn = this.pendingTurn;
+    if (!turn || turn.completing || entry?.type !== "custom") return;
+    const data = record3(entry.data);
+    const chainIndex = data?.chainIndex;
+    const chainId = data?.chainId;
+    if (typeof chainIndex !== "number" || !Number.isInteger(chainIndex) || chainIndex < 1 || typeof chainId !== "string" || !/^[a-z0-9-]+$/.test(chainId)) return;
+    if (entry.customType === "pi-tachikoma:lonewolf-deferred" && data?.sessionId === this.piSessionId) {
+      const key = `deferred:${this.piSessionId}:${entry.id}`;
+      if (turn.lonewolf || typeof entry.id !== "string" || this.seenCustomEntries.has(key)) return;
+      this.seenCustomEntries.add(key);
+      turn.deferred = { chainId, chainIndex };
+      return;
+    }
+    const stage = record3(data?.enhancement);
+    if (entry.customType !== "pi-tachikoma:lonewolf-state" || !data?.enabled || !stage) return;
+    const { phase, u1, sessionId } = stage;
+    const gate = turn.lonewolf;
+    if (!gate) {
+      if (turn.enhancement || data.phase !== "running" || phase !== "enhancing" || turn.firstUserTimestamp === void 0 || stage.u1Timestamp !== turn.firstUserTimestamp || typeof sessionId !== "string" || !sessionId || typeof u1 !== "string" || !/^[\w-]+$/.test(u1)) return;
+      if (turn.deferred && (turn.deferred.chainId !== chainId || turn.deferred.chainIndex !== chainIndex)) return;
+      const key = `lonewolf:${sessionId}:${chainId}:${chainIndex}:${u1}`;
+      if (this.seenCustomEntries.has(key)) return;
+      if (sessionId !== this.piSessionId) {
+        turn.checkingSession = this.proc.getState(SESSION_STATS_TIMEOUT_MS).catch(() => null).then((state) => {
+          turn.checkingSession = void 0;
+          if (this.pendingTurn !== turn) return;
+          if (!state) return this.dispose("error");
+          if (record3(state)?.sessionId !== sessionId) return;
+          this.piSessionId = sessionId;
+          this.handleLonewolfCheckpoint(entry);
+        });
+        return;
+      }
+      this.seenCustomEntries.add(key);
+      turn.deferred = void 0;
+      turn.enhancement = "active";
+      turn.lonewolf = { chainId, chainIndex, u1, submitting: false };
+      if (this.cancelRequested) void this.abortTurn().catch(() => {
+      });
+      return;
+    }
+    if (sessionId !== this.piSessionId || gate.chainId !== chainId || gate.chainIndex !== chainIndex || gate.u1 !== u1) return;
+    const handoff = data.phase === "handoff_required" || data.phase === "handoff_ready";
+    if (!handoff && phase === "submitting") {
+      gate.submitting = true;
+      return;
+    }
+    if (!handoff && phase === "executing" && gate.submitting && typeof stage.u2 === "string" && stage.u2 !== u1) {
+      turn.settled = false;
+    } else if (!handoff && (phase === "cancelled" || phase === "submission_unconfirmed")) {
+      turn.enhancement = phase === "cancelled" ? "cancelled" : "error";
+      turn.outcome = turn.enhancement;
+      turn.errorMessage = "Lonewolf submission was not confirmed.";
+      if (stage.awaitSettlement) turn.settled = false;
+    } else if (!handoff) return;
+    clearTimeout(gate.deadline);
+    turn.lonewolf = void 0;
+    if (turn.settled) void this.completeTurn(turn);
+  }
+  async settleTurn(aborted2 = false) {
     this.inAgentLoop = false;
     const turn = this.pendingTurn;
-    if (turn) {
-      turn.settled = true;
-      if (turn.acknowledged) await this.completeTurn(turn);
-    } else {
+    if (!turn) {
       await this.publishContextUsage();
       this.startNextTurn();
+      return;
     }
+    turn.settled = true;
+    if (!aborted2 && turn.deferred && !turn.deferred.deadline) {
+      const pending = turn.deferred;
+      turn.firstUserTimestamp = void 0;
+      turn.enhancement = void 0;
+      pending.deadline = setTimeout(() => {
+        if (this.pendingTurn === turn && turn.deferred === pending) this.dispose("error");
+      }, 35e3).unref();
+      return;
+    }
+    clearTimeout(turn.deferred?.deadline);
+    turn.deferred = void 0;
+    const gate = turn.lonewolf;
+    if (!aborted2 && gate?.submitting) {
+      gate.deadline ??= setTimeout(() => {
+        if (this.pendingTurn === turn && turn.lonewolf === gate) this.dispose("error");
+      }, 35e3).unref();
+      return;
+    }
+    if (gate) {
+      clearTimeout(gate.deadline);
+      turn.lonewolf = void 0;
+      turn.outcome = aborted2 ? "cancelled" : "error";
+      turn.errorMessage = "Lonewolf enhancement ended without a submission.";
+    } else if (aborted2 && turn.outcome !== "error") turn.outcome = "cancelled";
+    await this.completeTurn(turn);
   }
   async completeTurn(turn) {
-    if (this.pendingTurn !== turn || turn.completing || !turn.acknowledged) return;
+    if (turn.checkingSession) await turn.checkingSession;
+    if (this.pendingTurn !== turn || turn.completing || !turn.acknowledged || turn.lonewolf || turn.deferred) return;
     turn.completing = true;
     this.tools.failOutstanding(this.cancelRequested ? "Cancelled." : "Turn ended before the tool completed.");
     const postStats = await this.publishContextUsage();
@@ -20805,7 +20901,14 @@ var PiAcpSession = class {
           timer.unref?.();
         })
       ]);
-      const usage = deriveTurnUsage(preStats, postStats);
+      let usage = deriveTurnUsage(preStats, postStats);
+      if (turn.enhancement) {
+        const totalTokens = (postStats?.tokens?.total ?? NaN) - (preStats?.tokens?.total ?? NaN);
+        const outputTokens = (postStats?.tokens?.output ?? NaN) - (preStats?.tokens?.output ?? NaN);
+        if (Number.isSafeInteger(totalTokens) && Number.isSafeInteger(outputTokens) && totalTokens >= outputTokens && outputTokens >= 0) {
+          usage = { totalTokens, inputTokens: totalTokens - outputTokens, outputTokens };
+        }
+      }
       if (usage && turn.queued.acp) turn.queued.acp.usage = usage;
       turn.resolve(turn.outcome ?? "end_turn");
     }
@@ -20909,17 +21012,24 @@ var PiAcpSession = class {
       if (typeof id === "string" && id) this.seenCustomEntries.add(id);
     }
     if (typeof message === "object" && message !== null && !Array.isArray(message)) {
-      const record4 = message;
-      if (record4.customType === "pi-tachikoma:agent-result") {
-        const details = typeof record4.details === "object" && record4.details !== null ? record4.details : void 0;
+      const record5 = message;
+      if (record5.customType === "pi-tachikoma:agent-result") {
+        const details = typeof record5.details === "object" && record5.details !== null ? record5.details : void 0;
         const agentId = typeof details?.agentId === "string" ? details.agentId : void 0;
-        const contentText = normalizePiMessageText(record4.content);
+        const contentText = normalizePiMessageText(record5.content);
         if (agentId && contentText) this.subagents.onAgentResultMessage(agentId, contentText);
       }
     }
   }
   handlePiEvent(ev) {
     const type = String(ev.type ?? "");
+    const current = this.pendingTurn;
+    if (current?.checkingSession && type !== "pi_acp_process_error") {
+      void current.checkingSession.then(() => {
+        if (current === this.pendingTurn) this.handlePiEvent(ev);
+      });
+      return;
+    }
     const toolCallId = typeof ev.toolCallId === "string" ? ev.toolCallId : void 0;
     if (type.startsWith("tool_execution_") && toolCallId && this.tools.isTerminal(toolCallId)) return;
     switch (type) {
@@ -20945,9 +21055,13 @@ var PiAcpSession = class {
           if (text3) this.emit({ type: "agent_message", messageId, content: [{ type: "text", text: text3 }] });
           if (thought) this.emit({ type: "agent_thought", messageId: `${messageId}:thought`, content: [{ type: "text", text: thought }] });
         }
-        if (message?.role === "assistant" && this.pendingTurn) {
-          this.pendingTurn.outcome = message.stopReason === "error" ? "error" : message.stopReason === "aborted" ? "cancelled" : message.stopReason === "length" ? "max_tokens" : "end_turn";
-          this.pendingTurn.errorMessage = message.stopReason === "error" && typeof message.errorMessage === "string" ? message.errorMessage : void 0;
+        const turn = this.pendingTurn;
+        if (message?.role === "user" && turn && typeof message.timestamp === "number") {
+          turn.firstUserTimestamp ??= message.timestamp;
+        }
+        if (message?.role === "assistant" && turn && !turn.lonewolf && (!turn.enhancement || turn.enhancement === "active")) {
+          turn.outcome = message.stopReason === "error" ? "error" : message.stopReason === "aborted" ? "cancelled" : message.stopReason === "length" ? "max_tokens" : "end_turn";
+          turn.errorMessage = message.stopReason === "error" && typeof message.errorMessage === "string" ? message.errorMessage : void 0;
         }
         if (messageKey(ev.message)?.startsWith("assistant:")) {
           this.activeMessageId = void 0;
@@ -20959,6 +21073,7 @@ var PiAcpSession = class {
       case "entry_appended": {
         const rawEntry = ev.entry;
         const entry = typeof rawEntry === "object" && rawEntry !== null ? rawEntry : void 0;
+        this.handleLonewolfCheckpoint(entry);
         const id = typeof entry?.id === "string" ? entry.id : void 0;
         if (entry?.type === "custom_message" && id && !this.seenCustomEntries.has(id)) {
           this.seenCustomEntries.add(id);
@@ -21111,6 +21226,8 @@ var PiAcpSession = class {
       }
       case "agent_start": {
         this.inAgentLoop = true;
+        if (current?.deferred) clearTimeout(current.deferred.deadline);
+        if (current?.lonewolf || current?.deferred) current.settled = false;
         break;
       }
       case "turn_end": {
@@ -21121,7 +21238,7 @@ var PiAcpSession = class {
         break;
       }
       case "agent_settled": {
-        void this.settleTurn();
+        void this.settleTurn(ev.aborted === true);
         break;
       }
       default:
@@ -21261,33 +21378,33 @@ var SessionManager = class {
 };
 
 // src/pi-rpc/views.ts
-function record3(value) {
+function record4(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value : {};
 }
 function piStateSessionId(state) {
-  const v = record3(state).sessionId;
+  const v = record4(state).sessionId;
   return typeof v === "string" ? v : null;
 }
 function piStateSessionFile(state) {
-  const v = record3(state).sessionFile;
+  const v = record4(state).sessionFile;
   return typeof v === "string" ? v : null;
 }
 function piStateMessageCount(state) {
-  const v = record3(state).messageCount;
+  const v = record4(state).messageCount;
   return typeof v === "number" ? v : 0;
 }
 function piStateAutoCompactionEnabled(state) {
-  return Boolean(record3(state).autoCompactionEnabled);
+  return Boolean(record4(state).autoCompactionEnabled);
 }
 function piStateDeliveryMode(state, key) {
-  return String(record3(state)[key] ?? "");
+  return String(record4(state)[key] ?? "");
 }
 function piMessagesList(data) {
-  const messages = record3(data).messages;
+  const messages = record4(data).messages;
   return Array.isArray(messages) ? messages : [];
 }
 function piModelsList(data) {
-  const models = record3(data).models;
+  const models = record4(data).models;
   return Array.isArray(models) ? models : [];
 }
 
@@ -22563,26 +22680,26 @@ async function restoreMessagesWithSubagents(session, messages, emit) {
   const children = /* @__PURE__ */ new Set();
   let compacted = false;
   for (const message of messages) {
-    const record4 = typeof message === "object" && message !== null ? message : void 0;
-    if (record4?.role === "compactionSummary") compacted = true;
+    const record5 = typeof message === "object" && message !== null ? message : void 0;
+    if (record5?.role === "compactionSummary") compacted = true;
     let childUpdates = [];
-    if (record4?.role === "toolResult" && typeof record4.toolCallId === "string" && record4.toolCallId) {
-      const launch = record4.toolName === "Agent";
-      const reference = record4.toolName === "SendMessage" && !record4.isError;
-      const agentId = (launch || reference) && subagentDetailsFromResult(record4)?.agentId;
-      const runId = record4.toolName === "Workflow" && workflowDetailsFromResult(record4)?.runId;
+    if (record5?.role === "toolResult" && typeof record5.toolCallId === "string" && record5.toolCallId) {
+      const launch = record5.toolName === "Agent";
+      const reference = record5.toolName === "SendMessage" && !record5.isError;
+      const agentId = (launch || reference) && subagentDetailsFromResult(record5)?.agentId;
+      const runId = record5.toolName === "Workflow" && workflowDetailsFromResult(record5)?.runId;
       if (agentId && !replayed.has(agentId)) {
         replayed.add(agentId);
-        childUpdates = session.replaySubagent(launch ? record4.toolCallId : void 0, record4, !!emit);
+        childUpdates = session.replaySubagent(launch ? record5.toolCallId : void 0, record5, !!emit);
       } else if (runId && !replayed.has(runId)) {
         replayed.add(runId);
-        childUpdates = session.replayWorkflow(record4.toolCallId, record4, !!emit);
+        childUpdates = session.replayWorkflow(record5.toolCallId, record5, !!emit);
       }
     }
     if (!emit) continue;
     for (const update of childUpdates) if (update.type === "subagent") children.add(update.sessionId);
     const first = childUpdates[0];
-    const declareFirst = first?.type === "subagent" && record4?.toolName !== "Workflow";
+    const declareFirst = first?.type === "subagent" && record5?.toolName !== "Workflow";
     if (declareFirst) await emit(first);
     for (const update of session.replayMessage(message)) await emit(update);
     for (let i = declareFirst ? 1 : 0; i < childUpdates.length; i++) await emit(childUpdates[i]);

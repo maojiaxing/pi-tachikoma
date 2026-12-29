@@ -350,6 +350,26 @@ test("turn_end ignores aborted/error outcomes and commits the handoff alongside 
 	await env.emit("session_shutdown", { type: "session_shutdown", reason: "quit" });
 });
 
+for (const [taskChecklist, complete] of [
+	[undefined, true], [["- [X] tested", "* [x] built"], true],
+	[["[x] built", "[ ] test"], false], [["- [~] testing"], false], [["* [!] verify"], false], [["verify"], false],
+] as const) test(`write_handoff checks completion against ${taskChecklist ?? "omitted checklist"}`, async t => {
+	const env = createMockEnv(makeWorkspace(t));
+	registerLonewolf(env.pi);
+	await env.emit("session_start", { reason: "startup" });
+	await env.runCommand("handoff");
+	const { details } = await env.tools.get(WRITE_HANDOFF_TOOL_NAME).execute("call", {
+		nextSessionFocus: "Verify", verifiedState: [], uncertaintiesAndBlockers: [], rejectedAlternatives: [],
+		artifactRefs: [], nextActions: [], taskChecklist, isTaskComplete: true,
+	}, undefined, undefined, env.ctx);
+	const root = getHandoffRoot(env.cwd);
+	assert.equal(details.isTaskComplete, complete);
+	assert.equal(readChainMeta(root, details.chainId)?.status, complete ? "completed" : "pending");
+	assert.equal(readChainLock(root, details.chainId)?.sessionId, complete ? undefined : env.sessionId);
+	assert.equal(getLonewolfHudState(env.sessionId)?.phase, complete ? undefined : "handoff_ready");
+	await env.emit("session_shutdown", { reason: "quit" });
+});
+
 test("session_before_compact handles manual, threshold, and overflow correctly", async (t) => {
 	const cwd = makeWorkspace(t);
 	const env = createMockEnv(cwd, { sessionFile: undefined }); // also test --no-session in-memory

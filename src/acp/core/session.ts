@@ -39,6 +39,8 @@ type PendingTurn = {
   /** Context-token snapshot taken when the turn started (null on stats failure). */
   preStats: Promise<PiSessionStats | null>
   firstUserTimestamp?: number
+  deferred?: { chainId: string; chainIndex: number; deadline?: NodeJS.Timeout }
+  checkingSession?: Promise<void>
   enhancement?: 'active' | 'cancelled' | 'error'
   lonewolf?: { chainId: string; chainIndex: number; u1: string; submitting: boolean; deadline?: NodeJS.Timeout }
   completing?: boolean
@@ -111,6 +113,7 @@ function keepaliveIntervalMs(): number {
 
 export class PiAcpSession {
   readonly sessionId: string
+  private piSessionId: string
   readonly cwd: string
   readonly mcpServers: McpServer[]
   readonly mcpInjection: McpInjectionPlanner | null
@@ -179,7 +182,7 @@ export class PiAcpSession {
     sessionFile?: string | null
     onCancelSubagent?: (target: SubagentCancelTarget) => Promise<void> | void
   }) {
-    this.sessionId = opts.sessionId
+    this.sessionId = this.piSessionId = opts.sessionId
     this.cwd = opts.cwd
     this.mcpServers = opts.mcpServers
     this.mcpInjection = opts.mcpInjection ?? null
@@ -297,6 +300,7 @@ export class PiAcpSession {
     this.unsubscribe?.()
     const turn = this.pendingTurn
     clearTimeout(turn?.lonewolf?.deadline)
+    clearTimeout(turn?.deferred?.deadline)
     this.pendingTurn = null
     const queued = this.turnQueue.splice(0)
     void this.flushEmits().then(() => {
@@ -412,7 +416,7 @@ export class PiAcpSession {
     const gate = this.pendingTurn?.lonewolf
     // Pi's abort alone is a no-op while the deferred U2 input is in preflight.
     const revoke = gate && this.proc.prompt(`/lonewolf cancel-submission ${gate.chainId} ${gate.chainIndex} ${gate.u1}`, [], 5000)
-    await Promise.all([revoke, this.proc.abort()])
+    await Promise.all([revoke, this.proc.abort(), this.pendingTurn?.checkingSession])
   }
 
   wasCancelRequested(): boolean {
@@ -581,28 +585,52 @@ export class PiAcpSession {
 
   private handleLonewolfCheckpoint(entry: Record<string, unknown> | undefined): void {
     const turn = this.pendingTurn
-    if (!turn || turn.completing || entry?.type !== 'custom' || entry.customType !== 'pi-tachikoma:lonewolf-state') return
+    if (!turn || turn.completing || entry?.type !== 'custom') return
     const data = record(entry.data)
-    const stage = record(data?.enhancement)
     const chainIndex = data?.chainIndex
-    if (!data?.enabled || typeof chainIndex !== 'number' || !Number.isInteger(chainIndex) || chainIndex < 1 || stage?.sessionId !== this.sessionId) return
-    const { chainId } = data
-    const { phase, u1 } = stage
+    const chainId = data?.chainId
+    if (typeof chainIndex !== 'number' || !Number.isInteger(chainIndex) || chainIndex < 1 ||
+        typeof chainId !== 'string' || !/^[a-z0-9-]+$/.test(chainId)) return
+    if (entry.customType === 'pi-tachikoma:lonewolf-deferred' && data?.sessionId === this.piSessionId) {
+      const key = `deferred:${this.piSessionId}:${entry.id}`
+      if (turn.lonewolf || typeof entry.id !== 'string' || this.seenCustomEntries.has(key)) return
+      this.seenCustomEntries.add(key)
+      turn.deferred = { chainId, chainIndex }
+      return
+    }
+    const stage = record(data?.enhancement)
+    if (entry.customType !== 'pi-tachikoma:lonewolf-state' || !data?.enabled || !stage) return
+    const { phase, u1, sessionId } = stage
     const gate = turn.lonewolf
     if (!gate) {
       // Native messages emit message_end *before* persistence, not entry_appended.
       // Join the first live timestamp to its native ID once, then use IDs only.
       if (turn.enhancement || data.phase !== 'running' || phase !== 'enhancing' || turn.firstUserTimestamp === undefined ||
-          stage.u1Timestamp !== turn.firstUserTimestamp || typeof chainId !== 'string' || !/^[a-z0-9-]+$/.test(chainId) ||
+          stage.u1Timestamp !== turn.firstUserTimestamp || typeof sessionId !== 'string' || !sessionId ||
           typeof u1 !== 'string' || !/^[\w-]+$/.test(u1)) return
-      const key = `lonewolf:${chainId}:${chainIndex}:${u1}`
+      if (turn.deferred && (turn.deferred.chainId !== chainId || turn.deferred.chainIndex !== chainIndex)) return
+      const key = `lonewolf:${sessionId}:${chainId}:${chainIndex}:${u1}`
       if (this.seenCustomEntries.has(key)) return
+      if (sessionId !== this.piSessionId) {
+        // The ACP id stays stable across newSession(). Only this RPC process can attest the replacement.
+        turn.checkingSession = this.proc.getState(SESSION_STATS_TIMEOUT_MS).catch(() => null).then(state => {
+          turn.checkingSession = undefined
+          if (this.pendingTurn !== turn) return
+          if (!state) return this.dispose('error')
+          if (record(state)?.sessionId !== sessionId) return
+          this.piSessionId = sessionId
+          this.handleLonewolfCheckpoint(entry)
+        })
+        return
+      }
       this.seenCustomEntries.add(key)
+      turn.deferred = undefined
       turn.enhancement = 'active'
       turn.lonewolf = { chainId, chainIndex, u1, submitting: false }
+      if (this.cancelRequested) void this.abortTurn().catch(() => {})
       return
     }
-    if (gate.chainId !== chainId || gate.chainIndex !== chainIndex || gate.u1 !== u1) return
+    if (sessionId !== this.piSessionId || gate.chainId !== chainId || gate.chainIndex !== chainIndex || gate.u1 !== u1) return
     const handoff = data.phase === 'handoff_required' || data.phase === 'handoff_ready'
     if (!handoff && phase === 'submitting') {
       gate.submitting = true
@@ -630,6 +658,17 @@ export class PiAcpSession {
       return
     }
     turn.settled = true
+    if (!aborted && turn.deferred && !turn.deferred.deadline) {
+      const pending = turn.deferred
+      turn.firstUserTimestamp = undefined
+      turn.enhancement = undefined
+      pending.deadline = setTimeout(() => {
+        if (this.pendingTurn === turn && turn.deferred === pending) this.dispose('error')
+      }, 35_000).unref()
+      return
+    }
+    clearTimeout(turn.deferred?.deadline)
+    turn.deferred = undefined
     const gate = turn.lonewolf
     if (!aborted && gate?.submitting) {
       // The extension expires delivery at 30s. A lost terminal checkpoint must
@@ -649,7 +688,8 @@ export class PiAcpSession {
   }
 
   private async completeTurn(turn: PendingTurn): Promise<void> {
-    if (this.pendingTurn !== turn || turn.completing || !turn.acknowledged || turn.lonewolf) return
+    if (turn.checkingSession) await turn.checkingSession
+    if (this.pendingTurn !== turn || turn.completing || !turn.acknowledged || turn.lonewolf || turn.deferred) return
     turn.completing = true
     this.tools.failOutstanding(this.cancelRequested ? 'Cancelled.' : 'Turn ended before the tool completed.')
     // Ensure all updates derived from pi events (plus the final usage update) are
@@ -835,6 +875,12 @@ export class PiAcpSession {
 
   private handlePiEvent(ev: PiRpcEvent) {
     const type = String((ev as any).type ?? '')
+    const current = this.pendingTurn
+    if (current?.checkingSession && type !== 'pi_acp_process_error') {
+      // Preserve wire order, including settlement, while the replacement ID is verified.
+      void current.checkingSession.then(() => { if (current === this.pendingTurn) this.handlePiEvent(ev) })
+      return
+    }
     const toolCallId = typeof ev.toolCallId === 'string' ? ev.toolCallId : undefined
     if (type.startsWith('tool_execution_') && toolCallId && this.tools.isTerminal(toolCallId)) return
 
@@ -1075,7 +1121,8 @@ export class PiAcpSession {
 
       case 'agent_start': {
         this.inAgentLoop = true
-        if (this.pendingTurn?.lonewolf) this.pendingTurn.settled = false
+        if (current?.deferred) clearTimeout(current.deferred.deadline)
+        if (current?.lonewolf || current?.deferred) current.settled = false
         break
       }
 

@@ -356,17 +356,16 @@ function formatNumberedList(items: readonly string[]): string {
 	return cleaned.map((item, idx) => `${idx + 1}. ${item}`).join("\n");
 }
 
-function formatChecklist(items: readonly string[]): string {
+export function normalizeChecklist(items: readonly string[]) {
 	const cleaned = items.map((item) => item.trim().replace(/^[-*]\s+/, "")).filter(Boolean);
-	if (cleaned.length === 0) return "- (none)";
 	return cleaned.map((item) => {
 		const match = item.match(/^\[([xX~! ])\]\s*(.*)$/);
-		if (match) {
-			const mark = match[1] === "X" ? "x" : match[1];
-			return `- [${mark}] ${match[2]}`;
-		}
-		return `- [ ] ${item}`;
-	}).join("\n");
+		return { mark: match?.[1].toLowerCase() ?? " ", text: match?.[2] ?? item };
+	});
+}
+
+function formatChecklist(items: readonly string[]): string {
+	return normalizeChecklist(items).map(({ mark, text }) => `- [${mark}] ${text}`).join("\n") || "- (none)";
 }
 
 export function renderHandoffMarkdown(input: HandoffMarkdownInput): string {

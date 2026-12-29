@@ -412,6 +412,7 @@ function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
 export function syncToolPolicy(
 	pi: Pick<ExtensionAPI, "getActiveTools" | "getAllTools" | "setActiveTools">,
 	state: LonewolfState,
+	turnTool?: string,
 ): void {
 	let active: string[];
 	let allToolNames: Set<string>;
@@ -443,7 +444,9 @@ export function syncToolPolicy(
 			}
 			next.push(tool);
 		}
-		if (state.phase === "handoff_required" && allToolNames.has(WRITE_HANDOFF_TOOL_NAME)) {
+		// turn_start follows durable declarations but precedes Pi's executable snapshot.
+		if (turnTool && allToolNames.has(turnTool)) next.push(turnTool);
+		if ((turnTool || state.phase === "handoff_required") && allToolNames.has(WRITE_HANDOFF_TOOL_NAME)) {
 			next.push(WRITE_HANDOFF_TOOL_NAME);
 		}
 		state.withdrawnTools = [...withdrawn];

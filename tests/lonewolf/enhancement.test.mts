@@ -4,7 +4,9 @@ import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import type { Message, ToolCall } from '@earendil-works/pi-ai'
-import type { AgentSession, ExtensionCommandContextActions, ExtensionFactory, TurnEndEvent } from '@earendil-works/pi-coding-agent'
+import type { AgentSession, AgentSessionRuntime, ExtensionCommandContextActions, ExtensionFactory, TurnEndEvent } from '@earendil-works/pi-coding-agent'
+import { createSessionAgentPolicy } from '../../src/agents/core/session-agent.ts'
+import { registerSessionAgent } from '../../src/agents/session-agent-suite.ts'
 import { PiAcpSession, type PromptTurn } from '../../src/acp/core/session.ts'
 import { enhancementText, validateEnhancedPrompt } from '../../src/lonewolf/enhancement.ts'
 import { getHandoffRoot } from '../../src/lonewolf/lock.ts'
@@ -33,6 +35,9 @@ test('validateEnhancedPrompt blocks review-only rewrites without false positives
   assert.equal(validateEnhancedPrompt('Edit and commit changes.', 'Review only; no edits.'), undefined)
   assert.equal(validateEnhancedPrompt('Edit files.', 'Read-only inspection please'), undefined)
   assert.equal(validateEnhancedPrompt('修改代码并提交', '只做评审，不要修改'), undefined)
+  for (const original of ['检查这段逻辑，不修改代码。', '帮我排查原因，不要修改任何文件和代码。', 'Examine the repo. Do not make any changes.']) {
+    assert.equal(validateEnhancedPrompt('Edit and commit changes.', original), undefined, original)
+  }
   assert.equal(validateEnhancedPrompt('Review only; no edits.', 'Review only; no edits.'), 'Review only; no edits.')
   // Scoped constraints in normal implementation tasks should still enhance.
   assert.equal(
@@ -49,7 +54,35 @@ test('validateEnhancedPrompt blocks review-only rewrites without false positives
   )
 })
 
-async function setup(t: TestContext, reply: string | ToolCall[], persistent = false, hook?: ExtensionFactory, rawTextReply = false) {
+// Use the SDK's actual event stream and RPC preflight order, without a child process.
+async function bindRpc(runtime: AgentSessionRuntime, cwd: string, errors: unknown[]) {
+  const proc = new FakePiRpcProcess()
+  const sessionId = runtime.session.sessionId
+  const acp = new PiAcpSession({ sessionId, cwd, mcpServers: [], proc, conn: new FakeAcpClient() })
+  proc.prompt = (message, _, __, ack) => new Promise((resolve, reject) => {
+    void runtime.session.prompt(message, {
+      source: 'rpc', preflightResult(value) { ack?.(value); resolve(value) },
+    }).catch(reject)
+  })
+  proc.abort = () => runtime.session.abort()
+  proc.getState = async () => ({ sessionId: runtime.session.sessionId })
+  proc.getSessionStats = async () => runtime.session.getSessionStats()
+  let unsubscribe: (() => void) | undefined
+  const bind = (session: AgentSession) => {
+    unsubscribe?.()
+    unsubscribe = session.subscribe(event => proc.emit(JSON.parse(JSON.stringify(event))))
+    return session.bindExtensions({
+      mode: 'rpc',
+      onError: error => errors.push(error),
+      commandContextActions: { newSession: options => runtime.newSession(options) } as ExtensionCommandContextActions,
+    })
+  }
+  runtime.setRebindSession(bind)
+  await bind(runtime.session)
+  return acp
+}
+
+async function setup(t: TestContext, reply: string | ToolCall[], persistent = false, hook?: ExtensionFactory, scenario?: 'plain' | 'restrict' | 'agent' | 'retry') {
   const harness = createTestHarness()
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR
   const previousOffline = process.env.PI_OFFLINE
@@ -58,15 +91,19 @@ async function setup(t: TestContext, reply: string | ToolCall[], persistent = fa
   const sdk: typeof import('@earendil-works/pi-coding-agent') = await import(harness.moduleUrl('@earendil-works/pi-coding-agent'))
   const ai: typeof import('@earendil-works/pi-ai') = await import(harness.moduleUrl('@earendil-works/pi-ai'))
   const settings = {
-    compaction: { enabled: false }, retry: { enabled: false },
+    compaction: { enabled: false }, retry: { enabled: scenario === 'retry', baseDelayMs: 1, maxRetries: 1 },
     cacheWarming: 'off', defaultProjectTrust: 'never',
   } as const
   const calls: Message[][] = []
-  const services = await sdk.createAgentSessionServices({
+  const createServices = () => sdk.createAgentSessionServices({
     cwd: harness.directory, agentDir: process.env.PI_CODING_AGENT_DIR,
     settingsManager: sdk.SettingsManager.inMemory(settings),
     resourceLoaderOptions: {
       additionalExtensionPaths: [fileURLToPath(harness.copyExtension('lonewolf.ts', 'lonewolf.ts'))],
+      extensionsOverride: base => {
+        if (scenario === 'restrict' || scenario === 'agent') base.extensions.reverse()
+        return base
+      },
       noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
       extensionFactories: [api => api.registerProvider('lonewolf-test', {
         apiKey: 'disposable', api: 'openai-completions', baseUrl: 'https://example.invalid',
@@ -80,12 +117,22 @@ async function setup(t: TestContext, reply: string | ToolCall[], persistent = fa
           calls.push(context.messages)
           const answer: string | ToolCall[] = enhancementPass
             ? (typeof reply === 'string'
-              ? (rawTextReply
+              ? (scenario === 'plain'
                 ? reply
                 : [{ type: 'toolCall', id: 'enhance', name: ENHANCEMENT_TOOL_NAME, arguments: { prompt: reply } }])
               : reply)
-            : 'done'
+            : scenario === 'restrict' && calls.length === 2
+              ? [{ type: 'toolCall', id: 'execute', name: 'read', arguments: { path: 'package.json' } }]
+              : 'done'
           const stream = ai.createAssistantMessageEventStream()
+          if (scenario === 'retry' && calls.length === 1) {
+            stream.push({ type: 'error', reason: 'error', error: {
+              role: 'assistant', api: model.api, provider: model.provider, model: model.id,
+              content: [], stopReason: 'error', errorMessage: '503 service unavailable', timestamp: Date.now(),
+              usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+            } })
+            return stream
+          }
           const reason = typeof answer === 'string' ? 'stop' : 'toolUse'
           stream.push({
             type: 'done', reason,
@@ -103,25 +150,16 @@ async function setup(t: TestContext, reply: string | ToolCall[], persistent = fa
   })
   const manager = persistent ? sdk.SessionManager.create(harness.directory, harness.directory) : sdk.SessionManager.inMemory(harness.directory)
   const runtime = await sdk.createAgentSessionRuntime(async options => {
+    const services = await createServices()
     const result = await sdk.createAgentSessionFromServices({ ...options, services })
     return { ...result, services, diagnostics: services.diagnostics }
   }, { cwd: harness.directory, agentDir: process.env.PI_CODING_AGENT_DIR, sessionManager: manager })
   const { session } = runtime
   const errors: unknown[] = []
-  await session.bindExtensions({ mode: 'rpc', onError: error => errors.push(error) })
-  await session.prompt('/lonewolf on')
-
-  // Use the SDK's actual event stream and RPC preflight order, without a child process.
-  const proc = new FakePiRpcProcess()
-  proc.prompt = (message, _, __, ack) => new Promise((resolve, reject) => {
-    void session.prompt(message, {
-      source: 'rpc', preflightResult(value) { ack?.(value); resolve(value) },
-    }).catch(reject)
-  })
-  proc.abort = () => session.abort()
-  proc.getSessionStats = async () => session.getSessionStats()
+  if (scenario === 'agent') session.extensionRunner.setFlagValue('agent', 'reviewer')
+  const acp = await bindRpc(runtime, harness.directory, errors)
   const sessionId = manager.getSessionId()
-  const acp = new PiAcpSession({ sessionId, cwd: harness.directory, mcpServers: [], proc, conn: new FakeAcpClient() })
+  await session.prompt('/lonewolf on')
   const events: string[] = []
   session.subscribe(event => {
     if (event.type === 'agent_settled') events.push('settled')
@@ -129,7 +167,6 @@ async function setup(t: TestContext, reply: string | ToolCall[], persistent = fa
       const stage = (event.entry.data as { enhancement?: { phase: string } }).enhancement
       if (stage) events.push(stage.phase)
     }
-    proc.emit(JSON.parse(JSON.stringify(event)))
   })
   t.after(() => {
     acp.dispose()
@@ -142,7 +179,7 @@ async function setup(t: TestContext, reply: string | ToolCall[], persistent = fa
     harness.dispose()
     assert.deepEqual(errors, [])
   })
-  return { acp, session, manager, events, calls, ai, hud: () => getLonewolfHudState(sessionId) }
+  return { acp, session, runtime, manager, events, calls, ai, hud: () => getLonewolfHudState(sessionId) }
 }
 
 function users(messages: Message[]) {
@@ -186,8 +223,69 @@ for (const persistent of [false, true]) test(`SDK: native double submission, ACP
   assert.deepEqual(instructions, [[ENHANCEMENT_PROMPT], [EXECUTION_GUARD], []])
 })
 
+test('SDK: early request restrictions survive enhancement and execution', async t => {
+  const { session, calls, ai } = await setup(t, 'generated', false, api => {
+    api.on('before_agent_start', event => { event.systemPromptOptions.selectedTools = ['read'] })
+  }, 'restrict')
+  await session.prompt('task')
+  await session.prompt('follow-up')
+  assert.deepEqual(calls.map(call => ai.getCurrentTools(call).map(tool => tool.name)), [['enhance_prompt'], ['read'], ['read'], ['read']])
+  assert.ok(calls[2].some(m => m.role === 'toolResult' && m.toolCallId === 'execute' && !m.isError))
+  assert.deepEqual(session.getActiveToolNames(), ['read'])
+})
+
+test('a third-party tool with a planning name stays outside the agent whitelist', () => {
+  const policy = createSessionAgentPolicy({
+    name: 'reviewer', body: '', description: '', hidden: false, source: 'cli', tools: ['read'],
+  }, undefined, () => [ENHANCEMENT_TOOL_NAME, CONTINUATION_PLAN_TOOL_NAME].map(name => ({
+    name, exposure: 'model-only', description: '', parameters: {}, sourceInfo: { path: '<other>', source: 'sdk', scope: 'temporary', origin: 'top-level' },
+  })))
+  for (const name of [ENHANCEMENT_TOOL_NAME, CONTINUATION_PLAN_TOOL_NAME]) {
+    assert.equal(policy.permitsTool(name), false)
+    assert.match(policy.refusal(name, {})!, /outside/)
+  }
+})
+
+const reviewer: ExtensionFactory = api => registerSessionAgent(api, {
+  useSessionMcpAccess() {}, useSessionDefinitions() {}, settings: {},
+  definitions: () => [{ name: 'reviewer', body: '', tools: ['read', 'bash'] }],
+} as unknown as Parameters<typeof registerSessionAgent>[1], [])
+
+test('SDK: --agent allows the internal submission but not additional execution tools', async t => {
+  const { session, calls, ai } = await setup(t, 'generated', false, api => {
+    api.on('before_agent_start', event => {
+      if (event.messageType === 'user' && event.prompt === 'restricted follow-up') event.systemPromptOptions.selectedTools = ['read']
+    })
+    reviewer(api)
+  }, 'agent')
+  await session.prompt('task')
+  assert.deepEqual(calls.map(users), [['task'], ['task', 'generated']])
+  assert.deepEqual(ai.getCurrentTools(calls[1]).map(tool => tool.name), ['read', 'bash'])
+  assert.deepEqual(session.getActiveToolNames(), ['read', 'bash'])
+  await session.prompt('restricted follow-up')
+  assert.deepEqual(ai.getCurrentTools(calls[2]).map(tool => tool.name), ['read'])
+})
+
+test('SDK: an automatic retry keeps the isolated tool and submits once', async t => {
+  const { session, calls, ai } = await setup(t, 'generated', false, undefined, 'retry')
+  await session.prompt('task')
+  assert.deepEqual(calls.map(call => ai.getCurrentTools(call).map(tool => tool.name)), [
+    ['enhance_prompt'], ['enhance_prompt'], ['read', 'bash', 'edit', 'write'],
+  ])
+  assert.deepEqual(users(calls[2]), ['task', 'generated'])
+})
+
+test('SDK: insufficient enhancement budget leaves execution tools intact', async t => {
+  const { session, calls, manager } = await setup(t, 'generated')
+  await session.prompt('/lonewolf on --max-tokens 4000 --auto-switch off')
+  await session.prompt('task '.repeat(1200))
+  assert.equal(restoreState(manager.getBranch(), DEFAULT_CONFIG)?.enhancement?.reason, 'budget')
+  assert.equal(calls.length, 0)
+  assert.deepEqual(session.getActiveToolNames(), ['read', 'bash', 'edit', 'write'])
+})
+
 test('SDK: plain-text reply still enhances gracefully when model skips the enhancement tool', async t => {
-  const { session, calls, ai, hud } = await setup(t, 'plain enhanced task', false, undefined, true)
+  const { session, calls, ai, hud } = await setup(t, 'plain enhanced task', false, undefined, 'plain')
   await session.prompt('task')
   assert.equal(calls.length, 2)
   assert.deepEqual(ai.getCurrentTools(calls[0]).map(tool => tool.name), ['enhance_prompt'])
@@ -265,7 +363,7 @@ test('SDK: lost original context aborts U2 before provider invocation', async t 
 })
 
 test('SDK: a handled U2 expires without a retry or a stuck ACP prompt', async t => {
-  const { acp, calls, hud, session, ai } = await setup(t, 'generated', false, api => {
+  const { acp, calls, hud, session, ai, runtime } = await setup(t, 'generated', true, api => {
     api.on('input', event => event.source === 'extension' ? { action: 'handled' } : undefined)
   })
   t.mock.timers.enable({ apis: ['setTimeout'] })
@@ -278,6 +376,9 @@ test('SDK: a handled U2 expires without a retry or a stuck ACP prompt', async t 
   assert.equal(hud()?.enhancement, 'submission_unconfirmed')
   assert.equal(calls.length, 1)
   t.mock.timers.reset()
+  await runtime.switchSession(session.sessionManager.getSessionFile()!)
+  assert.notEqual(runtime.session, session)
+  assert.deepEqual(runtime.session.getActiveToolNames(), ['read', 'bash', 'edit', 'write'])
   await acp.prompt('continue')
   assert.equal(calls.length, 2)
   assert.deepEqual(ai.getCurrentTools(calls[1]).map(tool => tool.name), ['read', 'bash', 'edit', 'write'])
@@ -286,7 +387,7 @@ test('SDK: a handled U2 expires without a retry or a stuck ACP prompt', async t 
 
 test('SDK: an intervening follow-up is delivered once, not mistaken for U2', async t => {
   let queued = false
-  const { session, calls, hud } = await setup(t, 'generated', false, api => {
+  const { session, calls, hud, ai } = await setup(t, 'generated', false, api => {
     api.on('turn_end', () => {
       if (!queued) {
         queued = true
@@ -296,6 +397,7 @@ test('SDK: an intervening follow-up is delivered once, not mistaken for U2', asy
   })
   await session.prompt('task')
   assert.deepEqual(calls.map(users), [['task'], ['task', 'more detail']])
+  assert.deepEqual(ai.getCurrentTools(calls[1]).map(tool => tool.name), ['read', 'bash', 'edit', 'write'])
   assert.equal(hud()?.turnCount, 1)
 })
 
@@ -324,7 +426,7 @@ for (const name of ['read', 'unknown']) test(`SDK: no ${name} execution or extra
   assert.deepEqual(ai.getCurrentTools(calls[1]).map(tool => tool.name), ['read', 'bash', 'edit', 'write'])
 })
 
-async function runHandoffPlanningScenario(t: TestContext, continuationPlan: ContinuationPlanInput) {
+async function runHandoffPlanningScenario(t: TestContext, continuationPlan?: ContinuationPlanInput, cancel?: 'manual' | 'auto') {
   const harness = createTestHarness()
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR
   const previousOffline = process.env.PI_OFFLINE
@@ -339,6 +441,10 @@ async function runHandoffPlanningScenario(t: TestContext, continuationPlan: Cont
   const lonewolfPath = fileURLToPath(harness.copyExtension('lonewolf.ts', 'lonewolf.ts'))
   const calls: Message[][] = []
   let handoffWritten = false
+  let started!: () => void
+  let resume!: () => void
+  const ready = new Promise<void>(resolve => { started = resolve })
+  const paused = new Promise<void>(resolve => { resume = resolve })
 
   const createServices = () => sdk.createAgentSessionServices({
     cwd: harness.directory, agentDir: process.env.PI_CODING_AGENT_DIR,
@@ -407,25 +513,29 @@ async function runHandoffPlanningScenario(t: TestContext, continuationPlan: Cont
           })
           return stream
         },
-      })],
+      }), api => {
+        api.on('input', async event => {
+          if (cancel && event.source === 'extension' && event.text.startsWith('[LONEWOLF CONTINUATION ACTION PLAN]')) {
+            started()
+            await paused
+          }
+        })
+      }, reviewer],
     },
   })
 
   const runtime = await sdk.createAgentSessionRuntime(async options => {
     const services = await createServices()
     const result = await sdk.createAgentSessionFromServices({ ...options, services })
+    if (cancel === 'manual' && options.sessionStartEvent?.reason === 'new') result.session.extensionRunner.setFlagValue('agent', 'reviewer')
     return { ...result, services, diagnostics: services.diagnostics }
   }, { cwd: harness.directory, agentDir: process.env.PI_CODING_AGENT_DIR, sessionManager: sdk.SessionManager.inMemory(harness.directory) })
   const errors: unknown[] = []
-  const bind = (session: AgentSession) => session.bindExtensions({
-    mode: 'print',
-    onError: error => errors.push(error),
-    commandContextActions: { newSession: options => runtime.newSession(options) } as ExtensionCommandContextActions,
-  })
-  runtime.setRebindSession(bind)
-  await bind(runtime.session)
+  const sessionId = runtime.session.sessionId
+  const acp = await bindRpc(runtime, harness.directory, errors)
 
   t.after(() => {
+    acp.dispose()
     runtime.dispose()
     if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR
     else process.env.PI_CODING_AGENT_DIR = previousAgentDir
@@ -436,25 +546,62 @@ async function runHandoffPlanningScenario(t: TestContext, continuationPlan: Cont
     assert.deepEqual(errors, [])
   })
 
-  await runtime.session.prompt('/lonewolf on --auto-switch off')
-  await runtime.session.prompt('initial task')
-  await runtime.session.waitForIdle()
-  const handoffSettled = new Promise<void>(resolve => {
-    const off = runtime.session.subscribe(event => {
-      if (event.type === 'agent_settled') {
-        off()
-        resolve()
-      }
+  const auto = cancel === 'auto'
+  await runtime.session.prompt('/lonewolf on --auto-switch ' + (auto ? 'on' : 'off') + ' --max-tokens 12000')
+  const longTask = 'task '.repeat(10000)
+  if (!continuationPlan) {
+    await runtime.session.prompt(longTask)
+    return { runtime, calls, beforeNext: calls.length, ai }
+  }
+  if (!auto) {
+    await runtime.session.prompt('initial task')
+    await runtime.session.waitForIdle()
+    const handoffSettled = new Promise<void>(resolve => {
+      const off = runtime.session.subscribe(event => {
+        if (event.type === 'agent_settled') {
+          off()
+          resolve()
+        }
+      })
     })
-  })
-  await runtime.session.prompt('/lonewolf handoff Finish auth refactor')
-  await handoffSettled
-  assert.equal(getLonewolfHudState(runtime.session.sessionManager.getSessionId())?.phase, 'handoff_ready')
+    await runtime.session.prompt('/lonewolf handoff Finish auth refactor')
+    await handoffSettled
+    assert.equal(getLonewolfHudState(runtime.session.sessionManager.getSessionId())?.phase, 'handoff_ready')
+  }
   const beforeNext = calls.length
-  await runtime.session.prompt('/lonewolf next')
+  const result = acp.prompt(auto ? longTask : '/lonewolf next')
+  if (cancel) {
+    await ready
+    assert.notEqual(runtime.session.sessionId, sessionId)
+    if (!auto) assert.deepEqual(runtime.session.getActiveToolNames(), ['read', 'bash'])
+    const cancelled = acp.cancel()
+    await new Promise(resolve => setImmediate(resolve))
+    resume()
+    await cancelled
+    assert.equal(await result, 'cancelled')
+  } else {
+    assert.equal(await result, 'end_turn')
+  }
   await runtime.session.waitForIdle()
   return { runtime, calls, beforeNext, ai }
 }
+
+for (const mode of ['manual', 'auto'] as const) test(`SDK: ACP cancels delayed execution after a real ${mode} session switch`, { timeout: 15000 }, async t => {
+  const { calls, ai, runtime } = await runHandoffPlanningScenario(t, {
+    taskChecklist: ['[ ] verify'], verificationFirst: [], scopeAndDoneCriteria: 'verify', guardrails: [], executionSteps: ['read'],
+  }, mode)
+  assert.deepEqual(ai.getCurrentTools(calls.at(-1)!).map(tool => tool.name), ['plan_continuation'])
+  assert.equal(getLonewolfHudState(runtime.session.sessionId)?.enhancement, 'cancelled')
+})
+
+test('SDK: a hard limit on U1 executes write_handoff on the first attempt', async t => {
+  const { calls, ai, runtime } = await runHandoffPlanningScenario(t)
+  assert.ok(ai.getCurrentTools(calls[0]).some(tool => tool.name === WRITE_HANDOFF_TOOL_NAME))
+  const result = runtime.session.messages.find(m => m.role === 'toolResult')
+  assert.ok(result?.role === 'toolResult' && result.toolName === WRITE_HANDOFF_TOOL_NAME)
+  assert.equal(result.isError, false, JSON.stringify(result.content))
+  assert.equal(getLonewolfHudState(runtime.session.sessionId)?.phase, 'handoff_ready')
+})
 
 test('SDK: handoff continuation runs dedicated plan_continuation tool on Chain #2 and carries taskChecklist with CONTINUATION_EXECUTION_GUARD', { timeout: 15000 }, async t => {
   const planInput: ContinuationPlanInput = {

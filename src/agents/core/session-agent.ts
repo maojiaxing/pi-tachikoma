@@ -9,6 +9,7 @@ import type { McpAccess } from "../contracts.ts";
 import { findDefinition, type AgentDefinition } from "./policy/definitions.ts";
 import { createMcpPolicy, isMcpTool } from "./mcp/access.ts";
 import { resolveModel, resolveThinkingLevel, toolPermission } from "./policy/policy.ts";
+import { delegationPackageForSource } from "./policy/tool-provenance.ts";
 
 export const SESSION_DEFINITIONS_FLAG = "agents";
 export const SESSION_AGENT_FLAG = "agent";
@@ -48,7 +49,14 @@ export interface SessionAgentPolicy {
 
 /** The definition's choice among the session's tools, and the MCP tools its definition gives it. */
 export function createSessionAgentPolicy(definition: AgentDefinition, access: McpAccess | undefined, tools: () => ReturnType<ExtensionAPI["getAllTools"]> = () => []): SessionAgentPolicy {
-	const chosen = toolPermission(definition);
+	const selected = toolPermission(definition);
+	const notDenied = toolPermission({ disallowedTools: definition.disallowedTools });
+	const chosen = (name: string) => {
+		if (selected(name)) return true;
+		if ((name !== "enhance_prompt" && name !== "plan_continuation") || !notDenied(name)) return false;
+		const tool = tools().find(tool => tool.name === name);
+		return tool?.exposure === "model-only" && delegationPackageForSource(tool.sourceInfo) === "tachikoma";
+	};
 	const mcp = createMcpPolicy(access);
 	const namespace = (name: string) => tools().find((tool) => tool.name === name)?.namespace;
 	return {
