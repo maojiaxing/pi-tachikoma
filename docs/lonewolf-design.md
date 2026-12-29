@@ -11,7 +11,7 @@
 ## 1. 核心设计原则
 
 * **单兵作战（No Subagents）**：开启独狼模式后，从 **Tool Loadout 撤回**（`pi.setActiveTools()` + `event.systemPromptOptions.selectedTools`）、**System Prompt 约束段**（`event.systemPromptOptions.sections.pi_tachikoma_lonewolf`）与 **`tool_call` 硬拦截**三层限制 `pi-tachikoma` 自身及第三方多 Agent 工具（`Agent`、`Workflow`、`SendMessage` 等），并拦截 `bash` / `powershell` 递归拉起子 `pi` 进程。
-* **非对称阈值控制**：上下文达到 `190,000 tokens` 为**硬控上限**，无论轮次多少均强制交接；`70` 轮为**软控阈值**，需结合最小交接上下文门槛（默认 `120,000 tokens`）共同触发交接，避免轻量任务因高频工具调用反复冷启动。
+* **非对称阈值控制**：上下文达到 `170,000 tokens` 为**硬控上限**，无论轮次多少均强制交接；`70` 轮为**软控阈值**，需结合最小交接上下文门槛（默认 `140,000 tokens`）共同触发交接，若仍未满足条件，每个链段最迟在第 `85` 个已完成执行轮次交接，即使上下文用量未知。
 * **交接指令投递**：循环继续时在轮次边界提交指令；若自动压缩发生在队列已取出之后，则在下一次模型请求的 `context` 中注入指令。没有后续请求时由 `agent_settled` 发送，不轮询队列或等待固定时长。
 * **契约式轻量交接**：交接文档定位为“运输中的临时契约”，遵循 **OS 临时目录存放、只引用不复制、强制脱敏、区分事实与假设、记录已否决方案、按下一棒焦点裁剪** 六项要点。
 * **按 `chainId` 隔离防冲突**：不使用全局单指针文件；每条任务链拥有独立目录，配合 `O_EXCL` 长周期进程锁（`active.lock`）、PID 存活检测与仓库共享的原子写入（`writeFileAtomic`）及短事务文件锁（`withFileLock`），避免多终端覆盖与重复认领。
@@ -45,7 +45,8 @@ pi-tachikoma/
 │   └── lonewolf/
 │       ├── register.ts                 # 生命周期钩子、write_handoff 工具、/lonewolf 命令路由/补全与跨会话接力
 │       ├── state.ts                    # Phase / LonewolfConfig / LonewolfState、阈值判定、增量工具裁剪与持久化
-│       ├── settings.ts                 # 读取 tachikoma.lonewolf（全 11 项）与 PI_TACHIKOMA_LONEWOLF_* 环境变量（6 项）
+│       ├── enhancement.ts              # 首任务预留、请求隔离、原生双提交与确认
+│       ├── settings.ts                 # 读取 tachikoma.lonewolf（全 12 项）与 PI_TACHIKOMA_LONEWOLF_* 环境变量（6 项）
 │       ├── lock.ts                     # chainId 归一化与校验、O_EXCL active.lock、PID 存活检测与链扫描
 │       ├── handoff.ts                  # 精确防误杀脱敏、异步 Git 快照（含截断）、Write-Before-Archive、overflow 应急交接与四层清理
 │       └── messages.ts                 # 集中维护全英文文案、Prompt、拦截原因与 Markdown 模板
@@ -96,7 +97,7 @@ pi-tachikoma/
 | **`src/shared/lonewolf-hud.ts`** | 导出 `LONEWOLF_HUD_EVENT`、`LonewolfHudSnapshot`、`setLonewolfHudState()`、`clearLonewolfHudState()`、`getLonewolfHudState()`；基于 `globalThis[Symbol.for("pi-tachikoma:lonewolf-hud")]` + `pi.events` 桥接。 |
 | **`src/lonewolf/register.ts`** | 注册 Pi 生命周期 Hook（含 `session_tree`）、`write_handoff` 工具（`exposure: "model-only", defaultActive: false`）、`/lonewolf` 命令路由与 `getArgumentCompletions` 补全、跨会话 `pending` 交接认领与 `switchToHandoffSession()`。 |
 | **`src/lonewolf/state.ts`** | 定义 `Phase`、`LonewolfConfig`、`LonewolfState`（含 `handoffRoot`、`withdrawnTools`）、`ThresholdOutcome`；封装 `evaluateThresholds()`、`persistState()`（`pi-tachikoma:lonewolf-state`）、`restoreState()`（基于 `getBranch()`）与 `syncHudAndStatus()`。 |
-| **`src/lonewolf/settings.ts`** | 读取 `PI_TACHIKOMA_LONEWOLF_*` 环境变量（6 项）与 `pi.getSettings().tachikoma?.lonewolf`（全 11 项），合并 `DEFAULT_CONFIG`（`blockedSubagentTools` 追加去重）。 |
+| **`src/lonewolf/settings.ts`** | 读取 `PI_TACHIKOMA_LONEWOLF_*` 环境变量（6 项）与 `pi.getSettings().tachikoma?.lonewolf`（全 12 项），合并 `DEFAULT_CONFIG`（`blockedSubagentTools` 追加去重）。 |
 | **`src/lonewolf/lock.ts`** | 封装 `getHandoffRoot(cwd)`、`generateChainId(name?)`、`validateChainId(id)`、`acquireChainLock()`、`releaseChainLock()`、`listOtherActiveLocks()`、`isPidAlive()`、`readChainMeta()` / `writeChainMeta()`（内部复用锚定在 `chains/.meta-lock` 的 `withFileLock` + `writeFileAtomic`）。 |
 | **`src/lonewolf/handoff.ts`** | 封装 `redactSecrets()`、`collectGitSnapshot(pi, cwd, signal?)`（异步 `pi.exec` + 行数/字节截断）、`commitHandoff()`（Write-Before-Archive，复用 `writeFileAtomic`）、`buildEmergencyOverflowHandoff()`、`cleanupArchive()`、`cleanupExpiredChains()` 与 `cleanupAllUnlockedChains()`。 |
 | **`src/lonewolf/messages.ts`** | 集中导出 `COMMAND_TEXT`、`LIFECYCLE_TEXT`、`GUARD_TEXT`、`HANDOFF_TOOL_TEXT`、`HANDOFF_RETRY_PROMPT`、`buildHandoffUserPrompt()`、`renderHandoffMarkdown()` 与 `buildKickoffPrompt()`。 |
@@ -144,19 +145,20 @@ $TMPDIR/pi-lonewolf/<repoHash>/
 
 ### 4.1 非对称阈值判定矩阵（`evaluateThresholds`）
 
-默认参数：`maxTokens = 190_000`（硬控上限）、`softWarnRatio = 0.9`（约 `171,000` 软预警）、`maxTurns = 70`（轮次软阈值）、`minHandoffTokens = 120_000`（最小交接上下文门槛）。
+默认参数：`maxTokens = 170_000`（硬控上限）、`softWarnRatio = 0.9`（约 `153,000` 软预警）、`maxTurns = 70`（轮次软阈值）、`minHandoffTokens = 140_000`（最小交接上下文门槛）。
 
 判定按以下优先级自上而下执行：
 
 | 优先级 | 轮次条件 | 上下文 Token 条件 | 判定动作 (`ThresholdOutcome`) | 系统行为 |
 | :---: | :--- | :--- | :--- | :--- |
-| **1** | 任意 | `tokens !== null && tokens >= maxTokens`（`190k`） | `handoff`（硬控） | 立即切入 `handoff_required`，锁定写与命令工具，激活 `write_handoff`，确保下一次模型请求收到交接指令。 |
-| **2** | `turnCount >= maxTurns`（`70`） | `tokens !== null && tokens >= minHandoffTokens`（`120k`）且 `< maxTokens` | `handoff`（组合触发） | 切入 `handoff_required`，强制编写交接文档。 |
-| **3** | `turnCount >= maxTurns`（`70`） | `tokens === null` 或 `tokens < minHandoffTokens`（`120k`） | `soft_turn_warn` | **不锁工具、不交接**；仅在 `turnWarned === false` 时通知一次并置 `turnWarned = true`，不向模型注入多余消息；HUD 显示 `wait 120k`；继续运行直至达到 `120k` 或 `190k`。 |
-| **4** | `turnCount < maxTurns`（`70`） | `tokens !== null && tokens >= maxTokens * softWarnRatio`（`171k`）且 `< maxTokens` | `soft_token_warn` | 仅在 `softWarned === false` 时通知一次并置 `softWarned = true`，不锁工具。 |
+| **1** | 任意 | `tokens !== null && tokens >= maxTokens`（`170k`） | `handoff`（硬控） | 立即切入 `handoff_required`，锁定写与命令工具，激活 `write_handoff`，确保下一次模型请求收到交接指令。 |
+| **1b** | `turnCount >= 85` | 任意（包括 `null`） | `handoff`（轮次硬控） | 每个链段最多 85 个执行轮次，不受软阈值 `maxTurns` 影响。 |
+| **2** | `turnCount >= maxTurns`（`70`） | `tokens !== null && tokens >= minHandoffTokens`（`140k`）且 `< maxTokens` | `handoff`（组合触发） | 切入 `handoff_required`，强制编写交接文档。 |
+| **3** | `turnCount >= maxTurns`（`70`） | `tokens === null` 或 `tokens < minHandoffTokens`（`140k`） | `soft_turn_warn` | **不锁工具、不交接**；仅在 `turnWarned === false` 时通知一次并置 `turnWarned = true`，不向模型注入多余消息；HUD 显示 `wait 140k`；继续运行直至达到 `140k` 或第 `85` 轮。 |
+| **4** | `turnCount < maxTurns`（`70`） | `tokens !== null && tokens >= maxTokens * softWarnRatio`（`153k`）且 `< maxTokens` | `soft_token_warn` | 仅在 `softWarned === false` 时通知一次并置 `softWarned = true`，不锁工具。 |
 | **5** | 其他情况 | 低于软预警线或为 `null` | `none` | 正常递增轮次并刷新 HUD。 |
 
-> **关键边界**：若 `turnCount` 已超过 `70` 轮，某轮上下文从 `100k` 增长至 `122k`，会在该轮 `turn_end` 直接命中优先级 2 触发交接，无需等待 `171k` 或 `190k`。
+> **关键边界**：若 `turnCount` 已超过 `70` 轮，某轮上下文从 `100k` 增长至 `142k`，会在该轮 `turn_end` 直接命中优先级 2 触发交接，无需等待 `153k` 或 `170k`。
 
 ### 4.2 四态有限状态机
 
@@ -171,6 +173,18 @@ $TMPDIR/pi-lonewolf/<repoHash>/
 
 ## 5. Pi 生命周期 Hook、工具控制与跨会话接力
 
+### 可选的首任务增强
+
+新链默认开启首任务增强，第一个链段从 `running.awaiting_task` 开始。在 `settings.json` 中设置 `tachikoma.lonewolf.promptEnhancement` 为 `false` 可关闭。启用时的 `/clear` 继承配置并重置机会，原地更新阈值不重置。命令、Skill、纯图片、扩展输入、流式追加、追问和交接续接不触发增强。
+
+1. `enhancing`：在当前分支确认原生用户消息 U1。仅在模型请求副本中加入临时指令、移除工具声明，同时拦截工具调用。模型返回的 A1 不计入执行轮次，但计入上下文、费用及耗时。硬阈值、压缩保护和手动交接优先。
+2. `submitting`：先持久化检查点，再调用一次 `pi.sendUserMessage`，禁用命令与模板展开。增强结果只取可见文本，限 8 KiB（UTF-8）。无效结果在安全时降级为原文；取消不降级。即使内容与 U1 相同也新增原生 U2，不重复挂载附件。
+3. `executing`：核对分支 ID、顺序、模型可见的 U1/U2 及归属后，恢复正常工具策略。自动提交不是新授权，执行及其工具续轮以原始限制为准。首次执行响应才计为第 1 轮。完成信号和用量约定见 [ACP 指南](acp.md#lonewolf-prompt-enhancement)。
+
+30 秒内未确认 U2 则进入 `submission_unconfirmed`。取消或恢复未完成尝试时不自动重发；已确认 U2 但无执行回复时结果未知。查看 `/lonewolf status` 与历史后可主动发送新指令。检查点不复制正文或附件。空会话只有自定义检查点时不保证已创建会话文件，内存会话不能跨进程恢复。
+
+**兼容性限制**：SDK 没有持久化的输入来源或发送事务 ID。其他扩展并发发送同文、替换输入标记或修改最终请求时，不能保证唯一归属；原生 RPC 的空闲期取消也不等于撤回待发消息。使用存在上述冲突的扩展或未适配双提交的 RPC 客户端时，建议关闭增强。
+
 ### 5.1 生命周期 Hook 编排表（基于 Pi 1.6+ SDK 实测行为）
 
 | Pi 钩子 | 执行职责 |
@@ -180,7 +194,7 @@ $TMPDIR/pi-lonewolf/<repoHash>/
 | **`before_agent_start`** | （依赖 `package.json` 中 `./extensions/lonewolf.ts` 排在 `./extensions/agents.ts` 之后加载）<br>1. 当 `enabled && disallowSubagents` 时：<br>   - 写入 `event.systemPromptOptions.sections.pi_tachikoma_lonewolf = GUARD_TEXT.systemPromptConstraint`（**不修改**只读 `event.systemPrompt`，也不返回覆盖型 `{ systemPrompt }`）；<br>   - 从 `event.systemPromptOptions.selectedTools` 中同步剔除被禁用的多 Agent 工具（`Agent`、`Workflow`、`SendMessage`、`TaskStop`、`ListAgents`、`TaskCreate`、`TaskUpdate`、`TaskGet`、`TaskList` 及配置名单），并删除 `event.systemPromptOptions.sections.pi_tachikoma_agents` / `pi_tachikoma_workflow` 避免提示词自相矛盾。<br>2. 当 `phase === "handoff_required"` 时，确保 `write_handoff` 位于 `selectedTools` 中；其他阶段确保 `write_handoff` 不在 `selectedTools` 中。 |
 | **`turn_start`** | 锁冲突后首次普通聊天时写入暂停标记。启用时执行增量式 `syncToolPolicy()`：仅基于当前 `pi.getActiveTools()` 剔除被禁用的多 Agent 工具（将新剔除项并入 `state.withdrawnTools`）并按阶段增删 `write_handoff`，**绝不覆盖** `--tools`、`settings.json` 或 `--agent`（`session-agent-suite.ts`）对其他工具的裁剪。 |
 | **`tool_call`** | 按 3 级优先级判定（拦截返回 `{ block: true, reason }`，文案取自 `GUARD_TEXT`）：<br>1. **Subagent / 多 Agent 拦截**（所有启用态生效，兜底含 `codemode` 嵌套调用）：<br>   - 拦截 `pi-tachikoma` 内置多 Agent 工具名（大小写不敏感匹配）：`Agent`、`Workflow`、`SendMessage`、`TaskStop`、`ListAgents`、`TaskCreate`、`TaskUpdate`、`TaskGet`、`TaskList`；<br>   - 拦截 `blockedSubagentTools` 配置名单与 `SUBAGENT_TOOL_REGEX`（`/(sub[-_]?agent\|spawn[-_]?agent\|delegate\|parallel[-_]?agent)/i`）；<br>   - 若为 `bash` 或 `powershell`（兼容 Windows），拦截匹配 `(^\|[;&\|]\s*)pi(?:\.exe\|\.cmd)?\s+(-p\|--print\|--headless\|run)\b` 的递归子进程命令。<br>2. **`handoff_required` 拦截**：仅放行 `write_handoff` 与 4 个内置只读工具白名单（`read`、`grep`、`find`、`ls`），显式拦截 `codemode`、写工具、shell 工具及其他自定义/MCP 工具。<br>3. **`handoff_ready` 拦截**：拦截全部工具，避免旧会话继续变更状态。 |
-| **`turn_end`** | 仅在 `enabled && phase === "running" && event.outcome === "completed"` 时，按 `messageEntryId` 去重、计数并调用 `evaluateThresholds()`。达到交接阈值后进入 `handoff_required`。若有工具结果或排队消息，返回 `BoundaryResult.entries` 中的 `custom_message` 和 `continue: true`，由 Pi 在下一次请求前提交；否则保留交接指令，等待下一次请求或 `agent_settled`。 |
+| **`turn_end`** | 仅在 `enabled && phase === "running" && event.outcome === "completed"` 时，对执行轮按 `messageEntryId` 去重、计数，增强轮不计数，两者均调用 `evaluateThresholds()`。达到交接阈值后进入 `handoff_required`。若有工具结果或排队消息，返回 `BoundaryResult.entries` 中的 `custom_message` 和 `continue: true`，由 Pi 在下一次请求前提交；否则保留交接指令，等待下一次请求或 `agent_settled`。 |
 | **`session_before_compact`** | 未启用或用户手动 `/compact` 时放行。其他情况按阶段处理：<br>1. `running`：拦截 `threshold`，进入 `handoff_required` 并保留交接指令。<br>2. `handoff_required`：继续拦截 `threshold`，不重复触发。<br>3. 上述两个阶段发生 `overflow` 时，统一调用 `buildEmergencyOverflowHandoff()`（详见 §10.4），直接写入应急交接单并进入 `handoff_ready`，清除待投递指令，更新工具、快照和 HUD 并通知用户。<br>4. `handoff_ready`：拦截所有自动压缩，保留现有交接单。 |
 | **`context`** | 若处于 `handoff_required` 且有待投递指令，将其作为用户消息追加到本次模型请求并清空待投递指令。此时 Pi 可能已经取出排队消息，无需等待异步 `input` 钩子。 |
 | **`agent_settled`** | 取代原设计的 `agent_end` + `setTimeout`（Pi 1.6+ 在所有自动重试/压缩/队列检查彻底结束后才触发 `agent_settled`，彻底消除队列竞态）：<br>1. 若 `event.aborted === true`（用户按 `Esc` 中断）：**不自动重试也不自动切会话**；若处于 `handoff_required` 或 `handoff_ready`，弹出英文提示按阶段引导用户运行 `/lonewolf handoff` 或 `/lonewolf next`，也可 `/lonewolf off`。<br>2. 若 `phase === "handoff_required"`：<br>   - 若仍有待投递的 `pendingHandoffPrompt`，清除后用 `pi.sendUserMessage()` 发送；<br>   - 否则模型未调用 `write_handoff` 即自然结束：若 `handoffRetryCount < config.maxHandoffRetries`（默认 `2`），递增 `handoffRetryCount` 并发送 `HANDOFF_RETRY_PROMPT`；若已达上限则停止自动重试并通知用户手动干预（防止网络/配额异常导致死循环）。<br>3. 若 `phase === "handoff_ready"`：<br>   - 检查 `chainIndex >= config.maxChains` 熔断：超限则通知并回到 `idle`（恢复 `withdrawnTools`，`meta.json` 保持 `pending` 以便后续手动 `/lonewolf resume`）；<br>   - 未超限且 `config.autoSwitch === true`：直接调用 `pi.sendUserMessage("/lonewolf next", { expandPromptTemplates: true })`；<br>   - `config.autoSwitch === false`：TUI 模式调用 `ctx.ui.setEditorText("/lonewolf next")` 并通知按回车确认，非 TUI 模式仅通知运行 `/lonewolf next`。 |
@@ -266,7 +280,7 @@ $TMPDIR/pi-lonewolf/<repoHash>/
    | :--- | :--- | :--- |
    | `idle` / 未开启 | `deepseek-v4-pro (high) • 112k (59%)`（保持原样） | 原样 |
    | `running`（正常） | `LONEWOLF [fix-auth-a1b2] #2 42/70t • deepseek-v4-pro (high) • 112k (59%)` | `accent` |
-   | `running`（满 70 轮等待 120k） | `LONEWOLF [fix-auth-a1b2] #2 74/70t (wait 120k) • deepseek-v4-pro (high) • 96k (48%)` | `warning` |
+   | `running`（满 70 轮等待 140k） | `LONEWOLF [fix-auth-a1b2] #2 74/70t (wait 140k) • deepseek-v4-pro (high) • 96k (48%)` | `warning` |
    | `handoff_required` | `LONEWOLF HANDOFF #2 74/70t • deepseek-v4-pro (high) • 128k (64%)` | `warning` |
    | `handoff_ready` | `LONEWOLF READY #2 switching... • deepseek-v4-pro (high) • 130k (65%)` | `success` |
 
@@ -275,16 +289,16 @@ $TMPDIR/pi-lonewolf/<repoHash>/
 
    | 级别 | `running`（正常） | `running`（等待门槛） | `handoff_required` | `handoff_ready` |
    | :---: | :--- | :--- | :--- | :--- |
-   | **1** | `LONEWOLF [id] #2 42/70t • model • usage` | `LONEWOLF [id] #2 74/70t (wait 120k) • model • usage` | `LONEWOLF HANDOFF #2 74/70t • model • usage` | `LONEWOLF READY #2 switching... • model • usage` |
-   | **2** | `LONEWOLF #2 42/70t • model • usage` | `LONEWOLF #2 74/70t (wait 120k) • model • usage` | `LONEWOLF HANDOFF #2 • model • usage` | `LONEWOLF READY #2 • model • usage` |
-   | **3** | `LONEWOLF #2 42/70t • usage` | `LONEWOLF #2 (wait 120k) • usage` | `LONEWOLF HANDOFF #2 • usage` | `LONEWOLF READY #2 • usage` |
+   | **1** | `LONEWOLF [id] #2 42/70t • model • usage` | `LONEWOLF [id] #2 74/70t (wait 140k) • model • usage` | `LONEWOLF HANDOFF #2 74/70t • model • usage` | `LONEWOLF READY #2 switching... • model • usage` |
+   | **2** | `LONEWOLF #2 42/70t • model • usage` | `LONEWOLF #2 74/70t (wait 140k) • model • usage` | `LONEWOLF HANDOFF #2 • model • usage` | `LONEWOLF READY #2 • model • usage` |
+   | **3** | `LONEWOLF #2 42/70t • usage` | `LONEWOLF #2 (wait 140k) • usage` | `LONEWOLF HANDOFF #2 • usage` | `LONEWOLF READY #2 • usage` |
    | **4** | `LONEWOLF #2 • usage` | `LONEWOLF #2 • usage` | `LONEWOLF HANDOFF • usage` | `LONEWOLF READY • usage` |
    | **5** | `usage`（原样兜底） | `usage`（原样兜底） | `usage`（原样兜底） | `usage`（原样兜底） |
 
    *(当 `usage` 为空/未知时，省略 `• usage` 部分，最后逐级回退至状态短标签 → `LONEWOLF #2` → `LONEWOLF`；当 `model` 为空时自动跳过仅含 `model` 的冗余级。)*
 
 4. **原生 Footer 兼容兜底**：
-   `syncHudAndStatus()` 在更新 `lonewolf-hud.ts` 的同时，仍调用 `ctx.ui.setStatus("lonewolf", text)`（同样使用全称 `LONEWOLF`，如 `LONEWOLF [fix-auth-a1b2] #2 | 42/70t | 112k/190k`，`idle` 时传 `undefined` 清除）。若用户在设置中排除了 `extensions/context-meter.ts` 与 `extensions/footer.ts`，Pi 原生 Footer 仍可展示该状态。
+   `syncHudAndStatus()` 在更新 `lonewolf-hud.ts` 的同时，仍调用 `ctx.ui.setStatus("lonewolf", text)`（同样使用全称 `LONEWOLF`，如 `LONEWOLF [fix-auth-a1b2] #2 | 42/70t | 112k/170k`，`idle` 时传 `undefined` 清除）。若用户在设置中排除了 `extensions/context-meter.ts` 与 `extensions/footer.ts`，Pi 原生 Footer 仍可展示该状态。
 
 ---
 
@@ -295,7 +309,7 @@ $TMPDIR/pi-lonewolf/<repoHash>/
 | 导出对象 / 函数 | 覆盖范围 |
 | :--- | :--- |
 | **`COMMAND_TEXT`** | `/lonewolf` 命令描述、用法与非法参数提示、启停/原地更新通知、状态摘要、多链选择提示、非 TUI 提示、锁冲突提示、worktree 预警、已有后台任务预警、清理结果汇总。 |
-| **`LIFECYCLE_TEXT`** | 未续接链启动提醒、`/fork` 自动关闭提示、`withSession` 续接失败回退提示、190k 硬上限与 70 轮/120k 组合触发原因、`threshold` 压缩拦截原因、`overflow` 应急交接提示、轮次与上下文软提醒、用户 `Esc` 中断提示、重试上限熔断、`maxChains` 熔断、任务完成、半自动按回车提示。 |
+| **`LIFECYCLE_TEXT`** | 未续接链启动提醒、`/fork` 自动关闭提示、`withSession` 续接失败回退提示、170k 或 85 轮硬上限与 70 轮/140k 组合触发原因、`threshold` 压缩拦截原因、`overflow` 应急交接提示、轮次与上下文软提醒、用户 `Esc` 中断提示、重试上限熔断、`maxChains` 熔断、任务完成、半自动按回车提示。 |
 | **`GUARD_TEXT`** | `before_agent_start` 系统约束、多 Agent 工具拦截原因、`bash`/`powershell` 嵌套 `pi` 拦截原因、`handoff_required` 与 `handoff_ready` 拦截原因。 |
 | **`HANDOFF_TOOL_TEXT`** | `write_handoff` 工具的 `label`、`description`、各参数 `description` 及写入完成后的返回文本。 |
 | **`buildHandoffUserPrompt()`** | 模拟用户发起的英文交接指令（含原因、可选 `focus` 与 5 条编写铁律）。 |
@@ -408,10 +422,11 @@ $TMPDIR/pi-lonewolf/<repoHash>/
 export type Phase = "idle" | "running" | "handoff_required" | "handoff_ready";
 
 export interface LonewolfConfig {
-	maxTokens: number;              // 上下文硬控上限，默认 190_000
-	softWarnRatio: number;          // 上下文软预警比例，默认 0.9（即 171k）
+	promptEnhancement: boolean;     // 新链首条任务增强，实验性，默认 true
+	maxTokens: number;              // 上下文硬控上限，默认 170_000
+	softWarnRatio: number;          // 上下文软预警比例，默认 0.9（即 153k）
 	maxTurns: number;               // 对话轮次软阈值，默认 70
-	minHandoffTokens: number;       // 轮次触发交接的最小上下文门槛，默认 120_000
+	minHandoffTokens: number;       // 轮次触发交接的最小上下文门槛，默认 140_000
 	maxChains: number;              // 最大连续接力次数熔断上限，默认 8
 	maxHandoffRetries: number;      // 模型未调用 write_handoff 时的最大自动催促次数，默认 2
 	autoSwitch: boolean;            // true: agent_settled 自动触发 /lonewolf next；false: 半自动
@@ -422,10 +437,11 @@ export interface LonewolfConfig {
 }
 
 export const DEFAULT_CONFIG: LonewolfConfig = {
-	maxTokens: 190_000,
+	promptEnhancement: true,
+	maxTokens: 170_000,
 	softWarnRatio: 0.9,
 	maxTurns: 70,
-	minHandoffTokens: 120_000,
+	minHandoffTokens: 140_000,
 	maxChains: 8,
 	maxHandoffRetries: 2,
 	autoSwitch: true,
@@ -451,6 +467,7 @@ export const DEFAULT_CONFIG: LonewolfConfig = {
 };
 
 export interface LonewolfState {
+	enhancement?: Enhancement;     // 增强子状态、消息锚点、投递类型和原因
 	enabled: boolean;
 	phase: Phase;
 	chainId?: string;
@@ -460,7 +477,7 @@ export interface LonewolfState {
 	lastCountedEntryId?: string;   // 本链段最后已计数的 assistant 消息 ID
 	chainIndex: number;
 	softWarned: boolean;            // 当前链是否已发过上下文软预警
-	turnWarned: boolean;            // 当前链是否已发过轮次软提醒（未满 120k）
+	turnWarned: boolean;            // 当前链是否已发过轮次软提醒（未满 140k）
 	handoffRetryCount: number;      // 当前交接阶段已发送催促重试次数
 	lastHandoffPath?: string;
 	triggerReason?: string;
@@ -472,7 +489,7 @@ export interface LonewolfState {
 
 遵循 [src/agents/settings.ts](file:///root/workspace/pi-tachikoma/src/agents/settings.ts) 的优先级：**命令行参数 > 环境变量 > `settings.json` 中 `tachikoma.lonewolf` > `DEFAULT_CONFIG`**。
 
-* **`settings.json`（`tachikoma.lonewolf`）**：开放上述全部 **11 个** `LonewolfConfig` 字段。其中 `blockedSubagentTools` 采用**追加合并**到 `DEFAULT_CONFIG.blockedSubagentTools`（大小写不敏感去重），避免用户只填自定义工具名时意外放开内置 `Agent`/`Workflow`。
+* **`settings.json`（`tachikoma.lonewolf`）**：开放上述全部 **12 个** `LonewolfConfig` 字段。其中 `blockedSubagentTools` 采用**追加合并**到 `DEFAULT_CONFIG.blockedSubagentTools`（大小写不敏感去重），避免用户只填自定义工具名时意外放开内置 `Agent`/`Workflow`。
 * **环境变量（高频运营 6 项）**：
   * `PI_TACHIKOMA_LONEWOLF_MAX_TOKENS`（正整数）
   * `PI_TACHIKOMA_LONEWOLF_MAX_TURNS`（正整数）
@@ -484,21 +501,23 @@ export interface LonewolfState {
 
 ### 10.3 `/lonewolf on` 参数联动防呆
 
-若用户调低了 `maxTokens`（例如 `100000`）但未显式指定 `minHandoffTokens`，自动按 `80%` 比例收敛（在 `150k` 下恰好为 `120k`），并确保不超过 `maxTokens`：
+默认值为 `140k` / `170k`。若用户将 `maxTokens` 调低到 `170k` 以下（例如 `100000`）但未显式指定 `minHandoffTokens`，自动按 `80%` 比例收敛（在 `150k` 下恰好为 `120k`），并确保不超过 `maxTokens`：
 
 ```ts
 const minHandoffTokens = Math.min(
 	explicitMinHandoff !== undefined && explicitMinHandoff > 0
 		? explicitMinHandoff
-		: Math.min(baseConfig.minHandoffTokens, Math.round(maxTokens * 0.8)),
+		: maxTokens < DEFAULT_CONFIG.maxTokens
+			? Math.min(baseConfig.minHandoffTokens, Math.round(maxTokens * 0.8))
+			: baseConfig.minHandoffTokens,
 	maxTokens,
 );
 ```
 
 ### 10.4 关键边界与容错
 
-* **`tokens === null` 容错**：新会话或刚切换后 `ctx.getContextUsage()?.tokens` 可能为 `null`；跳过硬控 Token 判定，若轮次已达 `maxTurns` 则仅触发一次 `soft_turn_warn` 避免误交接，HUD 显示当前轮次与 `wait <minHandoffTokens>`。
-* **避免交接指令与异常轮次误计数**：进入 `handoff_required` 后 `turn_end` 直接早退；在 `running` 态也仅在 `event.outcome === "completed"` 时递增轮次并评估阈值，排除 `aborted` / `error` 轮次干扰。
+* **`tokens === null` 容错**：新会话或刚切换后 `ctx.getContextUsage()?.tokens` 可能为 `null`；跳过硬控 Token 判定，若轮次已达 `85` 则强制交接，否则达到 `maxTurns` 则仅触发一次 `soft_turn_warn` 避免误交接，HUD 显示当前轮次与 `wait <minHandoffTokens>`。
+* **避免交接指令与异常轮次误计数**：进入 `handoff_required` 后 `turn_end` 直接早退；在 `running` 态也仅在 `event.outcome === "completed"` 时评估阈值，非增强轮才计数，排除 `aborted` / `error` 轮次干扰。
 * **`overflow` 应急交接防死锁规范**：在 `running` 或 `handoff_required` 阶段，若 `session_before_compact` 的 `event.reason === "overflow"`，不尝试再次请求已超窗的模型，而是由插件直接落盘带 `[EMERGENCY OVERFLOW FALLBACK]` 声明的应急交接单并切入 `handoff_ready`：
   * 从 `event.branchEntries`（已按当前分支裁剪）倒序提取最近 **6 条** `message` 条目：保留 `user` 与 `assistant` 文本块（跳过 `thinking` 块与冗长 `toolResult` 正文；`toolResult` 仅保留工具名与出错时的简短错误摘要）；单条文本截断至 **500 字符**，摘要总计上限 **4,000 字符**，全部经 `redactSecrets()` 脱敏；
   * 异步 `collectGitSnapshot(pi, cwd, event.signal)` 透传 `event.signal` 且超时收敛至 **`2000ms`**，若中止或超时则静默省略 Git 节。
@@ -518,7 +537,7 @@ const minHandoffTokens = Math.min(
 | **HUD 集成（方案 A）** | 开启独狼后，`context-meter` 上边框显示全称 `LONEWOLF`（绝无 `LW` 简写），分段着色（仅独狼前缀着状态色，右侧 `usage` 保持原绿/黄/红），4 种状态在标准 TUI 与 Herdr 终端宽度 1–160 自动逐级降级无溢出；兼容无 `pi.events`/`sessionManager` 的精简 mock；关闭后恢复原有 meter；排除 `context-meter` 时原生 Footer 通过 `setStatus` 仍可见。 |
 | **硬控上下文上限** | 如 `maxTokens=8000, maxTurns=70` 且 `turnCount=1` 时，达到 `8000` tokens 即直接切入 `handoff_required`，激活 `write_handoff`；`aborted`/`error` 轮次不误计数、不误触发；即使 `input` 钩子较慢且已有排队消息，下一次模型请求仍包含交接指令。 |
 | **轮次软控 + 最小门槛** | 如 `maxTurns=3, minHandoffTokens=20000, maxTokens=40000`：第 3 轮时上下文为 `10k`，仅弹一次英文软提醒且不锁工具、HUD 显示 `wait 20k`；待上下文升至 `20k` 以上后立即触发组合交接。 |
-| **`tokens === null` 保护** | 无法读取上下文 token 数且轮次满 `maxTurns` 时，仅触发一次软提醒而不误触发交接。 |
+| **`tokens === null` 保护** | 无法读取上下文 token 数时，满 `maxTurns` 仅提醒一次，第 `85` 轮强制交接。 |
 | **硬锁定与防压缩** | `handoff_required` 态仅放行 `write_handoff` 与 `read`/`grep`/`find`/`ls`，拦截 `edit`/`write`/`bash`/`powershell`/`codemode`；`threshold` 自动压缩返回 `{ cancel: true }` 并转入交接；`manual` `/compact` 放行；`overflow` 落盘应急交接单（遵守 6 条/500 字/4000 字/2s 信号超时约束）不死锁。 |
 | **禁 Subagent / Workflow 与精确还原** | `running` 态从 active tools 和 system prompt 中增量撤回 `Agent`/`Workflow`/`SendMessage` 等工具并移除 `pi_tachikoma_agents`/`pi_tachikoma_workflow`，`tool_call` 硬拦这些工具以及 `bash`/`powershell` 中的 `pi -p ...`；`/lonewolf off` 或完成后仅还原 `withdrawnTools`，不破坏 `--tools`/`--agent` 限制；开启时若已有后台任务则弹出 warning。 |
 | **分支、分叉、Worktree 与安全接力** | `session_start` 与 `session_tree` 基于 `getBranch()` 恢复并同步锁/工具/HUD；`/fork` 自动退出独狼避免双分支共享 `chainId`；中途 `/enter-worktree` 仍按 `handoffRoot` 找到原链；`/lonewolf next`/`resume` 在流式态先 `waitForIdle()`，切换时保留 `active.lock`、`finally` 清 `switchingChainId`，`withSession` 失败回退 `meta.json` 为 `pending` 并提示路径；兼容 `--no-session` 内存会话。 |

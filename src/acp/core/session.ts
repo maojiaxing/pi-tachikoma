@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { AgentError, type AcpClient, type ClientCapabilities, type McpServer } from './contracts.ts'
 import type { AgentEvent, BackgroundWorkItem, ContentBlock } from './events.ts'
 import {
-  PiRpcProcess,
+  type PiRpc,
   SESSION_STATS_TIMEOUT_MS,
   type PiPromptDisposition,
   type PiRpcEvent,
@@ -38,6 +38,9 @@ type PendingTurn = {
   settled: boolean
   /** Context-token snapshot taken when the turn started (null on stats failure). */
   preStats: Promise<PiSessionStats | null>
+  firstUserTimestamp?: number
+  enhancement?: 'active' | 'cancelled' | 'error'
+  lonewolf?: { chainId: string; u1: string; submitting: boolean; deadline?: NodeJS.Timeout }
   completing?: boolean
 }
 
@@ -48,6 +51,12 @@ type QueuedTurn = {
   resolve: (reason: StopReason) => void
   reject: (err: unknown) => void
   acp?: PromptTurn
+}
+
+function record(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined
 }
 
 /**
@@ -74,8 +83,7 @@ function contextTokens(stats: PiSessionStats | null | undefined): number | null 
 }
 
 /**
- * Derive ACP `PromptResponse.usage` from pi context snapshots. pi only exposes
- * cumulative context tokens (`get_session_stats`), so this is context-growth
+ * Derive ordinary ACP `PromptResponse.usage` from pi context snapshots. This is context-growth
  * attribution, not billed API tokens: inputTokens = context at turn start
  * (prior turns included, no cache split), outputTokens = post - pre (assistant
  * output plus tool results), totalTokens = context after the turn. Real cost
@@ -114,7 +122,7 @@ export class PiAcpSession {
   private lastPublishedTitle: string | null | undefined
   private titleUpdateQueue: Promise<void> = Promise.resolve()
 
-  readonly proc: PiRpcProcess
+  readonly proc: PiRpc
   private readonly conn: AcpClient
   private readonly fileCommands: FileSlashCommand[]
   private readonly subagents: SubagentBridge
@@ -162,7 +170,7 @@ export class PiAcpSession {
     sessionId: string
     cwd: string
     mcpServers: McpServer[]
-    proc: PiRpcProcess
+    proc: PiRpc
     conn: AcpClient
     fileCommands?: FileSlashCommand[]
     autoTitle?: boolean
@@ -288,6 +296,7 @@ export class PiAcpSession {
     this.interactions.abort()
     this.unsubscribe?.()
     const turn = this.pendingTurn
+    clearTimeout(turn?.lonewolf?.deadline)
     this.pendingTurn = null
     const queued = this.turnQueue.splice(0)
     void this.flushEmits().then(() => {
@@ -343,7 +352,7 @@ export class PiAcpSession {
         this.cancelRequested = true
         this.interactions.abort()
         this.tools.failOutstanding('Cancelled.')
-        void this.proc.abort().catch(() => {})
+        void this.abortTurn().catch(() => {})
       } else {
         const index = this.turnQueue.indexOf(queued)
         if (index < 0) return
@@ -396,8 +405,14 @@ export class PiAcpSession {
       this.emitQueueState(Boolean(this.pendingTurn))
     }
 
-    // Abort the currently running turn (if any). If nothing is running, this is a no-op.
-    await this.proc.abort()
+    await this.abortTurn()
+  }
+
+  private async abortTurn(): Promise<void> {
+    const gate = this.pendingTurn?.lonewolf
+    // Pi's abort alone is a no-op while the deferred U2 input is in preflight.
+    const revoke = gate && this.proc.prompt(`/lonewolf cancel-submission ${gate.chainId} 1 ${gate.u1}`, [], 5000)
+    await Promise.all([revoke, this.proc.abort()])
   }
 
   wasCancelRequested(): boolean {
@@ -564,20 +579,76 @@ export class PiAcpSession {
     return stats
   }
 
-  private async settleTurn(): Promise<void> {
+  private handleLonewolfCheckpoint(entry: Record<string, unknown> | undefined): void {
+    const turn = this.pendingTurn
+    if (!turn || turn.completing || entry?.type !== 'custom' || entry.customType !== 'pi-tachikoma:lonewolf-state') return
+    const data = record(entry.data)
+    const stage = record(data?.enhancement)
+    if (!data?.enabled || data.chainIndex !== 1 || stage?.sessionId !== this.sessionId) return
+    const { chainId } = data
+    const { phase, u1 } = stage
+    const gate = turn.lonewolf
+    if (!gate) {
+      // Native messages emit message_end *before* persistence, not entry_appended.
+      // Join the first live timestamp to its native ID once, then use IDs only.
+      if (turn.enhancement || data.phase !== 'running' || phase !== 'enhancing' || turn.firstUserTimestamp === undefined ||
+          stage.u1Timestamp !== turn.firstUserTimestamp || typeof chainId !== 'string' || !/^[a-z0-9-]+$/.test(chainId) ||
+          typeof u1 !== 'string' || !/^[\w-]+$/.test(u1)) return
+      const key = `lonewolf:${chainId}:${u1}`
+      if (this.seenCustomEntries.has(key)) return
+      this.seenCustomEntries.add(key)
+      turn.enhancement = 'active'
+      turn.lonewolf = { chainId, u1, submitting: false }
+      return
+    }
+    if (gate.chainId !== chainId || gate.u1 !== u1) return
+    const handoff = data.phase === 'handoff_required' || data.phase === 'handoff_ready'
+    if (!handoff && phase === 'submitting') {
+      gate.submitting = true
+      return
+    }
+    if (!handoff && phase === 'executing' && gate.submitting && typeof stage.u2 === 'string' && stage.u2 !== u1) {
+      turn.settled = false
+    } else if (!handoff && (phase === 'cancelled' || phase === 'submission_unconfirmed')) {
+      turn.enhancement = phase === 'cancelled' ? 'cancelled' : 'error'
+      turn.outcome = turn.enhancement
+      turn.errorMessage = 'Lonewolf submission was not confirmed.'
+      if (stage.awaitSettlement) turn.settled = false
+    } else if (!handoff) return
+    clearTimeout(gate.deadline)
+    turn.lonewolf = undefined
+    if (turn.settled) void this.completeTurn(turn)
+  }
+
+  private async settleTurn(aborted = false): Promise<void> {
     this.inAgentLoop = false
     const turn = this.pendingTurn
-    if (turn) {
-      turn.settled = true
-      if (turn.acknowledged) await this.completeTurn(turn)
-    } else {
+    if (!turn) {
       await this.publishContextUsage()
       this.startNextTurn()
+      return
     }
+    turn.settled = true
+    const gate = turn.lonewolf
+    if (!aborted && gate?.submitting) {
+      // The extension expires delivery at 30s. A lost terminal checkpoint must
+      // not hang ACP or let a late run execute against the next queued prompt.
+      gate.deadline ??= setTimeout(() => {
+        if (this.pendingTurn === turn && turn.lonewolf === gate) this.dispose('error')
+      }, 35_000).unref()
+      return
+    }
+    if (gate) {
+      clearTimeout(gate.deadline)
+      turn.lonewolf = undefined
+      turn.outcome = aborted ? 'cancelled' : 'error'
+      turn.errorMessage = 'Lonewolf enhancement ended without a submission.'
+    } else if (aborted && turn.outcome !== 'error') turn.outcome = 'cancelled'
+    await this.completeTurn(turn)
   }
 
   private async completeTurn(turn: PendingTurn): Promise<void> {
-    if (this.pendingTurn !== turn || turn.completing || !turn.acknowledged) return
+    if (this.pendingTurn !== turn || turn.completing || !turn.acknowledged || turn.lonewolf) return
     turn.completing = true
     this.tools.failOutstanding(this.cancelRequested ? 'Cancelled.' : 'Turn ended before the tool completed.')
     // Ensure all updates derived from pi events (plus the final usage update) are
@@ -602,7 +673,16 @@ export class PiAcpSession {
           timer.unref?.()
         })
       ])
-      const usage = deriveTurnUsage(preStats, postStats)
+      // A1 may be removed from the execution context. Only cumulative model
+      // counters capture its usage as well as U2's (including cache tokens).
+      let usage = deriveTurnUsage(preStats, postStats)
+      if (turn.enhancement) {
+        const totalTokens = (postStats?.tokens?.total ?? NaN) - (preStats?.tokens?.total ?? NaN)
+        const outputTokens = (postStats?.tokens?.output ?? NaN) - (preStats?.tokens?.output ?? NaN)
+        if (Number.isSafeInteger(totalTokens) && Number.isSafeInteger(outputTokens) && totalTokens >= outputTokens && outputTokens >= 0) {
+          usage = { totalTokens, inputTokens: totalTokens - outputTokens, outputTokens }
+        }
+      }
       if (usage && turn.queued.acp) turn.queued.acp.usage = usage
       turn.resolve(turn.outcome ?? 'end_turn')
     }
@@ -783,8 +863,13 @@ export class PiAcpSession {
           if (text) this.emit({ type: 'agent_message', messageId, content: [{ type: 'text', text }] })
           if (thought) this.emit({ type: 'agent_thought', messageId: `${messageId}:thought`, content: [{ type: 'text', text: thought }] })
         }
-        if (message?.role === 'assistant' && this.pendingTurn) {
-          this.pendingTurn.outcome =
+        const turn = this.pendingTurn
+        if (message?.role === 'user' && turn && typeof message.timestamp === 'number') {
+          turn.firstUserTimestamp ??= message.timestamp
+        }
+        // Pi can still emit an aborted assistant after we reject an invalid U2.
+        if (message?.role === 'assistant' && turn && !turn.lonewolf && (!turn.enhancement || turn.enhancement === 'active')) {
+          turn.outcome =
             message.stopReason === 'error'
               ? 'error'
               : message.stopReason === 'aborted'
@@ -792,7 +877,7 @@ export class PiAcpSession {
                 : message.stopReason === 'length'
                   ? 'max_tokens'
                   : 'end_turn'
-          this.pendingTurn.errorMessage =
+          turn.errorMessage =
             message.stopReason === 'error' && typeof message.errorMessage === 'string'
               ? message.errorMessage
               : undefined
@@ -811,6 +896,7 @@ export class PiAcpSession {
         const rawEntry = (ev as { entry?: unknown }).entry
         const entry =
           typeof rawEntry === 'object' && rawEntry !== null ? (rawEntry as Record<string, unknown>) : undefined
+        this.handleLonewolfCheckpoint(entry)
         const id = typeof entry?.id === 'string' ? entry.id : undefined
         if (entry?.type === 'custom_message' && id && !this.seenCustomEntries.has(id)) {
           this.seenCustomEntries.add(id)
@@ -988,6 +1074,7 @@ export class PiAcpSession {
 
       case 'agent_start': {
         this.inAgentLoop = true
+        if (this.pendingTurn?.lonewolf) this.pendingTurn.settled = false
         break
       }
 
@@ -1005,7 +1092,7 @@ export class PiAcpSession {
       }
 
       case 'agent_settled': {
-        void this.settleTurn()
+        void this.settleTurn(ev.aborted === true)
         break
       }
 

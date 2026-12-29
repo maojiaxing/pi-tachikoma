@@ -87,7 +87,7 @@ function dimText(theme: Theme, text: string): string {
 
 function lonewolfColor(snapshot: LonewolfHudSnapshot): "accent" | "warning" | "success" {
 	if (snapshot.phase === "handoff_ready") return "success";
-	if (snapshot.phase === "handoff_required" || snapshot.waitingForMinTokens) return "warning";
+	if (snapshot.phase === "handoff_required" || snapshot.enhancement === "submission_unconfirmed" || snapshot.waitingForMinTokens) return "warning";
 	return "accent";
 }
 
@@ -112,6 +112,15 @@ function lonewolfPrefixLevels(snapshot: LonewolfHudSnapshot): readonly [string, 
 			`LONEWOLF HANDOFF #${chainIndex}`,
 			`LONEWOLF HANDOFF #${chainIndex}`,
 			"LONEWOLF HANDOFF",
+		];
+	}
+	if (snapshot.enhancement && snapshot.enhancement !== "executing") {
+		const label = snapshot.enhancement.replaceAll("_", " ").toUpperCase();
+		return [
+			`LONEWOLF ${label} #${chainIndex} ${turnCount}/${maxTurns}t`,
+			`LONEWOLF ${label} #${chainIndex}`,
+			`LONEWOLF ${label}`,
+			"LONEWOLF",
 		];
 	}
 	if (waitingForMinTokens) {

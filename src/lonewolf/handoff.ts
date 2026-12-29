@@ -457,7 +457,9 @@ export async function buildEmergencyOverflowHandoff(
 	signal?: AbortSignal,
 ): Promise<CommitHandoffResult> {
 	const chainId = state.chainId!;
-	const summaries = extractOverflowMessageSummaries(branchEntries);
+	// Neither the model's draft nor its automatic user-role echo is verified progress or authorization.
+	const stage = state.enhancement;
+	const summaries = extractOverflowMessageSummaries(branchEntries.filter(e => e.id !== stage?.a1 && e.id !== stage?.u2));
 	const gitSnapshot = await collectGitSnapshot(pi, ctx.cwd, {
 		timeoutMs: OVERFLOW_GIT_TIMEOUT_MS,
 		signal,
@@ -477,6 +479,7 @@ export async function buildEmergencyOverflowHandoff(
 				: ["Context overflow occurred before recent text messages could be extracted; inspect workspace files directly."],
 		uncertaintiesAndBlockers: [
 			"Emergency fallback handoff was auto-generated after a context overflow; verify the latest file edits and test results on disk.",
+			...(stage?.u1 ? ["Verify the original user request and restrictions. Prompt enhancement is not progress or additional permission."] : []),
 		],
 		rejectedAlternatives: ["No structured rejected alternatives were recorded before context overflow."],
 		artifactRefs: [sourceSession === "(in-memory)" ? ctx.cwd : sourceSession],

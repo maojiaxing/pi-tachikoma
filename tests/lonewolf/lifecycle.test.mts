@@ -223,7 +223,7 @@ test("incremental tool withdrawal preserves --tools/--agent restrictions and res
 	assert.ok(env.notifications.some((n) => n.type === "warning" && /2 background/.test(n.message)));
 	assert.deepEqual(env.activeTools, ["read"]);
 	assert.ok(getLonewolfHudState(env.sessionId)?.phase === "running");
-	assert.match(env.statuses.get("lonewolf") ?? "", /^LONEWOLF \[narrow-test-/);
+	assert.match(env.statuses.get("lonewolf") ?? "", /^LONEWOLF · AWAITING TASK/);
 
 	// before_agent_start removes agent/workflow sections & tools, injects lonewolf section
 	const promptOpts = {
@@ -251,6 +251,27 @@ test("incremental tool withdrawal preserves --tools/--agent restrictions and res
 	assert.deepEqual([...env.activeTools].sort(), ["Agent", "Workflow", "read"]);
 	assert.equal(getLonewolfHudState(env.sessionId), undefined);
 	assert.equal(env.statuses.get("lonewolf"), undefined);
+});
+
+test("default token window survives /lonewolf on; turn 85 forces handoff even below the minimum", async (t) => {
+	const env = createMockEnv(makeWorkspace(t));
+	t.after(() => clearLonewolfHudState(env.sessionId));
+	registerLonewolf(env.pi);
+	await env.emit("session_start", { type: "session_start", reason: "startup" });
+	await env.runCommand("on");
+	await env.runCommand("on --auto-switch off");
+	const hud = () => getLonewolfHudState(env.sessionId)!;
+	assert.equal(hud().minHandoffTokens, 140_000);
+	assert.equal(hud().maxTokens, 170_000);
+	env.tokens = 20_000;
+	const turn = { type: "turn_end", outcome: "completed", toolResults: [], context: { pendingMessages: [] } };
+	for (let i = 0; i < 84; i++) await env.emit("turn_end", turn);
+	assert.equal(hud().phase, "running");
+	assert.equal(hud().waitingForMinTokens, true);
+	await env.emit("turn_end", turn);
+	assert.equal(hud().phase, "handoff_required");
+	await env.emit("agent_settled", { type: "agent_settled", aborted: false });
+	assert.match(String(env.sentUserMessages[0].content), /Turn hard limit reached .*85/);
 });
 
 test("turn_end ignores aborted/error outcomes and commits the handoff alongside queued messages", async (t) => {
@@ -919,12 +940,14 @@ for (const trigger of ["compaction", "turn_end"]) test(`Pi SDK: ${trigger} deliv
 
 	let turnIdx = 0;
 	const seenUsers: string[][] = [];
-	const settingsManager = sdk.SettingsManager.inMemory({
+	const settings = {
+		tachikoma: { lonewolf: { promptEnhancement: false } },
 		compaction: { enabled: true, reserveTokens: 5000, keepRecentTokens: 10 },
 		retry: { enabled: false },
 		cacheWarming: "off",
 		defaultProjectTrust: "never",
-	});
+	} as const;
+	const settingsManager = sdk.SettingsManager.inMemory(settings);
 	const lonewolfEntry = harness.copyExtension("lonewolf.ts", "lonewolf.ts");
 	const createServices = () => sdk.createAgentSessionServices({
 		cwd: harness.directory,

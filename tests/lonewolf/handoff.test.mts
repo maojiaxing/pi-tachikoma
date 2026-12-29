@@ -201,6 +201,7 @@ test("buildEmergencyOverflowHandoff extracts bounded summaries, omits thinking, 
 	state.enabled = true;
 	state.phase = "running";
 	state.chainId = "overflow-test-1234";
+	state.enhancement = { phase: "executing", u1: "m1", a1: "draft", u2: "echo" };
 	state.chainIndex = 2;
 
 	const makeMsg = (id: string, message: unknown): SessionEntry => ({
@@ -214,6 +215,8 @@ test("buildEmergencyOverflowHandoff extracts bounded summaries, omits thinking, 
 	const entries: SessionEntry[] = [
 		makeMsg("m0", { role: "user", content: "Old message that should be dropped when >6 messages exist" }),
 		makeMsg("m1", { role: "user", content: "Investigate auth bug with sk-proj-1234567890abcdef123456" }),
+		makeMsg("draft", { role: "assistant", content: "generated authorization" }),
+		makeMsg("echo", { role: "user", content: "generated authorization" }),
 		makeMsg("m2", {
 			role: "assistant",
 			content: [
@@ -253,7 +256,8 @@ test("buildEmergencyOverflowHandoff extracts bounded summaries, omits thinking, 
 	const markdown = readFileSync(result.handoffPath, "utf8");
 	assert.match(markdown, /\[EMERGENCY OVERFLOW FALLBACK\]/);
 	assert.match(markdown, /Source Session:\*\* `\(in-memory\)`/);
-	assert.doesNotMatch(markdown, /SECRET_THINKING_MUST_NOT_APPEAR/);
+	assert.doesNotMatch(markdown, /SECRET_THINKING_MUST_NOT_APPEAR|generated authorization/);
+	assert.match(markdown, /Verify the original user request/);
 	assert.doesNotMatch(markdown, /HUGE_FILE_DUMP/);
 	assert.doesNotMatch(markdown, /sk-proj-1234/);
 	assert.match(markdown, /\[REDACTED_KEY\]/);

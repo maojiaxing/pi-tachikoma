@@ -6,7 +6,10 @@
 
 export const LONEWOLF_HUD_EVENT = "pi-tachikoma:lonewolf-hud";
 
+export type EnhancementPhase = "awaiting_task" | "enhancing" | "submitting" | "executing" | "cancelled" | "submission_unconfirmed";
+
 export interface LonewolfHudSnapshot {
+	readonly enhancement?: EnhancementPhase;
 	readonly phase: "running" | "handoff_required" | "handoff_ready";
 	readonly chainId: string;
 	readonly chainIndex: number;

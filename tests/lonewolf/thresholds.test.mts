@@ -43,7 +43,7 @@ test("soft turn threshold below minHandoffTokens emits soft_turn_warn, then trig
 	assert.equal(isWaitingForMinTokens(state, 20_500), false);
 });
 
-test("tokens === null never triggers handoff and warns once at maxTurns", () => {
+test("unknown context warns at the soft threshold but cannot bypass the hard turn cap", () => {
 	const state = createIdleState({ ...DEFAULT_CONFIG, maxTurns: 5 });
 	state.enabled = true;
 	state.phase = "running";
@@ -54,19 +54,32 @@ test("tokens === null never triggers handoff and warns once at maxTurns", () => 
 	state.turnCount = 5;
 	assert.deepEqual(evaluateThresholds(state, null), { kind: "soft_turn_warn", alreadyWarned: false });
 	assert.equal(isWaitingForMinTokens(state, null), true);
+	state.turnCount = 85;
+	assert.deepEqual(evaluateThresholds(state, null), { kind: "handoff", reason: "hard_turn_limit" });
+	assert.equal(isWaitingForMinTokens(state, null), false);
+});
+
+test("default handoff requires 70 turns and 140k tokens, or 170k tokens alone", () => {
+	const state = createIdleState(readLonewolfSettings({}));
+	state.turnCount = 69;
+	assert.equal(evaluateThresholds(state, 140_000).kind, "none");
+	assert.deepEqual(evaluateThresholds(state, 170_000), { kind: "handoff", reason: "hard_token_limit" });
+	state.turnCount = 70;
+	assert.equal(evaluateThresholds(state, 139_999).kind, "soft_turn_warn");
+	assert.deepEqual(evaluateThresholds(state, 140_000), { kind: "handoff", reason: "turn_and_min_tokens" });
 });
 
 test("soft token warning triggers at maxTokens * softWarnRatio before maxTurns", () => {
 	const state = createIdleState(DEFAULT_CONFIG);
 	state.turnCount = 10;
-	assert.deepEqual(evaluateThresholds(state, 170_999), { kind: "none" });
-	assert.deepEqual(evaluateThresholds(state, 171_000), { kind: "soft_token_warn", alreadyWarned: false });
+	assert.deepEqual(evaluateThresholds(state, 152_999), { kind: "none" });
+	assert.deepEqual(evaluateThresholds(state, 153_000), { kind: "soft_token_warn", alreadyWarned: false });
 	state.softWarned = true;
-	assert.deepEqual(evaluateThresholds(state, 180_000), { kind: "soft_token_warn", alreadyWarned: true });
+	assert.deepEqual(evaluateThresholds(state, 169_999), { kind: "soft_token_warn", alreadyWarned: true });
 });
 
 test("resolveMinHandoffTokens converges to 80% when maxTokens is lowered without explicit minHandoffTokens", () => {
-	assert.equal(resolveMinHandoffTokens(190_000, undefined, 120_000), 120_000);
+	assert.equal(resolveMinHandoffTokens(170_000, undefined, 140_000), 140_000);
 	assert.equal(resolveMinHandoffTokens(150_000, undefined, 120_000), 120_000);
 	assert.equal(resolveMinHandoffTokens(100_000, undefined, 120_000), 80_000);
 	assert.equal(resolveMinHandoffTokens(200_000, undefined, 120_000), 120_000);
@@ -78,6 +91,7 @@ test("readLonewolfSettings merges env > tachikoma.lonewolf > defaults and append
 	const piSettings = {
 		tachikoma: {
 			lonewolf: {
+				promptEnhancement: false,
 				maxTokens: 120_000,
 				softWarnRatio: 0.85,
 				maxTurns: 50,
@@ -100,6 +114,8 @@ test("readLonewolfSettings merges env > tachikoma.lonewolf > defaults and append
 		PI_TACHIKOMA_LONEWOLF_DISALLOW_SUBAGENTS: "TRUE",
 	};
 	const config = readLonewolfSettings(env, piSettings);
+	assert.equal(config.promptEnhancement, false);
+	assert.equal(readLonewolfSettings({}).promptEnhancement, true);
 	assert.equal(config.maxTokens, 100_000);
 	assert.equal(config.maxTurns, 40);
 	assert.equal(config.minHandoffTokens, 90_000); // from settings, capped at maxTokens

@@ -196,12 +196,16 @@ try {
 	const allStates = [
 		{ phase: "running" as const, waitingForMinTokens: false },
 		{ phase: "running" as const, waitingForMinTokens: true },
+		{ phase: "running" as const, waitingForMinTokens: false, enhancement: "enhancing" as const },
+		{ phase: "running" as const, waitingForMinTokens: false, enhancement: "submitting" as const },
+		{ phase: "running" as const, waitingForMinTokens: false, enhancement: "submission_unconfirmed" as const },
 		{ phase: "handoff_required" as const, waitingForMinTokens: false },
 		{ phase: "handoff_ready" as const, waitingForMinTokens: false },
 	];
 	for (const sample of allStates) {
 		setLonewolfHudState("lw-session-1", {
 			phase: sample.phase,
+			enhancement: sample.enhancement,
 			chainId: "fix-auth-a1b2",
 			chainIndex: 2,
 			turnCount: 74,
@@ -213,6 +217,7 @@ try {
 		for (const u of [{ tokens: 112000, contextWindow: 200000, percent: 56 }, { tokens: null, contextWindow: 200000, percent: null }]) {
 			lwUsage = u;
 			timers.tick();
+			if (sample.enhancement) assert.ok(editor.renderTopBorder(160, 0).includes(sample.enhancement.replaceAll("_", " ").toUpperCase()));
 			for (let width = 1; width <= 160; width++) {
 				assert.equal(visibleWidth(custom.renderTopBorder(width, 0)), width, `lonewolf ${sample.phase} busy width ${width}`);
 				assert.equal(visibleWidth(editor.renderTopBorder(width, 0)), width, `lonewolf ${sample.phase} plain width ${width}`);

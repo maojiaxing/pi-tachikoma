@@ -29,6 +29,14 @@ Session history hides Tachikoma subagent/workflow/worktree-clone sessions. Delet
 
 See the [migration design and verification record](acp-server-design.md) for protocol details and current limitations.
 
+## Lonewolf prompt enhancement
+
+With `tachikoma.lonewolf.promptEnhancement` enabled (experimental, default on), the first task on a new chain is **one ACP prompt but two Pi runs**. The first assistant response is an intermediate draft. ACP keeps the original prompt, cancellation and queue open until the execution run settles or the submission fails. When cumulative model counters are available, prompt usage includes both runs; context occupancy is reported separately.
+
+Raw RPC clients must track live `entry_appended` custom checkpoints of type `pi-tachikoma:lonewolf-state`. Match the initial user `message_end` timestamp to `enhancement.u1Timestamp`, then track the session ID, chain ID/index and `enhancement.u1` entry ID. Ignore replayed checkpoints. During `enhancing` / `submitting` the first `agent_settled` is **not** success. Wait for `executing` with a distinct `u2` and its settlement. Handle `cancelled`, `submission_unconfirmed`, handoff and process exit separately; do not count settlements. The 30-second confirmation deadline does not limit execution time. An unmodified `RpcClient.promptAndWait()` can return early.
+
+Use ACP cancellation when possible. A raw `abort` alone can miss the idle gap. ACP also sends the internal RPC command `/lonewolf cancel-submission <chainId> <chainIndex> <u1>` to revoke the matching pending delivery. A command acknowledgement alone is not proof of cancellation; check the terminal checkpoint or run outcome.
+
 ## Verification
 
 ```sh

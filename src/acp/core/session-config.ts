@@ -1,6 +1,6 @@
 import { AgentError, type AcpClient } from './contracts.ts'
 import type { ConfigOption } from './events.ts'
-import type { PiRpcProcess } from '../../pi-rpc/process.ts'
+import type { PiRpc } from '../../pi-rpc/process.ts'
 import { piModelsList } from '../../pi-rpc/views.ts'
 
 export type AdvertisedModel = {
@@ -13,7 +13,7 @@ export const MODEL_CONFIG_ID = 'model'
 export const THOUGHT_LEVEL_CONFIG_ID = 'thought_level'
 
 async function getThinkingState(
-  proc: PiRpcProcess,
+  proc: PiRpc,
   pre?: { state?: any | null }
 ): Promise<{
   availableModes: Array<{
@@ -42,7 +42,7 @@ async function getThinkingState(
 }
 
 export async function getSessionConfiguration(
-  proc: PiRpcProcess,
+  proc: PiRpc,
   pre?: { state?: any | null; availableModels?: any | null }
 ): Promise<{
   configOptions: ConfigOption[]
@@ -119,7 +119,7 @@ function buildConfigOptions(state: {
 }
 
 async function getModelState(
-  proc: PiRpcProcess,
+  proc: PiRpc,
   pre?: { state?: any | null; availableModels?: any | null }
 ): Promise<{
   availableModels: AdvertisedModel[]
@@ -190,7 +190,7 @@ async function getModelState(
 }
 
 export async function applyInitialConfigOptions(
-  proc: PiRpcProcess,
+  proc: PiRpc,
   requested: Array<{ configId: string; type: string; value: unknown }> | undefined
 ): Promise<void> {
   if (!requested) return
@@ -206,7 +206,7 @@ export async function applyInitialConfigOptions(
 export async function emitConfigOptionsUpdate(
   conn: AcpClient,
   sessionId: string,
-  proc: PiRpcProcess
+  proc: PiRpc
 ): Promise<ConfigOption[]> {
   const { configOptions, modes } = await getSessionConfiguration(proc)
 
@@ -225,7 +225,7 @@ export async function emitConfigOptionsUpdate(
   return configOptions
 }
 
-export async function setSessionModel(proc: PiRpcProcess, requestedModelId: string): Promise<void> {
+export async function setSessionModel(proc: PiRpc, requestedModelId: string): Promise<void> {
   // Accept either:
   //  - "provider/model" (preferred, matches how we advertise)
   //  - "model" (fallback, resolve via available models)

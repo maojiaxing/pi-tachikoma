@@ -2,7 +2,8 @@
  * Lonewolf state model, asymmetric threshold evaluation, persistence, tool policy sync, and HUD sync.
  */
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
-import { clearLonewolfHudState, setLonewolfHudState, type LonewolfHudSnapshot } from "../shared/lonewolf-hud.ts";
+import { clearLonewolfHudState, setLonewolfHudState, type EnhancementPhase, type LonewolfHudSnapshot } from "../shared/lonewolf-hud.ts";
+import { ENHANCEMENT_TEXT } from "./messages.ts";
 
 export const LONEWOLF_STATE_ENTRY_TYPE = "pi-tachikoma:lonewolf-state";
 export const LONEWOLF_PAUSE_ENTRY_TYPE = "pi-tachikoma:lonewolf-pause";
@@ -36,6 +37,7 @@ export const NESTED_PI_COMMAND_REGEX =
 export type Phase = "idle" | "running" | "handoff_required" | "handoff_ready";
 
 export interface LonewolfConfig {
+	promptEnhancement: boolean;
 	maxTokens: number;
 	softWarnRatio: number;
 	maxTurns: number;
@@ -49,11 +51,14 @@ export interface LonewolfConfig {
 	blockedSubagentTools: string[];
 }
 
+export const HARD_TURN_LIMIT = 85;
+
 export const DEFAULT_CONFIG: LonewolfConfig = {
-	maxTokens: 190_000,
+	promptEnhancement: true,
+	maxTokens: 170_000,
 	softWarnRatio: 0.9,
 	maxTurns: 70,
-	minHandoffTokens: 120_000,
+	minHandoffTokens: 140_000,
 	maxChains: 8,
 	maxHandoffRetries: 2,
 	autoSwitch: true,
@@ -78,7 +83,20 @@ export const DEFAULT_CONFIG: LonewolfConfig = {
 	],
 };
 
+export interface Enhancement {
+	phase: EnhancementPhase;
+	sessionId?: string;
+	u1?: string;
+	u1Timestamp?: number;
+	awaitSettlement?: boolean;
+	a1?: string;
+	u2?: string;
+	submission?: "enhanced" | "original";
+	reason?: keyof typeof ENHANCEMENT_TEXT;
+}
+
 export interface LonewolfState {
+	enhancement?: Enhancement;
 	enabled: boolean;
 	phase: Phase;
 	chainId?: string;
@@ -96,7 +114,7 @@ export interface LonewolfState {
 }
 
 export type ThresholdOutcome =
-	| { readonly kind: "handoff"; readonly reason: "hard_token_limit" | "turn_and_min_tokens" }
+	| { readonly kind: "handoff"; readonly reason: "hard_token_limit" | "hard_turn_limit" | "turn_and_min_tokens" }
 	| { readonly kind: "soft_turn_warn"; readonly alreadyWarned: boolean }
 	| { readonly kind: "soft_token_warn"; readonly alreadyWarned: boolean }
 	| { readonly kind: "none" };
@@ -134,13 +152,15 @@ export function resolveMinHandoffTokens(
 	const target =
 		explicitMinHandoff !== undefined && explicitMinHandoff > 0
 			? explicitMinHandoff
-			: Math.min(baseMinHandoff, Math.round(maxTokens * 0.8));
+			: maxTokens < DEFAULT_CONFIG.maxTokens
+				? Math.min(baseMinHandoff, Math.round(maxTokens * 0.8))
+				: baseMinHandoff;
 	return Math.max(1, Math.min(target, maxTokens));
 }
 
 /**
  * Asymmetric threshold matrix:
- * 1. Hard token limit (tokens >= maxTokens) -> immediate handoff regardless of turnCount.
+ * 1. Hard token or turn limit -> immediate handoff, even if context usage is unknown at turn 85.
  * 2. Combined trigger (turnCount >= maxTurns && tokens >= minHandoffTokens) -> handoff.
  * 3. Soft turn warning (turnCount >= maxTurns && (tokens === null || tokens < minHandoffTokens)) -> warn once, wait.
  * 4. Soft token warning (turnCount < maxTurns && tokens >= maxTokens * softWarnRatio) -> warn once.
@@ -154,6 +174,7 @@ export function evaluateThresholds(
 	if (tokens !== null && tokens >= maxTokens) {
 		return { kind: "handoff", reason: "hard_token_limit" };
 	}
+	if (state.turnCount >= HARD_TURN_LIMIT) return { kind: "handoff", reason: "hard_turn_limit" };
 	if (state.turnCount >= maxTurns) {
 		if (tokens !== null && tokens >= minHandoffTokens) {
 			return { kind: "handoff", reason: "turn_and_min_tokens" };
@@ -171,6 +192,7 @@ export function isWaitingForMinTokens(state: LonewolfState, tokens: number | nul
 		state.enabled &&
 		state.phase === "running" &&
 		state.turnCount >= state.config.maxTurns &&
+		state.turnCount < HARD_TURN_LIMIT &&
 		(tokens === null || tokens < state.config.minHandoffTokens)
 	);
 }
@@ -192,6 +214,7 @@ export function isNestedPiCommand(command: string): boolean {
 
 export function persistState(pi: Pick<ExtensionAPI, "appendEntry">, state: LonewolfState): void {
 	const snapshot: LonewolfState = {
+		...(state.enhancement ? { enhancement: { ...state.enhancement } } : {}),
 		enabled: state.enabled,
 		phase: state.phase,
 		...(state.chainId !== undefined ? { chainId: state.chainId } : {}),
@@ -224,6 +247,7 @@ export function normalizeConfig(raw: unknown, fallback: LonewolfConfig): Lonewol
 		? raw.blockedSubagentTools.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
 		: fallback.blockedSubagentTools;
 	return {
+		promptEnhancement: typeof raw.promptEnhancement === "boolean" ? raw.promptEnhancement : fallback.promptEnhancement,
 		maxTokens: typeof raw.maxTokens === "number" && Number.isInteger(raw.maxTokens) && raw.maxTokens > 0
 			? raw.maxTokens
 			: fallback.maxTokens,
@@ -261,12 +285,44 @@ function isSnapshot(entry: SessionEntry): entry is SessionEntry & {
 		isRecord(entry.data) && typeof entry.data.enabled === "boolean" && isPhase(entry.data.phase);
 }
 
+function countsTurns(data: Record<string, unknown>): boolean {
+	const stage = isRecord(data.enhancement) ? data.enhancement.phase : undefined;
+	return data.phase === "running" && stage !== "enhancing" && stage !== "submitting";
+}
+
+function restoreEnhancement(entries: readonly SessionEntry[], tip: number, data: Record<string, unknown>): Enhancement | undefined {
+	const raw = data.enhancement;
+	if (!isRecord(raw)) return undefined;
+	const saved: Enhancement = { phase: "executing" };
+	for (const key of ["sessionId", "u1", "a1", "u2"] as const) {
+		if (typeof raw[key] === "string") saved[key] = raw[key];
+	}
+	if (raw.submission === "original" || raw.submission === "enhanced") saved.submission = raw.submission;
+	if (data.phase !== "running" || data.chainIndex !== 1) return saved;
+	if (raw.phase === "executing") {
+		if (!saved.u2) return saved;
+		const second = entries.findIndex(e => e.id === saved.u2 && e.type === "message" && e.message.role === "user");
+		if (second < 0 || !entries.slice(second + 1).some(e => e.type === "message" && e.message.role === "assistant")) {
+			saved.reason = "unknown";
+		}
+		return saved;
+	}
+	if (raw.phase === "awaiting_task" && !entries.slice(tip + 1).some(e => e.type === "message" && e.message.role === "user")) {
+		return { phase: "awaiting_task" };
+	}
+	// A checkpoint is evidence of an attempt, never a durable outbox.
+	saved.phase = raw.phase === "cancelled" ? "cancelled" : "submission_unconfirmed";
+	saved.reason = typeof raw.reason === "string" && Object.hasOwn(ENHANCEMENT_TEXT, raw.reason)
+		? raw.reason as Enhancement["reason"] : saved.phase === "cancelled" ? "cancelled" : "unconfirmed";
+	return saved;
+}
+
 /** Only the counter falls back to an older checkpoint; settings and phase stay at the branch tip. */
 function restoreTurns(entries: readonly SessionEntry[], tip: number, latest: Record<string, unknown>) {
 	let turnCount = 0;
 	let lastCountedEntryId: string | undefined;
 	let start = tip;
-	let running = latest.phase === "running";
+	let running = countsTurns(latest);
 	for (let i = tip; i >= 0; i--) {
 		const entry = entries[i];
 		if (lastCountedEntryId && entry.id === lastCountedEntryId && entry.type === "message" && entry.message.role === "assistant") {
@@ -279,7 +335,7 @@ function restoreTurns(entries: readonly SessionEntry[], tip: number, latest: Rec
 		if (!data.enabled || data.phase === "idle" || data.chainId !== latest.chainId || data.chainIndex !== latest.chainIndex) break;
 		if (lastCountedEntryId) continue;
 		start = i;
-		running = data.phase === "running";
+		running = countsTurns(data);
 		if (typeof data.turnCount !== "number" || !Number.isSafeInteger(data.turnCount) || data.turnCount < 0) continue;
 		turnCount = data.turnCount;
 		// Legacy snapshots already include all turns up to their position.
@@ -290,7 +346,8 @@ function restoreTurns(entries: readonly SessionEntry[], tip: number, latest: Rec
 	for (let i = start + 1; i < entries.length; i++) {
 		const entry = entries[i];
 		if (entry.type === "custom" && entry.customType === LONEWOLF_PAUSE_ENTRY_TYPE) running = false;
-		if (isSnapshot(entry)) running = entry.data.phase === "running";
+		if (isSnapshot(entry)) running = countsTurns(entry.data);
+		if (isRecord(latest.enhancement) && entry.id === latest.enhancement.a1) continue;
 		if (!running || entry.type !== "message" || entry.message.role !== "assistant") continue;
 		const reason = entry.message.stopReason;
 		if (reason !== "stop" && reason !== "length" && reason !== "toolUse") continue;
@@ -314,7 +371,9 @@ export function restoreState(
 		const withdrawn = Array.isArray(data.withdrawnTools)
 			? data.withdrawnTools.filter((item): item is string => typeof item === "string" && item.length > 0)
 			: [];
+		const enhancement = restoreEnhancement(branchEntries, i, data);
 		return {
+			...(enhancement ? { enhancement } : {}),
 			...(countingPaused ? { countingPaused } : {}),
 			enabled: data.enabled,
 			phase: data.phase,
@@ -412,6 +471,8 @@ export function formatFooterStatus(state: LonewolfState, tokens: number | null):
 	if (state.phase === "handoff_required") {
 		return `LONEWOLF HANDOFF #${state.chainIndex} | ${state.turnCount}/${state.config.maxTurns}t | ${tokLabel}/${maxLabel}`;
 	}
+	const stage = state.enhancement?.phase;
+	if (stage && stage !== "executing") return `LONEWOLF · ${stage.replaceAll("_", " ").toUpperCase()} | ${tokLabel}/${maxLabel}`;
 	if (isWaitingForMinTokens(state, tokens)) {
 		const minLabel = formatCompactTokens(state.config.minHandoffTokens);
 		return `LONEWOLF [${state.chainId}] #${state.chainIndex} | ${state.turnCount}/${state.config.maxTurns}t (wait ${minLabel}) | ${tokLabel}/${maxLabel}`;
@@ -447,6 +508,7 @@ export function syncHudAndStatus(
 	}
 
 	const snapshot: LonewolfHudSnapshot = {
+		...(state.enhancement ? { enhancement: state.enhancement.phase } : {}),
 		phase: state.phase,
 		chainId: state.chainId,
 		chainIndex: state.chainIndex,

@@ -105,6 +105,7 @@ export function readLonewolfSettings(
 		DEFAULT_CONFIG.disallowSubagents;
 
 	return {
+		promptEnhancement: parseBooleanSetting(stored.promptEnhancement) ?? DEFAULT_CONFIG.promptEnhancement,
 		maxTokens,
 		softWarnRatio: parseRatio(stored.softWarnRatio) ?? DEFAULT_CONFIG.softWarnRatio,
 		maxTurns,

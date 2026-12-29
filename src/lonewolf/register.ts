@@ -41,12 +41,14 @@ import {
 	buildHandoffUserPrompt,
 	buildKickoffPrompt,
 	COMMAND_TEXT,
+	ENHANCEMENT_TEXT,
 	GUARD_TEXT,
 	HANDOFF_RETRY_PROMPT,
 	HANDOFF_TOOL_TEXT,
 	LIFECYCLE_TEXT,
 	renderHandoffMarkdown,
 } from "./messages.ts";
+import { registerEnhancement } from "./enhancement.ts";
 import { readLonewolfSettings } from "./settings.ts";
 import {
 	cloneConfig,
@@ -54,6 +56,8 @@ import {
 	DEFAULT_CONFIG,
 	evaluateThresholds,
 	HANDOFF_READONLY_WHITELIST,
+	HARD_TURN_LIMIT,
+	type ThresholdOutcome,
 	isBlockedSubagentTool,
 	isNestedPiCommand,
 	LONEWOLF_PAUSE_ENTRY_TYPE,
@@ -97,9 +101,9 @@ const SUBCOMMANDS = [
 ] as const;
 
 const ON_FLAGS = [
-	{ flag: "--max-tokens", description: "Hard context token limit (default 190000)" },
-	{ flag: "--max-turns", description: "Soft turn limit (default 70)" },
-	{ flag: "--min-handoff-tokens", description: "Min context tokens for turn handoff (default 120000)" },
+	{ flag: "--max-tokens", description: `Hard context token limit (default ${DEFAULT_CONFIG.maxTokens})` },
+	{ flag: "--max-turns", description: `Soft turn limit (default ${DEFAULT_CONFIG.maxTurns}; hard cap ${HARD_TURN_LIMIT})` },
+	{ flag: "--min-handoff-tokens", description: `Min context tokens for turn handoff (default ${DEFAULT_CONFIG.minHandoffTokens})` },
 	{ flag: "--auto-switch", description: "Auto-switch on handoff ready (on|off)" },
 ] as const;
 
@@ -266,7 +270,20 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 
 	const loadBaseConfig = (): LonewolfConfig => readLonewolfSettings(process.env, safeGetSettings(pi));
 
+	const thresholdReason = (outcome: Extract<ThresholdOutcome, { kind: "handoff" }>, tokens: number | null): string => {
+		if (outcome.reason === "hard_turn_limit") return LIFECYCLE_TEXT.hardTurnLimitReason(state.turnCount, HARD_TURN_LIMIT);
+		if (outcome.reason === "hard_token_limit") return LIFECYCLE_TEXT.hardTokenLimitReason(tokens!, state.config.maxTokens);
+		return LIFECYCLE_TEXT.combinedThresholdReason(state.turnCount, state.config.maxTurns, tokens!, state.config.minHandoffTokens);
+	};
+
+	const enhancement = registerEnhancement(pi, () => state, safeNotify, (ctx, tokens, outcome) => {
+		const reason = thresholdReason(outcome, tokens);
+		enterHandoffRequired(ctx, reason);
+		return buildHandoffUserPrompt(reason);
+	});
+
 	const enterHandoffRequired = (ctx: ExtensionContext, reason: string): void => {
+		enhancement.reset();
 		state.phase = "handoff_required";
 		state.triggerReason = reason;
 		state.handoffRetryCount = 0;
@@ -282,6 +299,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 	};
 
 	const resetToIdle = (ctx: ExtensionContext, baseConfig: LonewolfConfig, keepLastPath?: string): void => {
+		enhancement.reset();
 		const prevWithdrawn = state.withdrawnTools ? [...state.withdrawnTools] : [];
 		state = createIdleState(baseConfig);
 		if (keepLastPath) state.lastHandoffPath = keepLastPath;
@@ -320,6 +338,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 				...createIdleState(config),
 				enabled: true,
 				phase: triggerReason ? "handoff_required" : "running",
+				enhancement: { phase: config.promptEnhancement && !triggerReason ? "awaiting_task" : "executing" },
 				triggerReason,
 				chainId,
 				handoffRoot,
@@ -390,7 +409,9 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 			state = { ...restored, handoffRoot: root };
 			syncToolPolicy(pi, state);
 			// Close the pause before any new assistant message can need recovery.
-			if (restored.countingPaused) persistState(pi, state);
+			if (restored.countingPaused || state.enhancement?.phase === "submission_unconfirmed") persistState(pi, state);
+			if (state.enhancement?.phase === "submission_unconfirmed") safeNotify(ctx, ENHANCEMENT_TEXT.unconfirmed, "warning");
+			if (state.enhancement?.reason === "unknown") safeNotify(ctx, ENHANCEMENT_TEXT.unknown, "warning");
 			syncHudAndStatus(pi, ctx, state);
 			return;
 		}
@@ -487,6 +508,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 	// --- Lifecycle Hooks ---
 
 	pi.on("session_start", async (event, ctx) => {
+		enhancement.reset();
 		lastCwd = ctx.cwd;
 		pendingHandoffPrompt = undefined;
 
@@ -545,6 +567,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 				chainId,
 				handoffRoot,
 				chainIndex: pending.nextChainIndex,
+				enhancement: { phase: "executing" },
 				lastHandoffPath: pending.handoffPath,
 			};
 			try {
@@ -589,6 +612,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 	});
 
 	pi.on("session_tree", (_event, ctx) => {
+		enhancement.reset();
 		lastCwd = ctx.cwd;
 		pendingHandoffPrompt = undefined;
 		restoreFromBranch(ctx, "tree");
@@ -665,24 +689,19 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 	});
 
 	pi.on("turn_end", (event, ctx) => {
-		if (!state.enabled || state.phase !== "running" || event.outcome !== "completed") return;
-
-		if (event.messageEntryId && event.messageEntryId === state.lastCountedEntryId) return;
-		state.lastCountedEntryId = event.messageEntryId;
-		state.turnCount += 1;
+		if (!state.enabled || state.phase !== "running") return;
+		const enhancing = enhancement.turnEnd(event, ctx);
+		if (event.outcome !== "completed") return;
+		if (!enhancing) {
+			if (event.messageEntryId && event.messageEntryId === state.lastCountedEntryId) return;
+			state.lastCountedEntryId = event.messageEntryId;
+			state.turnCount += 1;
+		}
 		const tokens = safeContextTokens(ctx);
 		const outcome = evaluateThresholds(state, tokens);
 
 		if (outcome.kind === "handoff") {
-			const reason =
-				outcome.reason === "hard_token_limit"
-					? LIFECYCLE_TEXT.hardTokenLimitReason(tokens!, state.config.maxTokens)
-					: LIFECYCLE_TEXT.combinedThresholdReason(
-							state.turnCount,
-							state.config.maxTurns,
-							tokens!,
-							state.config.minHandoffTokens,
-						);
+			const reason = thresholdReason(outcome, tokens);
 			enterHandoffRequired(ctx, reason);
 
 			const loopWillContinue =
@@ -708,7 +727,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 					LIFECYCLE_TEXT.softTurnWarn(
 						state.turnCount,
 						state.config.maxTurns,
-						state.config.minHandoffTokens,
+						state.config.minHandoffTokens, HARD_TURN_LIMIT,
 					),
 					"warning",
 				);
@@ -728,12 +747,16 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 			return;
 		}
 
-		persistState(pi, state);
+		if (!enhancing) persistState(pi, state);
 		syncHudAndStatus(pi, ctx, state, tokens);
 	});
 
 	pi.on("session_before_compact", async (event, ctx) => {
-		if (!state.enabled || state.phase === "idle" || event.reason === "manual") return;
+		if (!state.enabled || state.phase === "idle") return;
+		if (event.reason === "manual") {
+			enhancement.stop(ctx, "changed");
+			return;
+		}
 		if (state.phase === "handoff_ready") return { cancel: true };
 
 		if (event.reason === "threshold") {
@@ -746,6 +769,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 		}
 
 		if (event.reason === "overflow") {
+			enhancement.reset();
 			if (!state.chainId) state.chainId = generateChainId();
 			const root = state.handoffRoot ?? getHandoffRoot(ctx.cwd);
 			state.handoffRoot = root;
@@ -770,6 +794,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 	});
 
 	pi.on("agent_settled", (event, ctx) => {
+		enhancement.settled(ctx, event.aborted);
 		if (!state.enabled || state.phase === "idle") return;
 
 		if (event.aborted) {
@@ -832,6 +857,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 	});
 
 	pi.on("session_shutdown", (event, ctx) => {
+		enhancement.reset();
 		const sessionId = safeSessionId(ctx);
 		const clear = pendingClears.get(ctx.sessionManager);
 		if (event.reason === "new" && clear && state.enabled && state.phase !== "idle") {
@@ -1029,6 +1055,14 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 			const rest = firstSpace === -1 ? "" : trimmed.slice(firstSpace + 1).trim();
 
 			switch (sub) {
+				case "cancel-submission": {
+					const stage = state.enhancement;
+					if (ctx.mode === "rpc" && stage?.u1 && rest === `${state.chainId} ${state.chainIndex} ${stage.u1}` &&
+						(stage.phase === "enhancing" || stage.phase === "submitting")) {
+						enhancement.cancel(ctx);
+					}
+					return;
+				}
 				case "on": {
 					const parsed = parseOnArgs(rest);
 					if (!parsed.ok) {
@@ -1096,15 +1130,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 						// Immediately re-evaluate thresholds after updating config in place.
 						const outcome = evaluateThresholds(state, tokens);
 						if (outcome.kind === "handoff") {
-							const reason =
-								outcome.reason === "hard_token_limit"
-									? LIFECYCLE_TEXT.hardTokenLimitReason(tokens!, state.config.maxTokens)
-									: LIFECYCLE_TEXT.combinedThresholdReason(
-											state.turnCount,
-											state.config.maxTurns,
-											tokens!,
-											state.config.minHandoffTokens,
-										);
+							const reason = thresholdReason(outcome, tokens);
 							enterHandoffRequired(ctx, reason);
 							requestHandoff(ctx, reason);
 						} else if (outcome.kind === "soft_turn_warn" && !outcome.alreadyWarned) {
@@ -1115,7 +1141,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 								LIFECYCLE_TEXT.softTurnWarn(
 									state.turnCount,
 									state.config.maxTurns,
-									state.config.minHandoffTokens,
+									state.config.minHandoffTokens, HARD_TURN_LIMIT,
 								),
 								"warning",
 							);
@@ -1153,6 +1179,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 						safeNotify(ctx, COMMAND_TEXT.notEnabled, "info");
 						return;
 					}
+					enhancement.cancel(ctx);
 					const prevChainId = state.chainId;
 					const prevRoot = state.handoffRoot;
 					const prevLastPath = state.lastHandoffPath;
@@ -1173,12 +1200,16 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 					safeNotify(
 						ctx,
 						COMMAND_TEXT.statusSummary({
+							promptEnhancement: config.promptEnhancement,
+							enhancementPhase: state.phase === "running" ? state.enhancement?.phase : undefined,
+							enhancementReason: state.enhancement?.reason && ENHANCEMENT_TEXT[state.enhancement.reason],
 							enabled: state.enabled,
 							phase: state.phase,
 							chainId: state.chainId,
 							chainIndex: state.chainIndex,
 							turnCount: state.turnCount,
 							maxTurns: config.maxTurns,
+							hardTurnLimit: HARD_TURN_LIMIT,
 							minHandoffTokens: config.minHandoffTokens,
 							tokens: safeContextTokens(ctx),
 							maxTokens: config.maxTokens,
