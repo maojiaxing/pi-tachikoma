@@ -225,6 +225,22 @@ try {
 		}
 	}
 
+	// A phase-only update must request a repaint without waiting for the polling timer.
+	const stableHud = {
+		phase: "running" as const,
+		chainId: "fix-auth-a1b2",
+		chainIndex: 2,
+		turnCount: 74,
+		maxTurns: 70,
+		minHandoffTokens: 120000,
+		maxTokens: 150000,
+		waitingForMinTokens: false,
+	};
+	setLonewolfHudState("lw-session-1", { ...stableHud, enhancement: "enhancing" }, eventsBus);
+	const beforePhaseChange = renders;
+	setLonewolfHudState("lw-session-1", { ...stableHud, enhancement: "submitting" }, eventsBus);
+	assert.ok(renders > beforePhaseChange, "enhancement-only changes must request an immediate repaint");
+
 	// Clearing lonewolf state restores original meter cleanly.
 	lwUsage = { tokens: 112000, contextWindow: 200000, percent: 56 };
 	clearLonewolfHudState("lw-session-1", eventsBus);
