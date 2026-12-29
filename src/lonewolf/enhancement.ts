@@ -4,15 +4,17 @@ import { estimateTokens, type ContextWithSystemEvent, type ExtensionAPI, type Ex
 import { getCurrentTools, type UserMessage } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { readChainLock, readChainMeta } from "./lock.ts";
-import { ENHANCEMENT_PROMPT, ENHANCEMENT_TEXT, EXECUTION_GUARD } from "./messages.ts";
-import { ENHANCEMENT_TOOL_NAME, evaluateThresholds, persistState, syncHudAndStatus, type Enhancement, type LonewolfState, type ThresholdOutcome } from "./state.ts";
+import { CONTINUATION_EXECUTION_GUARD, CONTINUATION_PLAN_FALLBACK, CONTINUATION_PLAN_PROMPT, CONTINUATION_PLAN_TOOL_TEXT, ENHANCEMENT_PROMPT, ENHANCEMENT_TEXT, EXECUTION_GUARD, kickoffPromptPrefix, renderContinuationPlanMarkdown, type ContinuationPlanInput } from "./messages.ts";
+import { CONTINUATION_PLAN_TOOL_NAME, ENHANCEMENT_TOOL_NAME, evaluateThresholds, persistState, syncHudAndStatus, type Enhancement, type LonewolfState, type ThresholdOutcome } from "./state.ts";
 
 type Messages = ContextWithSystemEvent["messages"];
 type Images = NonNullable<InputEvent["images"]>;
 type Failure = Exclude<keyof typeof ENHANCEMENT_TEXT, "blocked" | "fallback">;
+type EnhancementMode = "prompt_enhancement" | "continuation_plan";
 
 interface Attempt {
 	state: LonewolfState;
+	mode: EnhancementMode;
 	sessionId: string;
 	cwd: string;
 	model: string;
@@ -62,40 +64,62 @@ function reviewOnly(text: string): boolean {
 	return /只(?:做|进行)?(?:读|评审|审查|分析|讨论)|(?:不要|不允许|禁止|切勿)(?:进行)?(?:任何)?(?:修改|编辑|改动|写入|提交|推送|删除)(?:任何)?(?:代码|文件|改动|变更|更改)?(?=$|[，。；！？,.;!?])|\b(?:read[- ]only|review[- ]only|review only|no (?:edits|changes|writes|commits|pushes)|(?:do not|don't) (?:edit|modify|write|change|commit|push|delete)\b(?:\s+(?:any\s+)?(?:files?|code|changes?|anything))?(?=$|[.,;!?]|\s+(?:or|and)\b))/i.test(text);
 }
 
-export function validateEnhancedPrompt(text: string | undefined, original: string): string | undefined {
+function toolNameForMode(mode: EnhancementMode): string {
+	return mode === "continuation_plan" ? CONTINUATION_PLAN_TOOL_NAME : ENHANCEMENT_TOOL_NAME;
+}
+
+export function validateContinuationPlan(text: string | undefined): string | undefined {
 	if (typeof text !== "string" || !text.trim() || Buffer.byteLength(text, "utf8") > 8192) return undefined;
-	if (text !== original && reviewOnly(original)) return undefined;
 	return text;
 }
 
-export function enhancementText(event: TurnEndEvent, original: string): string | undefined {
+export function validateContinuationPlanInput(input: ContinuationPlanInput): string | undefined {
+	const checklist = input.taskChecklist.map(item => item.trim()).filter(Boolean);
+	if (checklist.length === 0) return undefined;
+	if (!input.scopeAndDoneCriteria.trim()) return undefined;
+	const steps = input.executionSteps.map(step => step.trim()).filter(Boolean);
+	if (steps.length === 0) return undefined;
+	return validateContinuationPlan(renderContinuationPlanMarkdown(input));
+}
+
+export function validateEnhancedPrompt(text: string | undefined, original: string): string | undefined {
+	const valid = validateContinuationPlan(text);
+	if (valid === undefined) return undefined;
+	if (valid !== original && reviewOnly(original)) return undefined;
+	return valid;
+}
+
+export function enhancementText(event: TurnEndEvent, original: string, mode: EnhancementMode = "prompt_enhancement"): string | undefined {
 	const { message } = event;
 	if (event.outcome !== "completed" || message.role !== "assistant" || message.stopReason !== "stop" ||
 		event.toolResults.length || message.content.some(p => p.type === "toolCall")) return undefined;
 	const text = message.content.map(p => p.type === "text" ? p.text : "").join("");
-	return validateEnhancedPrompt(text, original);
+	return mode === "continuation_plan" ? validateContinuationPlan(text) : validateEnhancedPrompt(text, original);
 }
 
-function project(messages: Messages, enhancing: boolean): Messages {
+function project(messages: Messages, enhancing: boolean, mode: EnhancementMode): Messages {
 	if (!enhancing) {
+		const guard = mode === "continuation_plan" ? CONTINUATION_EXECUTION_GUARD : EXECUTION_GUARD;
 		return messages.map((m, i) =>
 			m.role === "system" && i === 0
-				? { ...m, sections: { ...m.sections, pi_tachikoma_task: EXECUTION_GUARD } }
+				? { ...m, sections: { ...m.sections, pi_tachikoma_task: guard } }
 				: m
 		);
 	}
-	const enhancementTool = messages
+	const prompt = mode === "continuation_plan" ? CONTINUATION_PLAN_PROMPT : ENHANCEMENT_PROMPT;
+	const expectedToolName = toolNameForMode(mode);
+	const phaseTool = messages
 		.filter((message): message is Extract<Messages[number], { role: "system" }> => message.role === "system")
 		.flatMap(message => message.toolsAdded ?? [])
-		.find(tool => tool.name === ENHANCEMENT_TOOL_NAME);
+		.find(tool => tool.name === expectedToolName);
 	return messages.map((m, i) => {
 		if (m.role !== "system") return m;
 		const { toolsAdded, toolsRemoved, ...system } = m;
 		if (i !== 0) return system;
 		return {
 			...system,
-			...(enhancementTool ? { toolsAdded: [enhancementTool] } : {}),
-			sections: { ...m.sections, pi_tachikoma_task: ENHANCEMENT_PROMPT },
+			...(phaseTool ? { toolsAdded: [phaseTool] } : {}),
+			sections: { ...m.sections, pi_tachikoma_task: prompt },
 		};
 	});
 }
@@ -173,7 +197,7 @@ export function registerEnhancement(
 
 	function owns(ctx: ExtensionContext, a: Attempt): boolean {
 		const state = current();
-		if (state !== a.state || !state.enabled || state.phase !== "running" || !state.handoffRoot || !state.chainId || state.chainIndex !== 1 ||
+		if (state !== a.state || !state.enabled || state.phase !== "running" || !state.handoffRoot || !state.chainId || state.chainIndex < 1 ||
 			a.sessionId !== ctx.sessionManager.getSessionId() || a.cwd !== ctx.cwd || !ctx.model ||
 			a.model !== `${ctx.model.provider}/${ctx.model.id}` || ctx.signal?.aborted) return false;
 		const owner = readChainLock(state.handoffRoot, state.chainId);
@@ -193,7 +217,7 @@ export function registerEnhancement(
 		defaultActive: false,
 		async execute(toolCallId, params, _signal, _onUpdate, ctx: ExtensionToolContext) {
 			const a = attempt;
-			if (!a || a.toolCallId !== toolCallId || a.toolStarted || !owns(ctx, a)) {
+			if (!a || a.mode !== "prompt_enhancement" || a.toolCallId !== toolCallId || a.toolStarted || !owns(ctx, a)) {
 				return {
 					content: [{ type: "text", text: "Prompt enhancement is not active for this task." }],
 					details: {},
@@ -215,6 +239,50 @@ export function registerEnhancement(
 			a.toolAccepted = true;
 			return {
 				content: [{ type: "text", text: "Prompt enhancement recorded." }],
+				details: {},
+				terminate: true,
+			};
+		},
+	});
+
+	pi.registerTool({
+		name: CONTINUATION_PLAN_TOOL_NAME,
+		label: CONTINUATION_PLAN_TOOL_TEXT.label,
+		description: CONTINUATION_PLAN_TOOL_TEXT.description,
+		parameters: Type.Object({
+			taskChecklist: Type.Array(Type.String(), { description: CONTINUATION_PLAN_TOOL_TEXT.params.taskChecklist }),
+			verificationFirst: Type.Array(Type.String(), { description: CONTINUATION_PLAN_TOOL_TEXT.params.verificationFirst }),
+			scopeAndDoneCriteria: Type.String({ description: CONTINUATION_PLAN_TOOL_TEXT.params.scopeAndDoneCriteria }),
+			guardrails: Type.Array(Type.String(), { description: CONTINUATION_PLAN_TOOL_TEXT.params.guardrails }),
+			executionSteps: Type.Array(Type.String(), { description: CONTINUATION_PLAN_TOOL_TEXT.params.executionSteps }),
+			emergencyRecovery: Type.Optional(Type.Boolean({ description: CONTINUATION_PLAN_TOOL_TEXT.params.emergencyRecovery })),
+		}, { additionalProperties: false }),
+		exposure: "model-only",
+		defaultActive: false,
+		async execute(toolCallId, params, _signal, _onUpdate, ctx: ExtensionToolContext) {
+			const a = attempt;
+			if (!a || a.mode !== "continuation_plan" || a.toolCallId !== toolCallId || a.toolStarted || !owns(ctx, a)) {
+				return {
+					content: [{ type: "text", text: "Continuation action planning is not active for this task." }],
+					details: {},
+					isError: true,
+					terminate: true,
+				};
+			}
+			a.toolStarted = true;
+			const output = validateContinuationPlanInput(params);
+			if (output === undefined) {
+				return {
+					content: [{ type: "text", text: "Invalid continuation plan. Falling back to the default continuation directive." }],
+					details: {},
+					isError: true,
+					terminate: true,
+				};
+			}
+			a.text = output;
+			a.toolAccepted = true;
+			return {
+				content: [{ type: "text", text: "Continuation action plan recorded." }],
 				details: {},
 				terminate: true,
 			};
@@ -249,9 +317,13 @@ export function registerEnhancement(
 			return;
 		}
 		candidate = undefined;
-		if (state.chainIndex !== 1 || !state.enhancement || (state.enhancement.phase === "executing" && !state.enhancement.reason) ||
-			event.source === "extension" || event.streamingBehavior || !ctx.isIdle() || ctx.hasPendingMessages() ||
+		if (state.chainIndex < 1 || !state.enhancement || (state.enhancement.phase === "executing" && !state.enhancement.reason) ||
+			event.streamingBehavior || !ctx.isIdle() || ctx.hasPendingMessages() ||
 			!event.text.trim() || event.text.trimStart().startsWith("/")) return;
+		const isKickoff = state.chainIndex > 1 && event.source === "extension" && !!state.chainId &&
+			event.text.startsWith(kickoffPromptPrefix(state.chainId, state.chainIndex));
+		const waitingForContinuation = state.chainIndex > 1 && state.enhancement.phase === "awaiting_task";
+		if (waitingForContinuation ? !isKickoff : event.source === "extension") return;
 		const anchor = ctx.sessionManager.getBranch().at(-1)?.id;
 		if (!anchor) return;
 		candidate = { text: event.text, images: [...event.images ?? []], anchor };
@@ -288,7 +360,7 @@ export function registerEnhancement(
 			save(ctx, { ...state.enhancement, phase: "executing", reason: undefined, awaitSettlement: undefined });
 			return;
 		}
-		const previousTools = pi.getActiveTools().filter(name => name !== ENHANCEMENT_TOOL_NAME);
+		const previousTools = pi.getActiveTools().filter(name => name !== ENHANCEMENT_TOOL_NAME && name !== CONTINUATION_PLAN_TOOL_NAME);
 		let toolTokens = 0;
 		try {
 			const activeSet = new Set(previousTools);
@@ -296,8 +368,9 @@ export function registerEnhancement(
 		} catch {
 			toolTokens = 0;
 		}
+		const mode: EnhancementMode = state.chainIndex > 1 ? "continuation_plan" : "prompt_enhancement";
 		attempt = {
-			state, sessionId: ctx.sessionManager.getSessionId(), cwd: ctx.cwd, model: `${ctx.model?.provider}/${ctx.model?.id}`,
+			state, mode, sessionId: ctx.sessionManager.getSessionId(), cwd: ctx.cwd, model: `${ctx.model?.provider}/${ctx.model?.id}`,
 			anchor: reserved.anchor, text: event.prompt, originalText: event.prompt,
 			previousTools, imageCount: reserved.images.length, toolTokens, estimatedTokens: 0,
 		};
@@ -305,7 +378,7 @@ export function registerEnhancement(
 		else {
 			isolated = true;
 			attempt.toolsOverridden = true;
-			event.systemPromptOptions.selectedTools = [ENHANCEMENT_TOOL_NAME];
+			event.systemPromptOptions.selectedTools = [toolNameForMode(mode)];
 		}
 	});
 
@@ -322,10 +395,11 @@ export function registerEnhancement(
 		if (!a && !executing) return;
 		const state = current();
 		const stage = state.enhancement!;
+		const mode: EnhancementMode = a?.mode ?? (state.chainIndex > 1 ? "continuation_plan" : "prompt_enhancement");
 		const branch = ctx.sessionManager.getBranch();
 		const reject = (reason: Failure = "changed") => {
 			stop(ctx, reason, true);
-			return { messages: project(messages, true) };
+			return { messages: project(messages, true, mode) };
 		};
 		try {
 			if (messages[0]?.role !== "system" || (a && !owns(ctx, a))) return reject();
@@ -361,7 +435,7 @@ export function registerEnhancement(
 					const toolSync: Messages[number] = {
 						role: "system",
 						content: "",
-						toolsRemoved: [{ name: ENHANCEMENT_TOOL_NAME }],
+						toolsRemoved: [{ name: toolNameForMode(mode) }],
 						...(handoffDecls.length ? { toolsAdded: handoffDecls } : {}),
 						timestamp: Date.now(),
 					};
@@ -369,11 +443,12 @@ export function registerEnhancement(
 				}
 				const limit = Math.min(state.config.maxTokens, usage?.contextWindow ?? ctx.model?.contextWindow ?? 0);
 				// Enhancement runs with a single tool; a.toolTokens tracks the execution loadout.
-				a.estimatedTokens = tokens + textTokens(ENHANCEMENT_PROMPT);
+				const instruction = mode === "continuation_plan" ? CONTINUATION_PLAN_PROMPT : ENHANCEMENT_PROMPT;
+				a.estimatedTokens = tokens + textTokens(instruction);
 				if (!a.toolTokens) a.toolTokens = textTokens(JSON.stringify(getCurrentTools(messages)));
 				const reserve = Math.min(4096, ctx.model?.maxTokens ?? 4096);
 				if (!(a.estimatedTokens + 2 * reserve + 1024 < limit)) return reject("budget");
-				return { messages: project(messages, true) };
+				return { messages: project(messages, true, mode) };
 			}
 
 			const first = userAt(branch, stage.u1);
@@ -402,9 +477,9 @@ export function registerEnhancement(
 					between.some(m => m.role !== "assistant" && m.role !== "toolResult" && m.role !== "system")) return reject();
 				const answerCalls = answer.message.content.filter(part => part.type === "toolCall");
 				if (answerCalls.length > 0) {
-					if (answerCalls.length !== 1 || answerCalls[0].name !== ENHANCEMENT_TOOL_NAME ||
+					if (answerCalls.length !== 1 || answerCalls[0].name !== toolNameForMode(mode) ||
 						toolResults.length !== 1 || toolResults[0].toolCallId !== answerCalls[0].id) return reject();
-					// Strip the temporary enhancement tool call/result so U2 never carries an undeclared tool or duplicate prompt.
+					// Strip the temporary enhancement/planning tool call/result so U2 never carries an undeclared tool or duplicate prompt.
 					messages = messages.filter((m, i) => i <= start || i >= end || m.role !== "assistant" && m.role !== "toolResult");
 				} else if (toolResults.length !== 0) {
 					return reject();
@@ -415,7 +490,7 @@ export function registerEnhancement(
 				reset();
 				executing = true;
 			}
-			return { messages: project(messages, false) };
+			return { messages: project(messages, false, mode) };
 		} catch {
 			return reject();
 		}
@@ -448,22 +523,23 @@ export function registerEnhancement(
 		}
 		a.estimatedTokens += estimateTokens(msg) + event.toolResults.reduce((n, result) => n + estimateTokens(result), 0);
 		a.retry = event.outcome === "error";
+		const fallbackText = a.mode === "continuation_plan" ? CONTINUATION_PLAN_FALLBACK : a.originalText;
 		let enhanced = false;
 		if (a.retry) {
-			a.text = a.originalText;
+			a.text = fallbackText;
 		} else if (a.toolCallId) {
 			if (a.toolAccepted && toolCalls.length === 1 && !event.toolResults.some(result => result.isError)) {
 				enhanced = true;
 			} else {
-				a.text = a.originalText;
+				a.text = fallbackText;
 			}
 		} else {
-			const output = enhancementText(event, a.originalText);
+			const output = enhancementText(event, a.originalText, a.mode);
 			if (output !== undefined) {
 				a.text = output;
 				enhanced = true;
 			} else {
-				a.text = a.originalText;
+				a.text = fallbackText;
 			}
 		}
 		save(ctx, { ...stage, a1: event.messageEntryId, submission: enhanced ? "enhanced" : "original" });
@@ -485,7 +561,8 @@ export function registerEnhancement(
 		const usage = ctx.getContextUsage();
 		const tokens = usage?.tokens == null ? a.estimatedTokens : usage.tokens + a.toolTokens;
 		const limit = Math.min(a.state.config.maxTokens, usage?.contextWindow ?? ctx.model?.contextWindow ?? 0);
-		if (!(tokens + textTokens(a.text) + textTokens(EXECUTION_GUARD) + 1024 < limit)) {
+		const guard = a.mode === "continuation_plan" ? CONTINUATION_EXECUTION_GUARD : EXECUTION_GUARD;
+		if (!(tokens + textTokens(a.text) + textTokens(guard) + 1024 < limit)) {
 			return stop(ctx, "budget");
 		}
 		if (!save(ctx, { ...stage, phase: "submitting" })) return;
@@ -504,7 +581,7 @@ export function registerEnhancement(
 	}
 
 	pi.on("tool_call", event => {
-		if (attempt && event.toolName === ENHANCEMENT_TOOL_NAME && !attempt.toolCallId) {
+		if (attempt && event.toolName === toolNameForMode(attempt.mode) && !attempt.toolCallId) {
 			attempt.toolCallId = event.toolCallId;
 			return;
 		}

@@ -16,7 +16,7 @@ import {
 	truncateGitSection,
 } from "../../src/lonewolf/handoff.ts";
 import { acquireChainLock, getChainDir, readChainLock, readChainMeta, writeChainMeta } from "../../src/lonewolf/lock.ts";
-import { buildKickoffPrompt, MAX_KICKOFF_INLINE_BYTES } from "../../src/lonewolf/messages.ts";
+import { buildKickoffPrompt, MAX_KICKOFF_INLINE_BYTES, renderContinuationPlanMarkdown, renderHandoffMarkdown } from "../../src/lonewolf/messages.ts";
 import { createIdleState, DEFAULT_CONFIG } from "../../src/lonewolf/state.ts";
 
 function makeTempDir(t: { after: (fn: () => void) => void }): string {
@@ -268,4 +268,45 @@ test("buildEmergencyOverflowHandoff extracts bounded summaries, omits thinking, 
 	controller.abort();
 	const abortedSnap = await collectGitSnapshot(fakePi, root, { signal: controller.signal });
 	assert.equal(abortedSnap, undefined);
+});
+
+test("renderHandoffMarkdown and renderContinuationPlanMarkdown normalize milestone taskChecklist markers", () => {
+	const handoff = renderHandoffMarkdown({
+		chainId: "checklist-1234",
+		chainIndex: 1,
+		createdAt: "2026-12-29T00:00:00.000Z",
+		triggerReason: "Manual handoff",
+		sourceSession: "sess-1",
+		nextSessionFocus: "Finish step 2",
+		taskChecklist: [
+			"- [X] Phase 1 complete",
+			"[~] Phase 2 in progress",
+			"Phase 3 pending without checkbox",
+			"[!] Blocked on schema confirmation",
+		],
+		verifiedState: ["Phase 1 verified"],
+		uncertaintiesAndBlockers: ["Confirm schema"],
+		rejectedAlternatives: [],
+		artifactRefs: ["src/a.ts"],
+		nextActions: ["Check src/a.ts"],
+	});
+	assert.match(handoff, /## Task Checklist \(Overall Progress\)/);
+	assert.match(handoff, /- \[x\] Phase 1 complete/);
+	assert.match(handoff, /- \[~\] Phase 2 in progress/);
+	assert.match(handoff, /- \[ \] Phase 3 pending without checkbox/);
+	assert.match(handoff, /- \[!\] Blocked on schema confirmation/);
+	assert.match(handoff, /## 1\. Verified Current State/);
+
+	const plan = renderContinuationPlanMarkdown({
+		taskChecklist: ["[x] Phase 1", "[~] Phase 2", "[ ] Phase 3"],
+		verificationFirst: ["Check git diff"],
+		scopeAndDoneCriteria: "Complete Phase 2",
+		guardrails: ["Do not push"],
+		executionSteps: ["Inspect files", "Run tests"],
+		emergencyRecovery: true,
+	});
+	assert.match(plan, /CONSERVATIVE OVERFLOW RECOVERY/);
+	assert.match(plan, /## 1\. Task Checklist \(Overall Progress\)/);
+	assert.match(plan, /- \[x\] Phase 1/);
+	assert.match(plan, /## 5\. Ordered Execution Steps/);
 });

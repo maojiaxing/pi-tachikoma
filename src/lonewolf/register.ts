@@ -567,7 +567,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 				chainId,
 				handoffRoot,
 				chainIndex: pending.nextChainIndex,
-				enhancement: { phase: "executing" },
+				enhancement: { phase: pending.config.promptEnhancement ? "awaiting_task" : "executing" },
 				lastHandoffPath: pending.handoffPath,
 			};
 			try {
@@ -881,6 +881,9 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 
 	const writeHandoffParameters = Type.Object({
 		nextSessionFocus: Type.String({ description: HANDOFF_TOOL_TEXT.params.nextSessionFocus }),
+		taskChecklist: Type.Optional(
+			Type.Array(Type.String(), { description: HANDOFF_TOOL_TEXT.params.taskChecklist }),
+		),
 		verifiedState: Type.Array(Type.String(), { description: HANDOFF_TOOL_TEXT.params.verifiedState }),
 		uncertaintiesAndBlockers: Type.Array(Type.String(), {
 			description: HANDOFF_TOOL_TEXT.params.uncertaintiesAndBlockers,
@@ -923,6 +926,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 				triggerReason: state.triggerReason ?? LIFECYCLE_TEXT.manualHandoffReason(),
 				sourceSession,
 				nextSessionFocus: params.nextSessionFocus,
+				taskChecklist: params.taskChecklist,
 				verifiedState: params.verifiedState,
 				uncertaintiesAndBlockers: params.uncertaintiesAndBlockers,
 				rejectedAlternatives: params.rejectedAlternatives,

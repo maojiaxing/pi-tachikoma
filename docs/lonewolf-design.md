@@ -175,11 +175,11 @@ $TMPDIR/pi-lonewolf/<repoHash>/
 
 ### 可选的首任务增强
 
-新链默认开启首任务增强，第一个链段从 `running.awaiting_task` 开始。在 `settings.json` 中设置 `tachikoma.lonewolf.promptEnhancement` 为 `false` 可关闭。启用时的 `/clear` 继承配置并重置机会，原地更新阈值不重置。命令、Skill、纯图片、扩展输入、流式追加、追问和交接续接不触发增强。
+新链默认开启首任务增强与交接行动规划，每个链段从 `running.awaiting_task` 开始。在 `settings.json` 中设置 `tachikoma.lonewolf.promptEnhancement` 为 `false` 可关闭。启用时的 `/clear` 继承配置并重置机会，原地更新阈值不重置。命令、Skill、纯图片、普通扩展输入、流式追加和追问不触发增强；`Chain #1` 对首个普通用户输入执行提示词增强，`Chain #2+` 对交接启动文档（`kickoffPrompt`）执行交接行动规划（输出核验清单、范围与验收标准、避坑约束、3~7 步执行计划及应急溢出恢复策略），不改写或截断原交接单。
 
-1. `enhancing`：在当前分支确认原生用户消息 U1。临时将工具集切换为单工具 `lonewolf_enhance_prompt({ prompt })` 并在模型请求副本中加入增强指令，拦截其他工具调用；工具执行返回 `terminate: true` 提前结束本轮，避免无意义续轮，并兼容无工具调用的合规纯文本回退。模型返回的 A1 不计入执行轮次，但计入上下文、费用及耗时。硬阈值、压缩保护和手动交接优先。
-2. `submitting`：先持久化检查点，再调用一次 `pi.sendUserMessage`，禁用命令与模板展开。增强结果只取可见文本，限 8 KiB（UTF-8）。无效结果在安全时降级为原文；取消不降级。即使内容与 U1 相同也新增原生 U2，不重复挂载附件。
-3. `executing`：核对分支 ID、顺序、模型可见的 U1/U2 及归属后，恢复正常工具策略。自动提交不是新授权，执行及其工具续轮以原始限制为准。首次执行响应才计为第 1 轮。完成信号和用量约定见 [ACP 指南](acp.md#lonewolf-prompt-enhancement)。
+1. `enhancing`：在当前分支确认原生用户消息 U1。临时将工具集切换为阶段专属单工具（`Chain #1` 为 `enhance_prompt({ prompt })`，`Chain #2+` 为结构化行动规划工具 `plan_continuation({ taskChecklist, verificationFirst, scopeAndDoneCriteria, guardrails, executionSteps, emergencyRecovery? })`）并在模型请求副本中加入对应指令，拦截其他工具调用；工具执行返回 `terminate: true` 提前结束本轮，避免无意义续轮，并兼容无工具调用的合规纯文本回退。`write_handoff` 与 `plan_continuation` 之间通过里程碑级 `taskChecklist`（3–12 项，`[x]`/`[~]`/`[ ]`/`[!]`）持续传递全局进度。模型返回的 A1 不计入执行轮次，但计入上下文、费用及耗时。硬阈值、压缩保护和手动交接优先。
+2. `submitting`：先持久化检查点并恢复原工具集，再调用一次 `pi.sendUserMessage`，禁用命令与模板展开。结果限 8 KiB（UTF-8）；无效结果在安全时降级（`Chain #1` 降级为原文 U1，`Chain #2+` 降级为精简续接执行指令，避免重复提交 24KB 交接单）；取消不降级。即使内容与 U1 相同也新增原生 U2，不重复挂载附件。
+3. `executing`：核对分支 ID、顺序、模型可见的 U1/U2 及归属后，注入执行护栏（`EXECUTION_GUARD` / `CONTINUATION_EXECUTION_GUARD`）并恢复正常工具策略。自动提交不是新授权，执行及其工具续轮以原始限制与磁盘/Git 实态为准。首次执行响应才计为第 1 轮。完成信号和用量约定见 [ACP 指南](acp.md#lonewolf-prompt-enhancement)。
 
 30 秒内未确认 U2 则进入 `submission_unconfirmed`。取消或恢复未完成尝试时不自动重发；已确认 U2 但无执行回复时结果未知。查看 `/lonewolf status` 与历史后可主动发送新指令。检查点不复制正文或附件。空会话只有自定义检查点时不保证已创建会话文件，内存会话不能跨进程恢复。
 

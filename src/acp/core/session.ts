@@ -40,7 +40,7 @@ type PendingTurn = {
   preStats: Promise<PiSessionStats | null>
   firstUserTimestamp?: number
   enhancement?: 'active' | 'cancelled' | 'error'
-  lonewolf?: { chainId: string; u1: string; submitting: boolean; deadline?: NodeJS.Timeout }
+  lonewolf?: { chainId: string; chainIndex: number; u1: string; submitting: boolean; deadline?: NodeJS.Timeout }
   completing?: boolean
 }
 
@@ -411,7 +411,7 @@ export class PiAcpSession {
   private async abortTurn(): Promise<void> {
     const gate = this.pendingTurn?.lonewolf
     // Pi's abort alone is a no-op while the deferred U2 input is in preflight.
-    const revoke = gate && this.proc.prompt(`/lonewolf cancel-submission ${gate.chainId} 1 ${gate.u1}`, [], 5000)
+    const revoke = gate && this.proc.prompt(`/lonewolf cancel-submission ${gate.chainId} ${gate.chainIndex} ${gate.u1}`, [], 5000)
     await Promise.all([revoke, this.proc.abort()])
   }
 
@@ -584,7 +584,8 @@ export class PiAcpSession {
     if (!turn || turn.completing || entry?.type !== 'custom' || entry.customType !== 'pi-tachikoma:lonewolf-state') return
     const data = record(entry.data)
     const stage = record(data?.enhancement)
-    if (!data?.enabled || data.chainIndex !== 1 || stage?.sessionId !== this.sessionId) return
+    const chainIndex = data?.chainIndex
+    if (!data?.enabled || typeof chainIndex !== 'number' || !Number.isInteger(chainIndex) || chainIndex < 1 || stage?.sessionId !== this.sessionId) return
     const { chainId } = data
     const { phase, u1 } = stage
     const gate = turn.lonewolf
@@ -594,14 +595,14 @@ export class PiAcpSession {
       if (turn.enhancement || data.phase !== 'running' || phase !== 'enhancing' || turn.firstUserTimestamp === undefined ||
           stage.u1Timestamp !== turn.firstUserTimestamp || typeof chainId !== 'string' || !/^[a-z0-9-]+$/.test(chainId) ||
           typeof u1 !== 'string' || !/^[\w-]+$/.test(u1)) return
-      const key = `lonewolf:${chainId}:${u1}`
+      const key = `lonewolf:${chainId}:${chainIndex}:${u1}`
       if (this.seenCustomEntries.has(key)) return
       this.seenCustomEntries.add(key)
       turn.enhancement = 'active'
-      turn.lonewolf = { chainId, u1, submitting: false }
+      turn.lonewolf = { chainId, chainIndex, u1, submitting: false }
       return
     }
-    if (gate.chainId !== chainId || gate.u1 !== u1) return
+    if (gate.chainId !== chainId || gate.chainIndex !== chainIndex || gate.u1 !== u1) return
     const handoff = data.phase === 'handoff_required' || data.phase === 'handoff_ready'
     if (!handoff && phase === 'submitting') {
       gate.submitting = true

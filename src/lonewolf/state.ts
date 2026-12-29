@@ -8,7 +8,8 @@ import { ENHANCEMENT_TEXT } from "./messages.ts";
 export const LONEWOLF_STATE_ENTRY_TYPE = "pi-tachikoma:lonewolf-state";
 export const LONEWOLF_PAUSE_ENTRY_TYPE = "pi-tachikoma:lonewolf-pause";
 export const WRITE_HANDOFF_TOOL_NAME = "write_handoff";
-export const ENHANCEMENT_TOOL_NAME = "lonewolf_enhance_prompt";
+export const ENHANCEMENT_TOOL_NAME = "enhance_prompt";
+export const CONTINUATION_PLAN_TOOL_NAME = "plan_continuation";
 
 export const BUILTIN_MULTI_AGENT_TOOLS = [
 	"Agent",
@@ -299,7 +300,7 @@ function restoreEnhancement(entries: readonly SessionEntry[], tip: number, data:
 		if (typeof raw[key] === "string") saved[key] = raw[key];
 	}
 	if (raw.submission === "original" || raw.submission === "enhanced") saved.submission = raw.submission;
-	if (data.phase !== "running" || data.chainIndex !== 1) return saved;
+	if (data.phase !== "running" || typeof data.chainIndex !== "number" || !Number.isInteger(data.chainIndex) || data.chainIndex < 1) return saved;
 	if (raw.phase === "executing") {
 		if (!saved.u2) return saved;
 		const second = entries.findIndex(e => e.id === saved.u2 && e.type === "message" && e.message.role === "user");
@@ -424,7 +425,7 @@ export function syncToolPolicy(
 	const next: string[] = [];
 	if (!state.enabled || state.phase === "idle") {
 		for (const tool of active) {
-			if (tool !== WRITE_HANDOFF_TOOL_NAME && tool !== ENHANCEMENT_TOOL_NAME) next.push(tool);
+			if (tool !== WRITE_HANDOFF_TOOL_NAME && tool !== ENHANCEMENT_TOOL_NAME && tool !== CONTINUATION_PLAN_TOOL_NAME) next.push(tool);
 		}
 		for (const restored of state.withdrawnTools ?? []) {
 			if (allToolNames.has(restored) && !next.includes(restored)) {
@@ -435,7 +436,7 @@ export function syncToolPolicy(
 	} else {
 		const withdrawn = new Set(state.withdrawnTools ?? []);
 		for (const tool of active) {
-			if (tool === WRITE_HANDOFF_TOOL_NAME || tool === ENHANCEMENT_TOOL_NAME) continue;
+			if (tool === WRITE_HANDOFF_TOOL_NAME || tool === ENHANCEMENT_TOOL_NAME || tool === CONTINUATION_PLAN_TOOL_NAME) continue;
 			if (state.config.disallowSubagents && isBlockedSubagentTool(tool, state.config)) {
 				withdrawn.add(tool);
 				continue;
