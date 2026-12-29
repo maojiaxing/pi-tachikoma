@@ -7,7 +7,7 @@ Track context, dispatch agents, and follow jobs to the finish line—all from yo
 - the current context usage floats on the right end of the input box's top border, embedded in the rule itself
 - the footer normally shows a single line: directory left, model + thinking level right (no token statistics); Herdr Core terminals hide it automatically unless explicitly overridden
 - one shared Agent Suite runs independent in-process Pi sessions on all platforms, with optional Herdr integration; no external delegation package is required
-- command aliases `/clear` → `/new` and `/exit` → `/quit` are included; no separate aliases extension is needed
+- `/clear` and `/exit` are included; no separate aliases extension is needed
 
 ```
 ───────────────────────────────── 296k (59%) ──
@@ -63,7 +63,7 @@ The first occurrence of a refresh error produces a warning and a `pi-context-met
 
 | Command | Behavior |
 | --- | --- |
-| `/clear` | Start a fresh session, like `/new`; cancelled switches preserve the current session |
+| `/clear` | Start with empty context, keeping the model, thinking level and active Lonewolf settings. Cancelling leaves the current session unchanged. |
 | `/exit` | Gracefully shut down Pi, like `/quit`; the session is persisted normally |
 
 Both commands are implemented in `src/commands/aliases.ts`, registered by the `extensions/command-aliases.ts` entry, and are loaded through the package manifest. If an older standalone `~/.pi/agent/extensions/command-aliases.ts` is installed, remove it or move it outside the extensions directory to avoid duplicate commands. Run `/reload` to load the integrated aliases.
@@ -167,6 +167,7 @@ For development from a checkout, install dependencies with `npm ci` (the test su
 | `/lonewolf resume [chainId]` | Claim and resume an unlocked `pending` handoff chain for this repository (interactive selector in TUI when multiple exist) |
 | `/lonewolf clean [--all]` | Clean archived handoffs of non-pending unlocked chains; `--all` removes all unlocked chain directories while preserving live locked chains |
 
+- **Fresh sessions**: If Lonewolf is active, `/clear` starts an independent chain at segment `#1` with zero turns. It carries over the current settings, not the task or handoff. Use Pi’s `/resume` to return to the original saved conversation. Plain `/new` starts with Lonewolf off.
 - **Session recovery**: `/reload` and Pi’s `/resume` restore the current branch’s Lonewolf phase and completed model turns, including tool-use turns. A temporary lock conflict leaves the saved state intact; retry `/reload` once the other process releases the lock. `/lonewolf next` and `/lonewolf resume` start a new segment at zero turns. Completed or superseded segments do not reactivate.
 - **Asymmetric thresholds**: Context reaching `maxTokens` (default `190,000`) always triggers handoff immediately; reaching `maxTurns` (default `70`) waits until context reaches `minHandoffTokens` (default `120,000`) before handing off so lightweight tool-heavy runs do not cold-start unnecessarily.
 - **HUD integration**: Active lonewolf chains appear on the input box's top border alongside the context meter with the full `LONEWOLF` label, segmented colors, and narrow-terminal fallback (`setStatus("lonewolf", ...)` remains populated for Pi's native footer if `context-meter` is excluded).

@@ -7,9 +7,10 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import lonewolfExtension from "../../extensions/lonewolf.ts";
+import { registerCommandAliases } from "../../src/commands/aliases.ts";
 import { registerLonewolf } from "../../src/lonewolf/register.ts";
 import { commitHandoff } from "../../src/lonewolf/handoff.ts";
-import { acquireChainLock, getHandoffRoot, listPendingChains, readChainLock, readChainMeta, releaseChainLock } from "../../src/lonewolf/lock.ts";
+import { acquireChainLock, getHandoffRoot, listAllChainDirs, listPendingChains, readChainLock, readChainMeta, releaseChainLock } from "../../src/lonewolf/lock.ts";
 import { DEFAULT_CONFIG, LONEWOLF_STATE_ENTRY_TYPE, restoreState, WRITE_HANDOFF_TOOL_NAME } from "../../src/lonewolf/state.ts";
 import { clearBackgroundActivity, setBackgroundAgentCount } from "../../src/shared/background-activity.ts";
 import { runInChildSessionContext } from "../../src/shared/child-session-context.ts";
@@ -398,6 +399,106 @@ test("session_before_compact handles manual, threshold, and overflow correctly",
 	assert.deepEqual(lastMsg?.options, { expandPromptTemplates: true });
 
 	await env.emit("session_shutdown", { type: "session_shutdown", reason: "quit" });
+});
+
+function replaceSession(from: MockEnv, to: MockEnv) {
+	return async () => {
+		await from.emit("session_shutdown", { reason: "new", targetSessionFile: to.sessionFile });
+		await to.emit("session_start", { reason: "new", previousSessionFile: from.sessionFile });
+		return { cancelled: false };
+	};
+}
+
+test("/clear carries only active Lonewolf settings into an independent chain, unlike /new", async (t) => {
+	const cwd = makeWorkspace(t);
+	const root = getHandoffRoot(cwd);
+	const previous = createMockEnv(cwd);
+	const fresh = createMockEnv(cwd, { activeTools: ["read", "Agent"] });
+	const plain = createMockEnv(cwd);
+	for (const env of [previous, fresh, plain]) {
+		// The alias may receive session_start before Lonewolf.
+		registerCommandAliases(env.pi);
+		registerLonewolf(env.pi);
+		t.after(() => clearLonewolfHudState(env.sessionId));
+	}
+	const clear = (env: MockEnv) => env.commands.get("clear").handler("", env.ctx);
+	await previous.runCommand("on original");
+	await previous.runCommand("on --max-tokens 80000 --min-handoff-tokens 50000 --max-turns 1 --auto-switch off");
+	await previous.emit("turn_end", { outcome: "completed", messageEntryId: "original-turn", toolResults: [] });
+	const original = restoreState(previous.branchEntries, DEFAULT_CONFIG)!;
+	assert.equal(original.turnWarned, true);
+	previous.newSessionBehavior = async () => ({ cancelled: true });
+	await clear(previous);
+	assert.equal(readChainLock(root, original.chainId!)?.sessionId, previous.sessionId);
+	assert.equal(getLonewolfHudState(previous.sessionId)?.turnCount, 1);
+	await plain.emit("session_start", { reason: "new" });
+	assert.equal(getLonewolfHudState(plain.sessionId), undefined);
+
+	previous.newSessionBehavior = replaceSession(previous, fresh);
+	await clear(previous);
+	const next = restoreState(fresh.branchEntries, DEFAULT_CONFIG);
+	assert.ok(next?.enabled);
+	assert.equal(next.phase, "running");
+	assert.notEqual(next.chainId, original.chainId);
+	assert.equal(next.chainIndex, 1);
+	assert.equal(next.turnCount, 0);
+	assert.equal(next.lastCountedEntryId, undefined);
+	assert.equal(next.turnWarned, false);
+	assert.deepEqual(next.config, original.config);
+	assert.equal(readChainLock(root, original.chainId!), undefined);
+	assert.equal(readChainMeta(root, original.chainId!)?.status, "active");
+	assert.equal(readChainLock(root, next.chainId!)?.sessionId, fresh.sessionId);
+	assert.equal(readChainMeta(root, next.chainId!)?.activeSessionId, fresh.sessionId);
+	assert.equal(getLonewolfHudState(fresh.sessionId)?.turnCount, 0);
+	assert.deepEqual(next.withdrawnTools, ["Agent"]);
+	assert.deepEqual(fresh.activeTools, ["read"]);
+	assert.equal(fresh.sentUserMessages.length, 0);
+	await fresh.emit("session_start", { reason: "reload" });
+	assert.equal(getLonewolfHudState(fresh.sessionId)?.chainId, next.chainId);
+	await replaceSession(fresh, plain)();
+	assert.equal(getLonewolfHudState(plain.sessionId), undefined);
+	await previous.emit("session_start", { reason: "resume" });
+	assert.equal(getLonewolfHudState(previous.sessionId)?.chainId, original.chainId);
+	assert.equal(getLonewolfHudState(previous.sessionId)?.turnCount, 1);
+	await previous.runCommand("off");
+	previous.newSessionBehavior = replaceSession(previous, plain);
+	await clear(previous);
+	assert.equal(getLonewolfHudState(plain.sessionId), undefined);
+});
+
+test("/clear leaves an existing handoff pending and starts in the new workspace without a kickoff", async (t) => {
+	const from = createMockEnv(makeWorkspace(t), { sessionFile: undefined });
+	const to = createMockEnv(makeWorkspace(t), { sessionFile: undefined });
+	for (const env of [from, to]) {
+		registerLonewolf(env.pi);
+		registerCommandAliases(env.pi);
+		t.after(() => clearLonewolfHudState(env.sessionId));
+	}
+	await from.runCommand("on --auto-switch off");
+	await from.emit("session_before_compact", { reason: "overflow", branchEntries: [] });
+	const original = restoreState(from.branchEntries, DEFAULT_CONFIG)!;
+	assert.equal(original.phase, "handoff_ready");
+	from.newSessionBehavior = replaceSession(from, to);
+	await from.commands.get("clear").handler("", from.ctx);
+	const fresh = restoreState(to.branchEntries, DEFAULT_CONFIG)!;
+	assert.equal(fresh.phase, "running");
+	assert.equal(fresh.handoffRoot, getHandoffRoot(to.cwd));
+	assert.equal(fresh.lastHandoffPath, undefined);
+	assert.equal(fresh.triggerReason, undefined);
+	assert.equal(to.sentUserMessages.length, 0);
+	assert.deepEqual(listPendingChains(original.handoffRoot!).map(item => item.chainId), [original.chainId]);
+});
+
+test("fresh chain setup releases the lock and restores tools if the checkpoint fails", async (t) => {
+	const env = createMockEnv(makeWorkspace(t));
+	registerLonewolf(env.pi);
+	const activeTools = [...env.activeTools];
+	t.mock.method(env.pi, "appendEntry", () => { throw new Error("checkpoint failed"); }, { times: 1 });
+	await assert.rejects(env.runCommand("on"), /checkpoint failed/);
+	const root = getHandoffRoot(env.cwd);
+	for (const chainId of listAllChainDirs(root)) assert.equal(readChainLock(root, chainId), undefined);
+	assert.deepEqual(env.activeTools, activeTools);
+	assert.equal(getLonewolfHudState(env.sessionId), undefined);
 });
 
 test("reload and resume recover only completed branch turns, preserving the latest config and handoff phase", async (t) => {

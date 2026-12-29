@@ -58,7 +58,7 @@ test("every command the package registers is described in English", async (testC
 		"enter-worktree": "Create an isolated worktree and switch this session into it",
 		"exit-worktree": "Return to the original session, keeping or removing the worktree",
 		"lonewolf": "Single-session lonewolf mode with automated context/turn handoff",
-		"clear": "Start a new session with empty context (alias of /new)",
+		"clear": "Start a fresh session, keeping the model, thinking level and active Lonewolf settings",
 		"exit": "Exit Pi (alias of /quit)",
 	});
 });

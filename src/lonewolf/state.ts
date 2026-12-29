@@ -217,7 +217,7 @@ function isPhase(value: unknown): value is Phase {
 	return value === "idle" || value === "running" || value === "handoff_required" || value === "handoff_ready";
 }
 
-function normalizeConfig(raw: unknown, fallback: LonewolfConfig): LonewolfConfig {
+export function normalizeConfig(raw: unknown, fallback: LonewolfConfig): LonewolfConfig {
 	if (!isRecord(raw)) return cloneConfig(fallback);
 	const blockedRaw = Array.isArray(raw.blockedSubagentTools)
 		? raw.blockedSubagentTools.filter((item): item is string => typeof item === "string" && item.trim().length > 0)

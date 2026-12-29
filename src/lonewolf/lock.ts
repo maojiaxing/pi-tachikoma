@@ -88,6 +88,21 @@ export function generateChainId(name?: string): string {
 	return `${prefix}-${suffix}`;
 }
 
+/** Reserve a new directory: an unlocked chain may still belong to a resumable session. */
+export function reserveChainId(handoffRoot: string, name?: string): string {
+	mkdirSync(getChainsDir(handoffRoot), { recursive: true });
+	for (let attempt = 0; attempt < 8; attempt++) {
+		const chainId = generateChainId(name);
+		try {
+			mkdirSync(getChainDir(handoffRoot, chainId));
+			return chainId;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+		}
+	}
+	throw new Error("Could not allocate a new Lonewolf chain ID");
+}
+
 export function isPidAlive(pid: number): boolean {
 	if (!Number.isInteger(pid) || pid <= 0) return false;
 	try {

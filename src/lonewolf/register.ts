@@ -11,6 +11,7 @@ import type {
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { activeBackgroundWorkCount } from "../shared/background-activity.ts";
+import { clearGlobals, PENDING_CLEAR_KEY } from "../shared/clear-session.ts";
 import { clearLonewolfHudState } from "../shared/lonewolf-hud.ts";
 import {
 	buildEmergencyOverflowHandoff,
@@ -31,10 +32,10 @@ import {
 	readChainLock,
 	readChainMeta,
 	releaseChainLock,
+	reserveChainId,
 	updateChainMeta,
 	validateChainId,
 	writeChainMeta,
-	type ChainMeta,
 } from "./lock.ts";
 import {
 	buildHandoffUserPrompt,
@@ -55,6 +56,7 @@ import {
 	HANDOFF_READONLY_WHITELIST,
 	isBlockedSubagentTool,
 	isNestedPiCommand,
+	normalizeConfig,
 	persistState,
 	resolveMinHandoffTokens,
 	restoreState,
@@ -301,6 +303,56 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 		syncHudAndStatus(pi, ctx, state);
 	};
 
+	const startFreshChain = (ctx: ExtensionContext, config: LonewolfConfig, name?: string): void => {
+		// Warn if background agents/workflows are already running.
+		const sessionId = safeSessionId(ctx);
+		const bgCount = activeBackgroundWorkCount(sessionId);
+		if (bgCount > 0) {
+			safeNotify(ctx, COMMAND_TEXT.backgroundWorkWarning(bgCount), "warning");
+		}
+
+		const handoffRoot = getHandoffRoot(ctx.cwd);
+		const otherLocks = listOtherActiveLocks(handoffRoot);
+		if (otherLocks.length > 0) {
+			safeNotify(ctx, COMMAND_TEXT.worktreeWarning(otherLocks), "warning");
+		}
+
+		const chainId = reserveChainId(handoffRoot, name);
+		const lock = acquireChainLock(handoffRoot, chainId, sessionId);
+		if (!lock.ok) {
+			safeNotify(ctx, COMMAND_TEXT.lockBusy(chainId, lock.ownerPid), "error");
+			return;
+		}
+
+		try {
+			state = {
+				...createIdleState(config),
+				enabled: true,
+				phase: "running",
+				chainId,
+				handoffRoot,
+				chainIndex: 1,
+			};
+			syncToolPolicy(pi, state);
+			persistState(pi, state);
+			writeChainMeta(handoffRoot, chainId, {
+				status: "active",
+				activeSessionId: sessionId,
+				chainIndex: state.chainIndex,
+				config: state.config,
+				updatedAt: new Date().toISOString(),
+			});
+			syncHudAndStatus(pi, ctx, state);
+		} catch (error) {
+			releaseChainLock(handoffRoot, chainId);
+			resetToIdle(ctx, loadBaseConfig());
+			throw error;
+		}
+		safeNotify(ctx, COMMAND_TEXT.enabled(
+			chainId, state.chainIndex, config.maxTokens, config.maxTurns, config.minHandoffTokens, config.autoSwitch,
+		), "info");
+	};
+
 	const restoreFromBranch = (ctx: ExtensionContext, reason: string): void => {
 		const baseConfig = loadBaseConfig();
 		const restored = restoreState(ctx.sessionManager.getBranch(), baseConfig);
@@ -498,7 +550,14 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 			return;
 		}
 
-		restoreFromBranch(ctx, event.reason);
+		const clear = clearGlobals[PENDING_CLEAR_KEY];
+		if (event.reason === "new" && clear?.lonewolfConfig) {
+			const config = normalizeConfig(clear.lonewolfConfig, loadBaseConfig());
+			delete clear.lonewolfConfig;
+			startFreshChain(ctx, config);
+		} else {
+			restoreFromBranch(ctx, event.reason);
+		}
 
 		const cleanupRoot = state.handoffRoot ?? getHandoffRoot(ctx.cwd);
 		cleanupExpiredChains(cleanupRoot, state.config.retentionDays);
@@ -794,6 +853,10 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 
 	pi.on("session_shutdown", (event, ctx) => {
 		const sessionId = safeSessionId(ctx);
+		const clear = clearGlobals[PENDING_CLEAR_KEY];
+		if (event.reason === "new" && sessionId && clear?.sourceSessionId === sessionId && state.enabled && state.phase !== "idle") {
+			clear.lonewolfConfig = cloneConfig(state.config);
+		}
 		clearLonewolfHudState(sessionId, pi.events);
 		try { ctx.ui.setStatus("lonewolf", undefined); } catch { /* Best-effort UI cleanup. */ }
 
@@ -1084,19 +1147,6 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 						return;
 					}
 
-					// Warn if background agents/workflows are already running.
-					const sessionId = safeSessionId(ctx);
-					const bgCount = activeBackgroundWorkCount(sessionId);
-					if (bgCount > 0) {
-						safeNotify(ctx, COMMAND_TEXT.backgroundWorkWarning(bgCount), "warning");
-					}
-
-					const handoffRoot = getHandoffRoot(ctx.cwd);
-					const otherLocks = listOtherActiveLocks(handoffRoot);
-					if (otherLocks.length > 0) {
-						safeNotify(ctx, COMMAND_TEXT.worktreeWarning(otherLocks), "warning");
-					}
-
 					const baseConfig = loadBaseConfig();
 					const effMaxTokens = maxTokens ?? baseConfig.maxTokens;
 					const effMaxTurns = maxTurns ?? baseConfig.maxTurns;
@@ -1114,50 +1164,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 						autoSwitch: effAutoSwitch,
 					};
 
-					const chainId = generateChainId(name);
-					const lockResult = acquireChainLock(handoffRoot, chainId, sessionId);
-					if (!lockResult.ok) {
-						safeNotify(ctx, COMMAND_TEXT.lockBusy(chainId, lockResult.ownerPid), "error");
-						return;
-					}
-
-					state = {
-						enabled: true,
-						phase: "running",
-						chainId,
-						handoffRoot,
-						withdrawnTools: [],
-						turnCount: 0,
-						chainIndex: 1,
-						softWarned: false,
-						turnWarned: false,
-						handoffRetryCount: 0,
-						config: effectiveConfig,
-					};
-
-					const meta: ChainMeta = {
-						status: "active",
-						activeSessionId: sessionId,
-						chainIndex: 1,
-						config: cloneConfig(effectiveConfig),
-						updatedAt: new Date().toISOString(),
-					};
-					writeChainMeta(handoffRoot, chainId, meta);
-					syncToolPolicy(pi, state);
-					persistState(pi, state);
-					syncHudAndStatus(pi, ctx, state);
-					safeNotify(
-						ctx,
-						COMMAND_TEXT.enabled(
-							chainId,
-							1,
-							effectiveConfig.maxTokens,
-							effectiveConfig.maxTurns,
-							effectiveConfig.minHandoffTokens,
-							effectiveConfig.autoSwitch,
-						),
-						"info",
-					);
+					startFreshChain(ctx, effectiveConfig, name);
 					return;
 				}
 
@@ -1207,7 +1214,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 					const focus = rest || undefined;
 					if (!state.enabled) {
 						const handoffRoot = getHandoffRoot(ctx.cwd);
-						const chainId = generateChainId();
+						const chainId = reserveChainId(handoffRoot);
 						const lockResult = acquireChainLock(handoffRoot, chainId, safeSessionId(ctx));
 						if (!lockResult.ok) {
 							safeNotify(ctx, COMMAND_TEXT.lockBusy(chainId, lockResult.ownerPid), "error");

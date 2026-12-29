@@ -17,7 +17,7 @@
 | `/workflows` | 真实同名注册；`Browse running and completed workflows`；`x stop workflow`、`p pause`、`p resume` | 支持浏览及运行控制，非 TUI 使用文本通知；`No workflow runs.` 与保存反馈是 Pi 自身文案 | 264028781、270258568–270258658、270226009 |
 | `/enter-worktree` | 无静态同名 slash，参照 `EnterWorktree` 工具的路径/分支反馈 | 创建 worktree 并原生切换 session；切换后的当前 context 显示 `Entered worktree at PATH on branch BRANCH.` | 256977000、256985085、256985243 |
 | `/exit-worktree` | 无静态同名 slash，参照 `ExitWorktree`：`Exited worktree. Your work is preserved at PATH …`、`Exited and removed worktree at PATH.` | 当前 context 明确通知删除或保留路径。修改或新提交始终保留，不提供 `discard_changes` | 256992967、256994083、256995098 |
-| `/clear` | 同名，别名 `reset/new`；`Start a new session with empty context; previous session stays on disk (resumable with /resume)` | `/new` 的别名，通过 `newSession()` 切换；成功后不调用旧 context 通知 | 250170779 |
+| `/clear` | 同名，别名 `reset/new`；`Start a new session with empty context; previous session stays on disk (resumable with /resume)` | 通过 `newSession()` 清空上下文，保留模型和思考级别。若独狼已启用，沿用当前配置开启独立新链（`#1`、0 轮）；原生 `/new` 不继承独狼模式 | 250170779 |
 | `/exit` | 同名，别名 `quit`；`Goodbye!`、`See ya!`、`Bye!`、`Catch you later!` | 随机采用四句 farewell，通知失败仍通过公开 `shutdown()` 正常关闭 | 250685836、282305362 |
 | `/lonewolf` | `pi-tachikoma` 原生命令（非 Claude Code 参照） | 单会话独狼模式与自动交接入口：`on [name] [--max-tokens N] [--max-turns N] [--min-handoff-tokens N] [--auto-switch on\|off]`、`off`、`status`（默认）、`handoff [focus]`、`next`、`resume [chainId]`、`clean [--all]`；支持子命令/参数/pending 链补全，状态接入输入框上边框 `LONEWOLF` HUD 与 `setStatus("lonewolf", ...)` 兜底 | — |
 
