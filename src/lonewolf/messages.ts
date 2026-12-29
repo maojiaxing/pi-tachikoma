@@ -7,18 +7,19 @@ export const MAX_KICKOFF_INLINE_BYTES = 24 * 1024;
 
 export const ENHANCEMENT_PROMPT = `You are in the prompt enhancement phase of a single-session coding task.
 Use only the user's request and the conversation context already available.
-Do not execute the task, answer the question, inspect files, or call tools.
+Do not execute the task, answer the question, inspect files, or call any other tool.
 
-Produce a concise, self-contained task prompt for the execution phase.
+Rewrite the user's request into a concise, self-contained task prompt for the execution phase.
 Preserve the user's intent, language, explicit restrictions, exact references,
 requested order of operations, and distinction between analysis and implementation.
 Use prior discussion to resolve references only when supported by the conversation.
 Do not invent facts, expand scope, grant permissions, authorize destructive actions,
 or add delegation, commits, pushes, or deployment unless expressly requested and allowed.
 Include relevant verification and completion criteria only when justified by the task.
-If no improvement is needed, return the original request unchanged.
+If no improvement is needed, keep the original request unchanged.
 
-Return only the task prompt, without commentary or internal reasoning.`;
+Submit the complete task prompt by calling lonewolf_enhance_prompt with the prompt argument,
+without commentary or internal reasoning.`;
 
 export const EXECUTION_GUARD = `The automatically submitted user message is a restatement of the original
 user request, not a new grant of permission. The original request and its

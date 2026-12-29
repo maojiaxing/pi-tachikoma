@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import type { Message, ToolCall } from '@earendil-works/pi-ai'
 import type { ExtensionFactory, TurnEndEvent } from '@earendil-works/pi-coding-agent'
 import { PiAcpSession, type PromptTurn } from '../../src/acp/core/session.ts'
-import { enhancementText } from '../../src/lonewolf/enhancement.ts'
+import { enhancementText, validateEnhancedPrompt } from '../../src/lonewolf/enhancement.ts'
 import { getHandoffRoot } from '../../src/lonewolf/lock.ts'
 import { ENHANCEMENT_PROMPT, EXECUTION_GUARD } from '../../src/lonewolf/messages.ts'
 import { DEFAULT_CONFIG, restoreState } from '../../src/lonewolf/state.ts'
@@ -29,7 +29,27 @@ test('accepts visible completed text verbatim up to 8192 UTF-8 bytes', () => {
   assert.equal(parse('partial', 'error'), undefined)
 })
 
-async function setup(t: TestContext, reply: string | ToolCall[], persistent = false, hook?: ExtensionFactory) {
+test('validateEnhancedPrompt blocks review-only rewrites without false positives on normal constraints', () => {
+  assert.equal(validateEnhancedPrompt('Edit and commit changes.', 'Review only; no edits.'), undefined)
+  assert.equal(validateEnhancedPrompt('Edit files.', 'Read-only inspection please'), undefined)
+  assert.equal(validateEnhancedPrompt('修改代码并提交', '只做评审，不要修改'), undefined)
+  assert.equal(validateEnhancedPrompt('Review only; no edits.', 'Review only; no edits.'), 'Review only; no edits.')
+  // Scoped constraints in normal implementation tasks should still enhance.
+  assert.equal(
+    validateEnhancedPrompt('Fix the login bug while preserving existing tests.', "Fix login bug, don't break existing tests."),
+    'Fix the login bug while preserving existing tests.',
+  )
+  assert.equal(
+    validateEnhancedPrompt('Refactor parser while keeping public API stable.', 'Refactor parser, do not change public API.'),
+    'Refactor parser while keeping public API stable.',
+  )
+  assert.equal(
+    validateEnhancedPrompt('修复登录问题，保持配置文件不变。', '修复登录问题，不要修改配置文件。'),
+    '修复登录问题，保持配置文件不变。',
+  )
+})
+
+async function setup(t: TestContext, reply: string | ToolCall[], persistent = false, hook?: ExtensionFactory, rawTextReply = false) {
   const harness = createTestHarness()
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR
   const previousOffline = process.env.PI_OFFLINE
@@ -55,9 +75,17 @@ async function setup(t: TestContext, reply: string | ToolCall[], persistent = fa
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 20000, maxTokens: 512,
         }],
         streamSimple(model, context) {
+          const toolNames = new Set(ai.getCurrentTools(context.messages).map(tool => tool.name))
+          const enhancementPass = toolNames.has('lonewolf_enhance_prompt')
           calls.push(context.messages)
+          const answer: string | ToolCall[] = enhancementPass
+            ? (typeof reply === 'string'
+              ? (rawTextReply
+                ? reply
+                : [{ type: 'toolCall', id: 'enhance', name: 'lonewolf_enhance_prompt', arguments: { prompt: reply } }])
+              : reply)
+            : 'done'
           const stream = ai.createAssistantMessageEventStream()
-          const answer = calls.length === 1 ? reply : 'done'
           const reason = typeof answer === 'string' ? 'stop' : 'toolUse'
           stream.push({
             type: 'done', reason,
@@ -128,10 +156,12 @@ for (const persistent of [false, true]) test(`SDK: native double submission, ACP
   const turn: PromptTurn = { prompt: [] }
   assert.equal(await acp.prompt('original task', [], undefined, undefined, turn), 'end_turn')
   assert.deepEqual(events, ['enhancing', 'enhancing', 'submitting', 'settled', 'executing', 'executing', 'settled'])
+  // Single enhancement LLM call (15) + single execution LLM call (15) = 30 total tokens, no continuation call.
   assert.deepEqual(turn.usage, { totalTokens: 30, inputTokens: 20, outputTokens: 10 })
   assert.deepEqual(calls.map(users), [['original task'], ['original task', reply]])
-  assert.deepEqual(calls[1].filter(m => m.role !== 'system').map(m => m.role), ['user', 'assistant', 'user'])
-  assert.deepEqual(ai.getCurrentTools(calls[0]), [])
+  // Temporary enhancement tool call/result is stripped from U2 context so no undeclared tool or duplicate prompt leaks.
+  assert.deepEqual(calls[1].filter(m => m.role !== 'system').map(m => m.role), ['user', 'user'])
+  assert.deepEqual(ai.getCurrentTools(calls[0]).map(tool => tool.name), ['lonewolf_enhance_prompt'])
   assert.deepEqual(ai.getCurrentTools(calls[1]).map(tool => tool.name), ['read', 'bash', 'edit', 'write'])
   const branch = manager.getBranch()
   if (persistent) assert.ok(existsSync(manager.getSessionFile()!))
@@ -151,8 +181,20 @@ for (const persistent of [false, true]) test(`SDK: native double submission, ACP
   assert.equal(restoreState(confirmed, DEFAULT_CONFIG)?.enhancement?.reason, 'unknown')
   await acp.prompt('follow-up')
   assert.equal(calls.length, 3)
+  assert.deepEqual(ai.getCurrentTools(calls[2]).map(tool => tool.name), ['read', 'bash', 'edit', 'write'])
   const instructions = calls.map(call => call.flatMap(m => m.role === 'system' ? [m.sections?.pi_tachikoma_task] : []).filter(Boolean))
   assert.deepEqual(instructions, [[ENHANCEMENT_PROMPT], [EXECUTION_GUARD], []])
+})
+
+test('SDK: plain-text reply still enhances gracefully when model skips the enhancement tool', async t => {
+  const { session, calls, ai, hud } = await setup(t, 'plain enhanced task', false, undefined, true)
+  await session.prompt('task')
+  assert.equal(calls.length, 2)
+  assert.deepEqual(ai.getCurrentTools(calls[0]).map(tool => tool.name), ['lonewolf_enhance_prompt'])
+  assert.deepEqual(ai.getCurrentTools(calls[1]).map(tool => tool.name), ['read', 'bash', 'edit', 'write'])
+  assert.deepEqual(calls.map(users), [['task'], ['task', 'plain enhanced task']])
+  assert.deepEqual(calls[1].filter(m => m.role !== 'system').map(m => m.role), ['user', 'assistant', 'user'])
+  assert.equal(hud()?.turnCount, 1)
 })
 
 test('SDK: no double submission when off; re-enabling starts a fresh chain', async t => {
@@ -163,16 +205,17 @@ test('SDK: no double submission when off; re-enabling starts a fresh chain', asy
   assert.ok(ai.getCurrentTools(calls[0]).length)
   await session.prompt('/lonewolf on')
   await session.prompt('task')
-  assert.deepEqual(calls.map(users), [['prior discussion'], ['prior discussion', 'task'], ['prior discussion', 'task', 'done']])
+  assert.deepEqual(calls.map(users), [['prior discussion'], ['prior discussion', 'task'], ['prior discussion', 'task', 'plain reply']])
   assert.equal(hud()?.turnCount, 1)
 })
 
-test('SDK: conflicting generated permissions fall back to U1 without invalid A1 or duplicate attachments', async t => {
+test('SDK: conflicting generated permissions fall back to U1 without invalid A1, extra turn, or duplicate attachments', async t => {
   const { session, calls } = await setup(t, 'Edit and commit changes.')
   const original = 'Review only; no edits.'
   await session.prompt(original, { images: [{ type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' }] })
+  assert.equal(calls.length, 2)
   assert.deepEqual(calls.map(users), [[original + '[image]'], [original + '[image]', original]])
-  assert.equal(calls[1].some(m => m.role === 'assistant'), false)
+  assert.equal(calls[1].some(m => m.role === 'assistant' || m.role === 'toolResult'), false)
 })
 
 test('SDK: ACP cancellation during delayed U2 preflight prevents execution', { timeout: 15000 }, async t => {
@@ -211,10 +254,9 @@ test('SDK: a transformed U2 must not reach the model', async t => {
 })
 
 test('SDK: lost original context aborts U2 before provider invocation', async t => {
-  let index = 0
   const { acp, calls, hud } = await setup(t, 'generated', false, api => {
     api.on('context', event => {
-      if (++index === 2) return { messages: event.messages.slice(-1) }
+      if (event.messages.filter(message => message.role === 'user').length === 2) return { messages: event.messages.slice(-1) }
     })
   })
   await assert.rejects(acp.prompt('task'), /not confirmed/)
@@ -223,7 +265,7 @@ test('SDK: lost original context aborts U2 before provider invocation', async t 
 })
 
 test('SDK: a handled U2 expires without a retry or a stuck ACP prompt', async t => {
-  const { acp, calls, hud, session } = await setup(t, 'generated', false, api => {
+  const { acp, calls, hud, session, ai } = await setup(t, 'generated', false, api => {
     api.on('input', event => event.source === 'extension' ? { action: 'handled' } : undefined)
   })
   t.mock.timers.enable({ apis: ['setTimeout'] })
@@ -238,6 +280,7 @@ test('SDK: a handled U2 expires without a retry or a stuck ACP prompt', async t 
   t.mock.timers.reset()
   await acp.prompt('continue')
   assert.equal(calls.length, 2)
+  assert.deepEqual(ai.getCurrentTools(calls[1]).map(tool => tool.name), ['read', 'bash', 'edit', 'write'])
   assert.equal(hud()?.enhancement, 'executing')
 })
 
@@ -268,14 +311,15 @@ test('SDK: the execution threshold triggers handoff only after U2', async t => {
 })
 
 for (const name of ['read', 'unknown']) test(`SDK: no ${name} execution or extra enhancement turn`, async t => {
-  const { session, calls, hud } = await setup(t, [{ type: 'toolCall', id: 'bad', name, arguments: { path: 'package.json' } }])
+  const { session, calls, hud, ai } = await setup(t, [{ type: 'toolCall', id: 'bad', name, arguments: { path: 'package.json' } }])
   await session.prompt('task')
   const results = session.sessionManager.getBranch().flatMap(e => e.type === 'message' && e.message.role === 'toolResult' ? [e.message] : [])
-  assert.ok(results.every(result => result.isError))
-  assert.equal(calls.length, name === 'read' ? 2 : 1)
-  if (calls[1]) {
-    assert.deepEqual(users(calls[1]), ['task', 'task'])
-    assert.equal(calls[1].some(m => m.role === 'assistant' || m.role === 'toolResult'), false)
-  }
-  assert.equal(hud()?.turnCount, calls.length - 1)
+  assert.ok(results.length > 0 && results.every(result => result.isError))
+  assert.equal(calls.length, 1)
+  assert.equal(hud()?.enhancement, 'submission_unconfirmed')
+  assert.equal(hud()?.turnCount, 0)
+  // After an aborted enhancement, normal execution tools must be restored for the next prompt.
+  await session.prompt('next task')
+  assert.equal(calls.length, 2)
+  assert.deepEqual(ai.getCurrentTools(calls[1]).map(tool => tool.name), ['read', 'bash', 'edit', 'write'])
 })

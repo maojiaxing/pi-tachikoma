@@ -646,7 +646,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 			pi.appendEntry(LONEWOLF_PAUSE_ENTRY_TYPE);
 			pauseOnTurn = false;
 		}
-		if (state.enabled) syncToolPolicy(pi, state);
+		if (state.enabled && !enhancement.isEnhancing()) syncToolPolicy(pi, state);
 	});
 
 	// Compaction may run after Pi has already polled steering. Inject at the actual request instead.

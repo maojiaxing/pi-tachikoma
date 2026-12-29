@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { estimateTokens, type ContextWithSystemEvent, type ExtensionAPI, type ExtensionContext, type InputEvent, type SessionEntry, type TurnEndEvent } from "@earendil-works/pi-coding-agent";
+import { estimateTokens, type ContextWithSystemEvent, type ExtensionAPI, type ExtensionContext, type ExtensionToolContext, type InputEvent, type SessionEntry, type TurnEndEvent } from "@earendil-works/pi-coding-agent";
 import { getCurrentTools, type UserMessage } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
 import { readChainLock, readChainMeta } from "./lock.ts";
 import { ENHANCEMENT_PROMPT, ENHANCEMENT_TEXT, EXECUTION_GUARD } from "./messages.ts";
-import { evaluateThresholds, persistState, syncHudAndStatus, type Enhancement, type LonewolfState, type ThresholdOutcome } from "./state.ts";
+import { ENHANCEMENT_TOOL_NAME, evaluateThresholds, persistState, syncHudAndStatus, type Enhancement, type LonewolfState, type ThresholdOutcome } from "./state.ts";
 
 type Messages = ContextWithSystemEvent["messages"];
 type Images = NonNullable<InputEvent["images"]>;
@@ -17,6 +18,12 @@ interface Attempt {
 	model: string;
 	anchor: string;
 	text: string;
+	originalText: string;
+	previousTools: string[];
+	toolsOverridden?: boolean;
+	toolCallId?: string;
+	toolStarted?: boolean;
+	toolAccepted?: boolean;
 	imageCount: number;
 	toolTokens: number;
 	estimatedTokens: number;
@@ -50,9 +57,15 @@ function textTokens(text: string): number {
 	return estimateTokens({ role: "user", content: text, timestamp: 0 });
 }
 
-// Conservatively keep the original for explicit review-only or no-write requests.
+// Conservatively keep the original when the user asks for review-only or forbids edits/writes/commits.
 function reviewOnly(text: string): boolean {
-	return /只(?:做|进行)?(?:读|评审|审查|分析|讨论)|(?:不要|不允许|禁止|不)(?:修改|编辑|改动|写入|提交|删除)|\b(?:read[- ]only|review only|do not|don't|no (?:edits|changes|commits))\b/i.test(text);
+	return /只(?:做|进行)?(?:读|评审|审查|分析|讨论)|(?:不要|不允许|禁止|切勿)(?:进行)?(?:任何)?(?:修改|编辑|改动|写入|提交|推送|删除)(?:任何)?(?:代码|文件|改动|变更|更改)?(?=$|[，。；！？,.;!?])|\b(?:read[- ]only|review[- ]only|review only|no (?:edits|changes|writes|commits|pushes)|(?:do not|don't) (?:edit|modify|write|change|commit|push|delete)\b(?:\s+(?:any\s+)?(?:files?|code|changes?|anything))?(?=$|[.,;!?]|\s+(?:or|and)\b))/i.test(text);
+}
+
+export function validateEnhancedPrompt(text: string | undefined, original: string): string | undefined {
+	if (typeof text !== "string" || !text.trim() || Buffer.byteLength(text, "utf8") > 8192) return undefined;
+	if (text !== original && reviewOnly(original)) return undefined;
+	return text;
 }
 
 export function enhancementText(event: TurnEndEvent, original: string): string | undefined {
@@ -60,18 +73,30 @@ export function enhancementText(event: TurnEndEvent, original: string): string |
 	if (event.outcome !== "completed" || message.role !== "assistant" || message.stopReason !== "stop" ||
 		event.toolResults.length || message.content.some(p => p.type === "toolCall")) return undefined;
 	const text = message.content.map(p => p.type === "text" ? p.text : "").join("");
-	if (!text.trim() || Buffer.byteLength(text, "utf8") > 8192) return undefined;
-	if (text !== original && reviewOnly(original)) return undefined;
-	return text;
+	return validateEnhancedPrompt(text, original);
 }
 
 function project(messages: Messages, enhancing: boolean): Messages {
+	if (!enhancing) {
+		return messages.map((m, i) =>
+			m.role === "system" && i === 0
+				? { ...m, sections: { ...m.sections, pi_tachikoma_task: EXECUTION_GUARD } }
+				: m
+		);
+	}
+	const enhancementTool = messages
+		.filter((message): message is Extract<Messages[number], { role: "system" }> => message.role === "system")
+		.flatMap(message => message.toolsAdded ?? [])
+		.find(tool => tool.name === ENHANCEMENT_TOOL_NAME);
 	return messages.map((m, i) => {
 		if (m.role !== "system") return m;
 		const { toolsAdded, toolsRemoved, ...system } = m;
-		const result = enhancing ? system : m;
-		if (i !== 0) return result;
-		return { ...result, sections: { ...m.sections, pi_tachikoma_task: enhancing ? ENHANCEMENT_PROMPT : EXECUTION_GUARD } };
+		if (i !== 0) return system;
+		return {
+			...system,
+			...(enhancementTool ? { toolsAdded: [enhancementTool] } : {}),
+			sections: { ...m.sections, pi_tachikoma_task: ENHANCEMENT_PROMPT },
+		};
 	});
 }
 
@@ -92,7 +117,18 @@ export function registerEnhancement(
 	const submissions = new WeakSet<Images>();
 	const blocked = new Set<string>();
 
+	function restoreTools(a: Attempt | undefined) {
+		if (!a?.toolsOverridden) return;
+		a.toolsOverridden = false;
+		try {
+			pi.setActiveTools(a.previousTools);
+		} catch {
+			// Best-effort tool restoration on closing or non-active contexts.
+		}
+	}
+
 	function reset() {
+		restoreTools(attempt);
 		if (attempt?.deadline) {
 			clearTimeout(attempt.deadline);
 			// A preceding input handler may still be awaiting the deferred delivery.
@@ -146,6 +182,45 @@ export function registerEnhancement(
 			meta.activeSessionId === a.sessionId && meta.chainIndex === state.chainIndex;
 	}
 
+	pi.registerTool({
+		name: ENHANCEMENT_TOOL_NAME,
+		label: "Enhance prompt",
+		description: "Submit the complete, self-contained task prompt for the execution phase without executing the task.",
+		parameters: Type.Object({
+			prompt: Type.String({ description: "The complete task prompt for the execution phase." }),
+		}, { additionalProperties: false }),
+		exposure: "model-only",
+		defaultActive: false,
+		async execute(toolCallId, params, _signal, _onUpdate, ctx: ExtensionToolContext) {
+			const a = attempt;
+			if (!a || a.toolCallId !== toolCallId || a.toolStarted || !owns(ctx, a)) {
+				return {
+					content: [{ type: "text", text: "Prompt enhancement is not active for this task." }],
+					details: {},
+					isError: true,
+					terminate: true,
+				};
+			}
+			a.toolStarted = true;
+			const output = validateEnhancedPrompt(params.prompt, a.originalText);
+			if (output === undefined) {
+				return {
+					content: [{ type: "text", text: "Invalid enhanced prompt. Falling back to the original request." }],
+					details: {},
+					isError: true,
+					terminate: true,
+				};
+			}
+			a.text = output;
+			a.toolAccepted = true;
+			return {
+				content: [{ type: "text", text: "Prompt enhancement recorded." }],
+				details: {},
+				terminate: true,
+			};
+		},
+	});
+
 	pi.on("input", (event, ctx) => {
 		const state = current();
 		if (event.source === "extension" && revoked.size && revoked.delete(fingerprint(event.text))) {
@@ -195,6 +270,8 @@ export function registerEnhancement(
 				return;
 			}
 			attempt.started = isolated = true;
+			restoreTools(attempt);
+			event.systemPromptOptions.selectedTools = [...attempt.previousTools];
 			return;
 		}
 		if (attempt) {
@@ -211,12 +288,25 @@ export function registerEnhancement(
 			save(ctx, { ...state.enhancement, phase: "executing", reason: undefined, awaitSettlement: undefined });
 			return;
 		}
-		isolated = true;
+		const previousTools = pi.getActiveTools().filter(name => name !== ENHANCEMENT_TOOL_NAME);
+		let toolTokens = 0;
+		try {
+			const activeSet = new Set(previousTools);
+			toolTokens = textTokens(JSON.stringify(pi.getAllTools().filter(tool => activeSet.has(tool.name))));
+		} catch {
+			toolTokens = 0;
+		}
 		attempt = {
 			state, sessionId: ctx.sessionManager.getSessionId(), cwd: ctx.cwd, model: `${ctx.model?.provider}/${ctx.model?.id}`,
-			anchor: reserved.anchor, text: event.prompt, imageCount: reserved.images.length, toolTokens: 0, estimatedTokens: 0,
+			anchor: reserved.anchor, text: event.prompt, originalText: event.prompt,
+			previousTools, imageCount: reserved.images.length, toolTokens, estimatedTokens: 0,
 		};
 		if (!owns(ctx, attempt) || event.systemPromptOptions.forceSystemPrompt !== undefined) stop(ctx, "changed", true);
+		else {
+			isolated = true;
+			attempt.toolsOverridden = true;
+			event.systemPromptOptions.selectedTools = [ENHANCEMENT_TOOL_NAME];
+		}
 	});
 
 	pi.on("model_select", (_, ctx) => {
@@ -253,7 +343,7 @@ export function registerEnhancement(
 				if (first?.type !== "message" || first.message.role !== "user" || !sameUser(users.at(-1), first.message)) return reject();
 				// Pi may append image conversion/resize hints after before_agent_start.
 				const text = userText(first.message);
-				if (text !== a.text && !(a.imageCount && text.startsWith(a.text + "\n\n[Image"))) return reject();
+				if (text !== a.originalText && !(a.imageCount && text.startsWith(a.originalText + "\n\n[Image"))) return reject();
 				if (added?.some((e, i) => i > 0 && e.type === "message" && e.message.role === "user") ||
 					(typeof first.message.content === "string" ? 0 : first.message.content.filter(p => p.type === "image").length) !== a.imageCount ||
 					(stage.u1 && first.id !== stage.u1)) return reject();
@@ -263,12 +353,24 @@ export function registerEnhancement(
 				const tokens = usage?.tokens ?? messages.reduce((n, m) => n + estimateTokens(m), 0);
 				const outcome = evaluateThresholds(state, tokens);
 				if (outcome.kind === "handoff") {
-					return { messages: [...messages, { role: "user", content: handoff(ctx, tokens, outcome), timestamp: Date.now() }] };
+					const prompt = handoff(ctx, tokens, outcome);
+					const activeSet = new Set(pi.getActiveTools());
+					const handoffDecls = pi.getAllTools()
+						.filter(tool => activeSet.has(tool.name))
+						.map(({ name, description, parameters }) => ({ name, description, parameters }));
+					const toolSync: Messages[number] = {
+						role: "system",
+						content: "",
+						toolsRemoved: [{ name: ENHANCEMENT_TOOL_NAME }],
+						...(handoffDecls.length ? { toolsAdded: handoffDecls } : {}),
+						timestamp: Date.now(),
+					};
+					return { messages: [...messages, toolSync, { role: "user", content: prompt, timestamp: Date.now() }] };
 				}
 				const limit = Math.min(state.config.maxTokens, usage?.contextWindow ?? ctx.model?.contextWindow ?? 0);
-				// The original full projection already includes the tool loadout. A1 usage will not.
+				// Enhancement runs with a single tool; a.toolTokens tracks the execution loadout.
 				a.estimatedTokens = tokens + textTokens(ENHANCEMENT_PROMPT);
-				a.toolTokens = textTokens(JSON.stringify(getCurrentTools(messages)));
+				if (!a.toolTokens) a.toolTokens = textTokens(JSON.stringify(getCurrentTools(messages)));
 				const reserve = Math.min(4096, ctx.model?.maxTokens ?? 4096);
 				if (!(a.estimatedTokens + 2 * reserve + 1024 < limit)) return reject("budget");
 				return { messages: project(messages, true) };
@@ -293,8 +395,20 @@ export function registerEnhancement(
 				messages = messages.filter((m, i) => i <= start || i >= end || m.role !== "assistant" && m.role !== "toolResult");
 			} else {
 				const answer = branch.find(e => e.id === stage.a1);
+				const assistantMessages = between.filter(m => m.role === "assistant");
+				const toolResults = between.filter(m => m.role === "toolResult");
 				if (answer?.type !== "message" || answer.message.role !== "assistant" ||
-					!isDeepStrictEqual(between.filter(m => m.role === "assistant" || m.role === "toolResult"), [answer.message])) return reject();
+					!isDeepStrictEqual(assistantMessages, [answer.message]) ||
+					between.some(m => m.role !== "assistant" && m.role !== "toolResult" && m.role !== "system")) return reject();
+				const answerCalls = answer.message.content.filter(part => part.type === "toolCall");
+				if (answerCalls.length > 0) {
+					if (answerCalls.length !== 1 || answerCalls[0].name !== ENHANCEMENT_TOOL_NAME ||
+						toolResults.length !== 1 || toolResults[0].toolCallId !== answerCalls[0].id) return reject();
+					// Strip the temporary enhancement tool call/result so U2 never carries an undeclared tool or duplicate prompt.
+					messages = messages.filter((m, i) => i <= start || i >= end || m.role !== "assistant" && m.role !== "toolResult");
+				} else if (toolResults.length !== 0) {
+					return reject();
+				}
 			}
 			if (a) {
 				if (!save(ctx, { ...stage, phase: "executing", u2: delivery.id })) return;
@@ -325,16 +439,34 @@ export function registerEnhancement(
 			stop(ctx, "interrupted");
 			return true;
 		}
-		// Unknown, truncated or invalid calls bypass tool_call; their results force another SDK turn.
-		if (msg.content.some(p => p.type === "toolCall" && !blocked.has(p.id)) || event.toolResults.some(r => !blocked.has(r.toolCallId))) {
+		const toolCalls = msg.content.filter(part => part.type === "toolCall");
+		// Unknown, truncated or schema-invalid calls bypass tool_call; abort immediately so no extra turn runs.
+		if (toolCalls.some(call => call.id !== a.toolCallId && !blocked.has(call.id)) ||
+			event.toolResults.some(result => result.toolCallId !== a.toolCallId && !blocked.has(result.toolCallId))) {
 			stop(ctx, "failed", true);
 			return true;
 		}
 		a.estimatedTokens += estimateTokens(msg) + event.toolResults.reduce((n, result) => n + estimateTokens(result), 0);
 		a.retry = event.outcome === "error";
-		const output = enhancementText(event, a.text);
-		if (output !== undefined) a.text = output;
-		save(ctx, { ...stage, a1: event.messageEntryId, submission: output === undefined ? "original" : "enhanced" });
+		let enhanced = false;
+		if (a.retry) {
+			a.text = a.originalText;
+		} else if (a.toolCallId) {
+			if (a.toolAccepted && toolCalls.length === 1 && !event.toolResults.some(result => result.isError)) {
+				enhanced = true;
+			} else {
+				a.text = a.originalText;
+			}
+		} else {
+			const output = enhancementText(event, a.originalText);
+			if (output !== undefined) {
+				a.text = output;
+				enhanced = true;
+			} else {
+				a.text = a.originalText;
+			}
+		}
+		save(ctx, { ...stage, a1: event.messageEntryId, submission: enhanced ? "enhanced" : "original" });
 		return true;
 	}
 
@@ -347,7 +479,7 @@ export function registerEnhancement(
 		if (a.interrupted || ctx.hasPendingMessages()) return stop(ctx, "interrupted");
 		if (a.retry) return stop(ctx, "failed");
 		const branch = ctx.sessionManager.getBranch();
-		const tail = stage.a1 && after(branch, stage.a1);
+		const tail = stage.a1 ? after(branch, stage.a1) : undefined;
 		if (!owns(ctx, a) || stage.phase !== "enhancing" || !userAt(branch, stage.u1) || !tail ||
 			tail.some(e => e.type === "message" && e.message.role !== "toolResult")) return stop(ctx, "changed");
 		const usage = ctx.getContextUsage();
@@ -357,6 +489,7 @@ export function registerEnhancement(
 			return stop(ctx, "budget");
 		}
 		if (!save(ctx, { ...stage, phase: "submitting" })) return;
+		restoreTools(a);
 		a.anchor = ctx.sessionManager.getBranch().at(-1)!.id;
 		if (stage.submission === "original") notify(ctx, ENHANCEMENT_TEXT.fallback, "warning");
 		a.deadline = setTimeout(() => {
@@ -371,6 +504,10 @@ export function registerEnhancement(
 	}
 
 	pi.on("tool_call", event => {
+		if (attempt && event.toolName === ENHANCEMENT_TOOL_NAME && !attempt.toolCallId) {
+			attempt.toolCallId = event.toolCallId;
+			return;
+		}
 		if (!isolated && !attempt) return;
 		blocked.add(event.toolCallId);
 		return { block: true, terminate: true, reason: ENHANCEMENT_TEXT.blocked };
@@ -380,5 +517,5 @@ export function registerEnhancement(
 		if (attempt) stop(ctx, "cancelled", !ctx.isIdle());
 	}
 
-	return { reset, stop, cancel, turnEnd, settled };
+	return { reset, stop, cancel, turnEnd, settled, isEnhancing: () => !!attempt?.toolsOverridden };
 }

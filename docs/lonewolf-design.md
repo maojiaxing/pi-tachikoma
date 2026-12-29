@@ -177,7 +177,7 @@ $TMPDIR/pi-lonewolf/<repoHash>/
 
 新链默认开启首任务增强，第一个链段从 `running.awaiting_task` 开始。在 `settings.json` 中设置 `tachikoma.lonewolf.promptEnhancement` 为 `false` 可关闭。启用时的 `/clear` 继承配置并重置机会，原地更新阈值不重置。命令、Skill、纯图片、扩展输入、流式追加、追问和交接续接不触发增强。
 
-1. `enhancing`：在当前分支确认原生用户消息 U1。仅在模型请求副本中加入临时指令、移除工具声明，同时拦截工具调用。模型返回的 A1 不计入执行轮次，但计入上下文、费用及耗时。硬阈值、压缩保护和手动交接优先。
+1. `enhancing`：在当前分支确认原生用户消息 U1。临时将工具集切换为单工具 `lonewolf_enhance_prompt({ prompt })` 并在模型请求副本中加入增强指令，拦截其他工具调用；工具执行返回 `terminate: true` 提前结束本轮，避免无意义续轮，并兼容无工具调用的合规纯文本回退。模型返回的 A1 不计入执行轮次，但计入上下文、费用及耗时。硬阈值、压缩保护和手动交接优先。
 2. `submitting`：先持久化检查点，再调用一次 `pi.sendUserMessage`，禁用命令与模板展开。增强结果只取可见文本，限 8 KiB（UTF-8）。无效结果在安全时降级为原文；取消不降级。即使内容与 U1 相同也新增原生 U2，不重复挂载附件。
 3. `executing`：核对分支 ID、顺序、模型可见的 U1/U2 及归属后，恢复正常工具策略。自动提交不是新授权，执行及其工具续轮以原始限制为准。首次执行响应才计为第 1 轮。完成信号和用量约定见 [ACP 指南](acp.md#lonewolf-prompt-enhancement)。
 
