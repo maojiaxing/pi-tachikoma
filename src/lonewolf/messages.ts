@@ -137,9 +137,11 @@ export const LIFECYCLE_TEXT = {
 			? `Forked session detached from lonewolf chain "${previousChainId}" and reset to idle. Run /lonewolf on to start a new chain.`
 			: "Forked session reset lonewolf mode to idle. Run /lonewolf on to start a new chain.",
 	lockLostFallback: (chainId: string, pid: number): string =>
-		`Lonewolf chain "${chainId}" is locked by another live process (PID ${pid}). Falling back to idle in this session.`,
+		`Lonewolf chain "${chainId}" is locked by another live process (PID ${pid}). Run /reload after the lock is released to restore it.`,
+	staleSession: (chainId: string): string =>
+		`This session no longer owns an active segment of lonewolf chain "${chainId}". Lonewolf remains disabled.`,
 	kickoffFailedFallback: (handoffPath: string, errorMessage: string): string =>
-		`Failed to start the next lonewolf session turn (${errorMessage}). Chain status reverted to pending. Handoff file: ${handoffPath}. Fix the issue and run /lonewolf resume or /lonewolf next.`,
+		`Failed to start the next lonewolf session turn (${errorMessage}). Chain status reverted to pending. Handoff file: ${handoffPath}. Fix the issue and run /lonewolf resume.`,
 	hardTokenLimitReason: (tokens: number, maxTokens: number): string =>
 		`Context hard limit reached (${tokens} >= ${maxTokens} tokens).`,
 	combinedThresholdReason: (

@@ -84,6 +84,7 @@ export interface LonewolfState {
 	handoffRoot?: string;
 	withdrawnTools?: string[];
 	turnCount: number;
+	lastCountedEntryId?: string;
 	chainIndex: number;
 	softWarned: boolean;
 	turnWarned: boolean;
@@ -196,6 +197,7 @@ export function persistState(pi: Pick<ExtensionAPI, "appendEntry">, state: Lonew
 		...(state.handoffRoot !== undefined ? { handoffRoot: state.handoffRoot } : {}),
 		...(state.withdrawnTools !== undefined ? { withdrawnTools: [...state.withdrawnTools] } : {}),
 		turnCount: state.turnCount,
+		...(state.lastCountedEntryId ? { lastCountedEntryId: state.lastCountedEntryId } : {}),
 		chainIndex: state.chainIndex,
 		softWarned: state.softWarned,
 		turnWarned: state.turnWarned,
@@ -251,6 +253,51 @@ function normalizeConfig(raw: unknown, fallback: LonewolfConfig): LonewolfConfig
 	};
 }
 
+function isSnapshot(entry: SessionEntry): entry is SessionEntry & {
+	data: Record<string, unknown> & Pick<LonewolfState, "enabled" | "phase">;
+} {
+	return entry.type === "custom" && entry.customType === LONEWOLF_STATE_ENTRY_TYPE &&
+		isRecord(entry.data) && typeof entry.data.enabled === "boolean" && isPhase(entry.data.phase);
+}
+
+/** Only the counter falls back to an older checkpoint; settings and phase stay at the branch tip. */
+function restoreTurns(entries: readonly SessionEntry[], tip: number, latest: Record<string, unknown>) {
+	let turnCount = 0;
+	let lastCountedEntryId: string | undefined;
+	let start = tip;
+	let running = latest.phase === "running";
+	for (let i = tip; i >= 0; i--) {
+		const entry = entries[i];
+		if (lastCountedEntryId && entry.id === lastCountedEntryId && entry.type === "message" && entry.message.role === "assistant") {
+			start = i;
+			running = true;
+			break;
+		}
+		if (!isSnapshot(entry)) continue;
+		const data = entry.data;
+		if (!data.enabled || data.phase === "idle" || data.chainId !== latest.chainId || data.chainIndex !== latest.chainIndex) break;
+		if (lastCountedEntryId) continue;
+		start = i;
+		running = data.phase === "running";
+		if (typeof data.turnCount !== "number" || !Number.isSafeInteger(data.turnCount) || data.turnCount < 0) continue;
+		turnCount = data.turnCount;
+		// Legacy snapshots already include all turns up to their position.
+		if (!turnCount || typeof data.lastCountedEntryId !== "string" || !data.lastCountedEntryId) break;
+		lastCountedEntryId = data.lastCountedEntryId;
+	}
+
+	for (let i = start + 1; i < entries.length; i++) {
+		const entry = entries[i];
+		if (isSnapshot(entry)) running = entry.data.phase === "running";
+		if (!running || entry.type !== "message" || entry.message.role !== "assistant") continue;
+		const reason = entry.message.stopReason;
+		if (reason !== "stop" && reason !== "length" && reason !== "toolUse") continue;
+		turnCount++;
+		lastCountedEntryId = entry.id;
+	}
+	return lastCountedEntryId ? { turnCount, lastCountedEntryId } : { turnCount };
+}
+
 /** Restore the latest lonewolf state from the current session branch (not full session entries). */
 export function restoreState(
 	branchEntries: readonly SessionEntry[],
@@ -258,9 +305,8 @@ export function restoreState(
 ): LonewolfState | undefined {
 	for (let i = branchEntries.length - 1; i >= 0; i--) {
 		const entry = branchEntries[i];
-		if (entry.type !== "custom" || entry.customType !== LONEWOLF_STATE_ENTRY_TYPE) continue;
+		if (!isSnapshot(entry)) continue;
 		const data = entry.data;
-		if (!isRecord(data) || typeof data.enabled !== "boolean" || !isPhase(data.phase)) continue;
 		const withdrawn = Array.isArray(data.withdrawnTools)
 			? data.withdrawnTools.filter((item): item is string => typeof item === "string" && item.length > 0)
 			: [];
@@ -270,7 +316,7 @@ export function restoreState(
 			...(typeof data.chainId === "string" && data.chainId.length > 0 ? { chainId: data.chainId } : {}),
 			...(typeof data.handoffRoot === "string" && data.handoffRoot.length > 0 ? { handoffRoot: data.handoffRoot } : {}),
 			withdrawnTools: withdrawn,
-			turnCount: typeof data.turnCount === "number" && Number.isInteger(data.turnCount) && data.turnCount >= 0 ? data.turnCount : 0,
+			...(data.enabled && data.phase !== "idle" && data.chainId ? restoreTurns(branchEntries, i, data) : { turnCount: 0 }),
 			chainIndex: typeof data.chainIndex === "number" && Number.isInteger(data.chainIndex) && data.chainIndex >= 0 ? data.chainIndex : 0,
 			softWarned: data.softWarned === true,
 			turnWarned: data.turnWarned === true,

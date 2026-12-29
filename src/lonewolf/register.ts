@@ -22,6 +22,7 @@ import {
 } from "./handoff.ts";
 import {
 	acquireChainLock,
+	claimRestoredChain,
 	generateChainId,
 	getHandoffRoot,
 	hasLiveChainLock,
@@ -74,6 +75,7 @@ interface PendingHandoffSnapshot {
 	readonly config: LonewolfConfig;
 	readonly model?: ExtensionContext["model"];
 	readonly thinkingLevel?: ReturnType<ExtensionAPI["getThinkingLevel"]>;
+	rollback?: () => void;
 }
 
 const shared = globalThis as typeof globalThis & {
@@ -301,8 +303,11 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 
 	const restoreFromBranch = (ctx: ExtensionContext, reason: string): void => {
 		const baseConfig = loadBaseConfig();
-		const branchEntries = ctx.sessionManager.getBranch();
-		const restored = restoreState(branchEntries, baseConfig);
+		const restored = restoreState(ctx.sessionManager.getBranch(), baseConfig);
+		if (reason === "tree" && state.enabled && state.chainId && state.handoffRoot &&
+			(!restored?.enabled || restored.chainId !== state.chainId || restored.handoffRoot !== state.handoffRoot)) {
+			releaseChainLock(state.handoffRoot, state.chainId);
+		}
 
 		// Forked sessions never share the parent's chainId or active.lock.
 		if (reason === "fork" && restored?.enabled) {
@@ -316,16 +321,18 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 			return;
 		}
 
-		if (restored && restored.enabled && restored.chainId) {
+		if (restored?.enabled && restored.phase !== "idle" && restored.chainId) {
 			const root = restored.handoffRoot ?? getHandoffRoot(ctx.cwd);
-			const lockResult = acquireChainLock(root, restored.chainId, safeSessionId(ctx));
+			const lockResult = claimRestoredChain(root, safeSessionId(ctx), restored);
 			if (!lockResult.ok) {
 				state = createIdleState(baseConfig);
 				state.withdrawnTools = restored.withdrawnTools ? [...restored.withdrawnTools] : [];
 				syncToolPolicy(pi, state);
-				persistState(pi, state);
+				// A failed claim is not /lonewolf off. Leave the branch checkpoint intact for a retry.
 				syncHudAndStatus(pi, ctx, state);
-				safeNotify(ctx, LIFECYCLE_TEXT.lockLostFallback(restored.chainId, lockResult.ownerPid), "warning");
+				safeNotify(ctx, "stale" in lockResult
+					? LIFECYCLE_TEXT.staleSession(restored.chainId)
+					: LIFECYCLE_TEXT.lockLostFallback(restored.chainId, lockResult.ownerPid), "warning");
 				return;
 			}
 			state = { ...restored, handoffRoot: root };
@@ -345,96 +352,68 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 
 	const switchToHandoffSession = async (
 		ctx: ExtensionCommandContext,
-		target: {
-			readonly chainId: string;
-			readonly handoffRoot: string;
-			readonly nextChainIndex: number;
-			readonly handoffPath: string;
-			readonly config: LonewolfConfig;
-		},
+		handoffRoot: string,
+		chainId: string,
 	): Promise<void> => {
-		if (!existsSync(target.handoffPath)) {
-			safeNotify(ctx, COMMAND_TEXT.handoffFileMissing(target.handoffPath), "error");
+		const sameChain = state.enabled && state.chainId === chainId && state.handoffRoot === handoffRoot;
+		const sessionId = safeSessionId(ctx);
+		const current = readChainLock(handoffRoot, chainId);
+		if (current?.pid === process.pid && current.sessionId !== sessionId) {
+			safeNotify(ctx, COMMAND_TEXT.lockBusy(chainId, current.pid), "error");
 			return;
 		}
-		const handoffContent = readFileSync(target.handoffPath, "utf8");
-		const parentSession = ctx.sessionManager.getSessionFile();
-		const thinkingLevel = safeGetThinkingLevel(pi);
+		const lock = acquireChainLock(handoffRoot, chainId, sessionId);
+		if (!lock.ok) {
+			safeNotify(ctx, COMMAND_TEXT.lockBusy(chainId, lock.ownerPid), "error");
+			return;
+		}
 
-		updateChainMeta(target.handoffRoot, target.chainId, (current) => ({
-			status: "active",
-			handoffPath: target.handoffPath,
-			chainIndex: current?.chainIndex ?? Math.max(1, target.nextChainIndex - 1),
-			...(current?.nextSessionFocus ? { nextSessionFocus: current.nextSessionFocus } : {}),
-			config: cloneConfig(target.config),
-			updatedAt: new Date().toISOString(),
-		}));
-
-		const snapshot: PendingHandoffSnapshot = {
-			chainId: target.chainId,
-			handoffRoot: target.handoffRoot,
-			nextChainIndex: target.nextChainIndex,
-			handoffPath: target.handoffPath,
-			config: cloneConfig(target.config),
-			model: ctx.model,
-			thinkingLevel,
-		};
-
-		switchingChainId = target.chainId;
-		shared[PENDING_HANDOFF_KEY] = snapshot;
-
-		const revertMetaToPending = (): void => {
-			updateChainMeta(target.handoffRoot, target.chainId, (current) =>
-				current
-					? { ...current, status: "pending", updatedAt: new Date().toISOString() }
-					: {
-							status: "pending",
-							handoffPath: target.handoffPath,
-							chainIndex: Math.max(1, target.nextChainIndex - 1),
-							config: cloneConfig(target.config),
-							updatedAt: new Date().toISOString(),
-						},
-			);
-		};
-
+		let snapshot: PendingHandoffSnapshot | undefined;
+		let delivered = false;
+		switchingChainId = sameChain ? chainId : undefined;
 		try {
+			// Selection can be asynchronous. Recheck the pending handoff under its lock.
+			const meta = readChainMeta(handoffRoot, chainId);
+			if (meta?.status !== "pending" || !meta.handoffPath) {
+				safeNotify(ctx, COMMAND_TEXT.pendingChainNotFound(chainId), "warning");
+				return;
+			}
+			if (!existsSync(meta.handoffPath)) {
+				safeNotify(ctx, COMMAND_TEXT.handoffFileMissing(meta.handoffPath), "error");
+				return;
+			}
+			const pending: PendingHandoffSnapshot = {
+				chainId, handoffRoot, handoffPath: meta.handoffPath,
+				nextChainIndex: meta.chainIndex + 1,
+				config: cloneConfig(meta.config),
+				model: ctx.model,
+				thinkingLevel: safeGetThinkingLevel(pi),
+			};
+			const kickoffPrompt = buildKickoffPrompt(chainId, pending.nextChainIndex, meta.handoffPath, readFileSync(meta.handoffPath, "utf8"));
+			snapshot = pending;
+			shared[PENDING_HANDOFF_KEY] = pending;
 			const result = await ctx.newSession({
-				parentSession,
+				parentSession: ctx.sessionManager.getSessionFile(),
 				withSession: async (replacementCtx) => {
-					const kickoffPrompt = buildKickoffPrompt(
-						target.chainId,
-						target.nextChainIndex,
-						target.handoffPath,
-						handoffContent,
-					);
+					// The replacement registers rollback only after claiming the chain.
+					if (!pending.rollback) return;
 					try {
 						await replacementCtx.sendUserMessage(kickoffPrompt);
+						delivered = true;
 					} catch (error) {
-						revertMetaToPending();
-						const errorMessage = error instanceof Error ? error.message : String(error);
-						try {
-							replacementCtx.ui.notify(
-								LIFECYCLE_TEXT.kickoffFailedFallback(target.handoffPath, errorMessage),
-								"error",
-							);
-						} catch {
-							// Best-effort UI notification on replacement context.
-						}
+						const message = error instanceof Error ? error.message : String(error);
+						safeNotify(replacementCtx, LIFECYCLE_TEXT.kickoffFailedFallback(pending.handoffPath, message), "error");
 					}
 				},
 			});
-
-			if (result.cancelled) {
-				revertMetaToPending();
-				safeNotify(ctx, COMMAND_TEXT.switchCancelled, "info");
-			}
-		} catch (error) {
-			revertMetaToPending();
-			throw error;
+			if (result.cancelled) safeNotify(ctx, COMMAND_TEXT.switchCancelled, "info");
 		} finally {
+			const sourceStillOwnsLock = switchingChainId === chainId;
 			switchingChainId = undefined;
-			if (shared[PENDING_HANDOFF_KEY] === snapshot) {
-				delete shared[PENDING_HANDOFF_KEY];
+			if (shared[PENDING_HANDOFF_KEY] === snapshot) delete shared[PENDING_HANDOFF_KEY];
+			if (!delivered) {
+				if (snapshot?.rollback) snapshot.rollback();
+				else if (!sourceStillOwnsLock) releaseChainLock(handoffRoot, chainId);
 			}
 		}
 	};
@@ -471,24 +450,50 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 				}
 			}
 
-			acquireChainLock(pending.handoffRoot, pending.chainId, safeSessionId(ctx));
+			const { handoffRoot, chainId } = pending;
+			const sessionId = safeSessionId(ctx);
+			const lock = acquireChainLock(handoffRoot, chainId, sessionId);
+			if (!lock.ok) {
+				safeNotify(ctx, COMMAND_TEXT.lockBusy(chainId, lock.ownerPid), "error");
+				return;
+			}
+			const previous = readChainMeta(handoffRoot, chainId);
+			if (previous?.status !== "pending" || previous.chainIndex + 1 !== pending.nextChainIndex || previous.handoffPath !== pending.handoffPath) {
+				safeNotify(ctx, COMMAND_TEXT.pendingChainNotFound(chainId), "warning");
+				return;
+			}
+			const rollback = () => {
+				const owner = readChainLock(handoffRoot, chainId);
+				if (owner?.pid !== process.pid || owner.sessionId !== sessionId) return;
+				try {
+					writeChainMeta(handoffRoot, chainId, previous);
+				} finally {
+					releaseChainLock(handoffRoot, chainId);
+					resetToIdle(ctx, loadBaseConfig());
+				}
+			};
 			state = {
+				...createIdleState(pending.config),
 				enabled: true,
 				phase: "running",
-				chainId: pending.chainId,
-				handoffRoot: pending.handoffRoot,
-				withdrawnTools: [],
-				turnCount: 0,
+				chainId,
+				handoffRoot,
 				chainIndex: pending.nextChainIndex,
-				softWarned: false,
-				turnWarned: false,
-				handoffRetryCount: 0,
 				lastHandoffPath: pending.handoffPath,
-				config: cloneConfig(pending.config),
 			};
-			syncToolPolicy(pi, state);
-			persistState(pi, state);
-			syncHudAndStatus(pi, ctx, state);
+			try {
+				syncToolPolicy(pi, state);
+				persistState(pi, state);
+				writeChainMeta(handoffRoot, chainId, {
+					...previous, status: "active", chainIndex: state.chainIndex,
+					activeSessionId: sessionId, updatedAt: new Date().toISOString(),
+				});
+				syncHudAndStatus(pi, ctx, state);
+				pending.rollback = rollback;
+			} catch (error) {
+				rollback();
+				throw error;
+			}
 			cleanupExpiredChains(pending.handoffRoot, state.config.retentionDays);
 			return;
 		}
@@ -513,18 +518,6 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 	pi.on("session_tree", (_event, ctx) => {
 		lastCwd = ctx.cwd;
 		pendingHandoffPrompt = false;
-		const prevEnabled = state.enabled;
-		const prevChainId = state.chainId;
-		const prevRoot = state.handoffRoot;
-
-		const baseConfig = loadBaseConfig();
-		const restored = restoreState(ctx.sessionManager.getBranch(), baseConfig);
-		const nextChainId = restored?.enabled ? restored.chainId : undefined;
-
-		if (prevEnabled && prevChainId && prevRoot && prevChainId !== nextChainId) {
-			releaseChainLock(prevRoot, prevChainId);
-		}
-
 		restoreFromBranch(ctx, "tree");
 	});
 
@@ -591,6 +584,8 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 	pi.on("turn_end", async (event, ctx) => {
 		if (!state.enabled || state.phase !== "running" || event.outcome !== "completed") return;
 
+		if (event.messageEntryId && event.messageEntryId === state.lastCountedEntryId) return;
+		state.lastCountedEntryId = event.messageEntryId;
 		state.turnCount += 1;
 		const tokens = safeContextTokens(ctx);
 		const outcome = evaluateThresholds(state, tokens);
@@ -802,7 +797,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 		clearLonewolfHudState(sessionId, pi.events);
 		try { ctx.ui.setStatus("lonewolf", undefined); } catch { /* Best-effort UI cleanup. */ }
 
-		if (state.chainId && state.handoffRoot) {
+		if (state.enabled && state.chainId && state.handoffRoot) {
 			const shouldRelease =
 				event.reason === "quit" ||
 				(event.reason !== "reload" && switchingChainId !== state.chainId);
@@ -810,6 +805,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 				releaseChainLock(state.handoffRoot, state.chainId);
 			}
 		}
+		switchingChainId = undefined;
 	});
 
 	// --- write_handoff tool ---
@@ -1032,7 +1028,8 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 							updateChainMeta(state.handoffRoot, state.chainId, (current) => ({
 								status: current?.status ?? "active",
 								...(current?.handoffPath ? { handoffPath: current.handoffPath } : {}),
-								chainIndex: current?.chainIndex ?? state.chainIndex,
+								chainIndex: state.chainIndex,
+								activeSessionId: safeSessionId(ctx),
 								...(current?.nextSessionFocus ? { nextSessionFocus: current.nextSessionFocus } : {}),
 								config: cloneConfig(state.config),
 								updatedAt: new Date().toISOString(),
@@ -1140,6 +1137,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 
 					const meta: ChainMeta = {
 						status: "active",
+						activeSessionId: sessionId,
 						chainIndex: 1,
 						config: cloneConfig(effectiveConfig),
 						updatedAt: new Date().toISOString(),
@@ -1231,6 +1229,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 						};
 						writeChainMeta(handoffRoot, chainId, {
 							status: "active",
+							activeSessionId: safeSessionId(ctx),
 							chainIndex: 1,
 							config: cloneConfig(config),
 							updatedAt: new Date().toISOString(),
@@ -1250,24 +1249,11 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 					}
 					const chainId = state.chainId;
 					const handoffRoot = state.handoffRoot ?? getHandoffRoot(ctx.cwd);
-					const meta = chainId ? readChainMeta(handoffRoot, chainId) : undefined;
-					const handoffPath = state.lastHandoffPath ?? meta?.handoffPath;
-					if (!chainId || !handoffPath) {
+					if (!chainId || state.phase !== "handoff_ready") {
 						safeNotify(ctx, COMMAND_TEXT.noActiveHandoff(chainId), "warning");
 						return;
 					}
-					if (!existsSync(handoffPath)) {
-						safeNotify(ctx, COMMAND_TEXT.handoffFileMissing(handoffPath), "error");
-						return;
-					}
-					const nextChainIndex = Math.max(state.chainIndex, meta?.chainIndex ?? 0) + 1;
-					await switchToHandoffSession(ctx, {
-						chainId,
-						handoffRoot,
-						nextChainIndex,
-						handoffPath,
-						config: state.config,
-					});
+					await switchToHandoffSession(ctx, handoffRoot, chainId);
 					return;
 				}
 
@@ -1276,7 +1262,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 						await ctx.waitForIdle();
 					}
 					const handoffRoot = getHandoffRoot(ctx.cwd);
-					let chosen: { chainId: string; meta: ChainMeta } | undefined;
+					let chosen: string;
 
 					if (rest) {
 						if (!validateChainId(rest)) {
@@ -1295,11 +1281,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 							safeNotify(ctx, COMMAND_TEXT.pendingChainNotFound(rest), "warning");
 							return;
 						}
-						if (!existsSync(meta.handoffPath)) {
-							safeNotify(ctx, COMMAND_TEXT.handoffFileMissing(meta.handoffPath), "error");
-							return;
-						}
-						chosen = { chainId: rest, meta };
+						chosen = rest;
 					} else {
 						const pending = listPendingChains(handoffRoot);
 						if (pending.length === 0) {
@@ -1307,7 +1289,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 							return;
 						}
 						if (pending.length === 1) {
-							chosen = pending[0];
+							chosen = pending[0].chainId;
 						} else if (ctx.hasUI && ctx.mode === "tui") {
 							const options = pending.map(
 								(item) =>
@@ -1316,8 +1298,8 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 							const picked = await ctx.ui.select(COMMAND_TEXT.selectPendingTitle, options);
 							if (!picked) return;
 							const idx = options.indexOf(picked);
-							chosen = idx >= 0 ? pending[idx] : undefined;
-							if (!chosen) return;
+							if (idx < 0) return;
+							chosen = pending[idx].chainId;
 						} else {
 							safeNotify(
 								ctx,
@@ -1328,24 +1310,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 						}
 					}
 
-					const lockResult = acquireChainLock(handoffRoot, chosen.chainId, safeSessionId(ctx));
-					if (!lockResult.ok) {
-						safeNotify(ctx, COMMAND_TEXT.lockBusy(chosen.chainId, lockResult.ownerPid), "error");
-						return;
-					}
-
-					// Release previous chain lock if switching to a different chain.
-					if (state.chainId && state.handoffRoot && state.chainId !== chosen.chainId) {
-						releaseChainLock(state.handoffRoot, state.chainId);
-					}
-
-					await switchToHandoffSession(ctx, {
-						chainId: chosen.chainId,
-						handoffRoot,
-						nextChainIndex: chosen.meta.chainIndex + 1,
-						handoffPath: chosen.meta.handoffPath!,
-						config: chosen.meta.config,
-					});
+					await switchToHandoffSession(ctx, handoffRoot, chosen);
 					return;
 				}
 

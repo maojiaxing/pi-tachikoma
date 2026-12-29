@@ -114,7 +114,7 @@ $TMPDIR/pi-lonewolf/<repoHash>/
 └── chains/
     ├── .tachikoma-lock.sqlite          # withFileLock() 仓库级短事务锁（锚定 chains/.meta-lock，不进入单链子目录）
     ├── fix-auth-a1b2/                  # 任务链 A（独立 chainId）
-    │   ├── meta.json                   # { status, handoffPath, chainIndex, nextSessionFocus, config, updatedAt }
+    │   ├── meta.json                   # { status, activeSessionId?, handoffPath, chainIndex, nextSessionFocus, config, updatedAt }
     │   ├── active.lock                 # 原子占用锁（flag: "wx"），记录 { pid, chainId, sessionId, acquiredAt }
     │   ├── handoff-003.md              # 根目录仅保留当前唯一活跃交接单
     │   └── archive/                    # 历史归档（滚动清理仅扫描此目录）
@@ -185,23 +185,27 @@ $TMPDIR/pi-lonewolf/<repoHash>/
 | **`agent_settled`** | 取代原设计的 `agent_end` + `setTimeout`（Pi 1.6+ 在所有自动重试/压缩/队列检查彻底结束后才触发 `agent_settled`，彻底消除队列竞态）：<br>1. 若 `event.aborted === true`（用户按 `Esc` 中断）：**不自动重试也不自动切会话**；若处于 `handoff_required` 或 `handoff_ready`，弹出英文提示告知用户可运行 `/lonewolf handoff`、`/lonewolf next` 或 `/lonewolf off`。<br>2. 若 `phase === "handoff_required"`：<br>   - 若 `pendingHandoffPrompt` 为 `true`（来自 `turn_end` 末轮或 `session_before_compact`），清标记并发送 `buildHandoffUserPrompt(...)`；<br>   - 否则模型未调用 `write_handoff` 即自然结束：若 `handoffRetryCount < config.maxHandoffRetries`（默认 `2`），递增 `handoffRetryCount` 并发送 `HANDOFF_RETRY_PROMPT`；若已达上限则停止自动重试并通知用户手动干预（防止网络/配额异常导致死循环）。<br>3. 若 `phase === "handoff_ready"`：<br>   - 检查 `chainIndex >= config.maxChains` 熔断：超限则通知并回到 `idle`（恢复 `withdrawnTools`，`meta.json` 保持 `pending` 以便后续手动 `/lonewolf resume`）；<br>   - 未超限且 `config.autoSwitch === true`：直接调用 `pi.sendUserMessage("/lonewolf next", { expandPromptTemplates: true })`；<br>   - `config.autoSwitch === false`：TUI 模式调用 `ctx.ui.setEditorText("/lonewolf next")` 并通知按回车确认，非 TUI 模式仅通知运行 `/lonewolf next`。 |
 | **`session_shutdown`** | 清理当前会话的 HUD 快照与 `setStatus`；**仅在 `event.reason === "quit"`，或非本链交接切换（`switchingChainId !== state.chainId` 且 `event.reason !== "reload"`）时**调用 `releaseChainLock()` 释放 `active.lock`。 |
 
+**快照与轮次恢复**：启动、`/reload`、Pi 原生 `/resume` 和 `/tree` 均使用当前分支最新快照的配置和阶段。仅计数缺失或无效时，向前寻找同一 `chainId`、`chainIndex` 和连续启用区间内的有效计数（包括 0）。从最后已计数的 `lastCountedEntryId` 之后补算运行阶段的 `stop`、`length`、`toolUse` 助手消息；旧版快照以快照位置为界。交接阶段及中断、报错和未完成消息不计入。恢复本身不追加计数快照。
+
+**恢复激活条件**：锁冲突只在内存中停用，不写入 `idle`；锁释放后可通过 `/reload` 重试。已完成、已被新链段接替或归属其他会话的快照不自动激活。旧版本 `active` 元数据缺少归属或链序号落后时，仅在成功认领后补全。`handoff_ready` 仅在元数据仍为 `pending` 且对应交接文件存在时恢复。
+
 ### 5.2 跨会话接力流（`switchToHandoffSession`）
 
 鉴于 `@earendil-works/pi-coding-agent` 在 `ctx.newSession()` 中会先销毁旧会话（使旧 `pi` / `ctx` 失效）并加载新扩展实例，再依次运行新实例的 `session_start` 与 `withSession(replacementCtx)`，接力流严格按以下 4 步闭环执行：
 
-1. **校验与准备**：读取目标 `handoff-NNN.md` 原文、记录 `parentSession = ctx.sessionManager.getSessionFile()`（`--no-session` 内存会话时为 `undefined`）及当前 `model` / `thinkingLevel`；在 `withFileLock`（`chains/.meta-lock`）内将 `meta.json` 的 `status` 原子更新为 `"active"`。
+1. **校验与准备**：读取目标 `handoff-NNN.md` 原文、记录 `parentSession = ctx.sessionManager.getSessionFile()`（`--no-session` 内存会话时为 `undefined`）及当前 `model` / `thinkingLevel`；在目标锁保护下复核 `pending` 和交接文件，保留原链锁直到原会话实际关闭。
 2. **设置跨重载接力槽（`try / finally` 保护）**：
-   - 将 `switchingChainId = chainId` 标记写入模块级状态，阻止旧会话 `session_shutdown (reason: "new")` 释放 `active.lock`；
+   - 同链接力时设置 `switchingChainId = chainId`，阻止旧会话 `session_shutdown (reason: "new")` 释放 `active.lock`；
    - 将 `{ chainId, handoffRoot, nextChainIndex, handoffPath, config, model, thinkingLevel }` 写入 `globalThis[Symbol.for("pi-tachikoma:pending-lonewolf-handoff")]`；
    - 外层 `try / finally` 保证 `ctx.newSession()` 无论成功、取消还是抛错，在返回后**无条件复位 `switchingChainId = undefined`**，并在快照未被消费时清理 `PENDING_HANDOFF_KEY`（参考 [src/commands/aliases.ts](file:///root/workspace/pi-tachikoma/src/commands/aliases.ts#L39-L47)）。
 3. **调用 `ctx.newSession({ parentSession, withSession })`**：
    - Pi 先销毁旧会话，再加载**新扩展实例**并触发其 `session_start (reason: "new")`；
-   - **新扩展实例**在 `session_start` 中消费 `pending-lonewolf-handoff`，恢复 `model`/`thinkingLevel`，初始化新 `state`（保留 `handoffRoot`），通过**新实例自己的 `pi.appendEntry`** 写入 `pi-tachikoma:lonewolf-state`，增量同步工具集并刷新 HUD。
+   - **新扩展实例**在 `session_start` 中消费 `pending-lonewolf-handoff`，恢复 `model`/`thinkingLevel`，初始化新 `state`（保留 `handoffRoot`），确认锁归属，使用**新实例自己的 `pi.appendEntry`** 写入从第 0 轮开始的 `pi-tachikoma:lonewolf-state`，原子更新 `meta.json` 的 `status: "active"`、`chainIndex` 和 `activeSessionId`，同步工具集并刷新 HUD。
 4. **在 `withSession(replacementCtx)` 启动新会话循环（含失败兜底）**：
    - 仅使用传入的 **`replacementCtx`**（绝不调用旧闭包的 `pi` 或旧 `ctx`）；
    - 通过 `buildKickoffPrompt(chainId, nextChainIndex, handoffPath, content)` 组装续接 Prompt（内联正文上限 **24KB**，超出时截断正文并提示使用 `read` 查看磁盘上的 `handoffPath`）；
-   - 用 `try / catch` 包裹 `await replacementCtx.sendUserMessage(kickoffPrompt)`：若因鉴权失效/无模型/预检报错抛出异常，在 `catch` 中将 `meta.json` 状态回退为 `"pending"`，并通过 `replacementCtx.ui.notify(..., "error")` 输出英文错误与交接单路径，引导用户修复后重试或运行 `/lonewolf next`（保留新会话便于排查）。
-   - 若 `newSession` 返回 `{ cancelled: true }`，恢复 `meta.json` 状态为 `"pending"` 并通知用户取消（`switchingChainId` 与接力槽由 `finally` 统一清理）。
+   - 用 `try / catch` 包裹 `await replacementCtx.sendUserMessage(kickoffPrompt)`：若因鉴权失效/无模型/预检报错抛出异常，由新实例回滚至原 `pending` 元数据、释放目标锁并停用新链段，提示修复后运行 `/lonewolf resume`。
+   - 若 `newSession` 返回 `{ cancelled: true }`，保留原会话的锁和目标 `pending` 状态，仅释放本次切换新获取的锁并通知用户取消（`switchingChainId` 与接力槽由 `finally` 统一清理）。
 
 ---
 
@@ -217,7 +221,7 @@ $TMPDIR/pi-lonewolf/<repoHash>/
 | **`/lonewolf off`** | 无 | 关闭独狼模式；将当前链 `meta.json` 置为 `completed`（若存在）；释放 `active.lock`；移除 `write_handoff` 并**仅恢复 `state.withdrawnTools` 中仍在 `getAllTools()` 内的工具**；重置为 `idle` 并清除 HUD 与 `setStatus`。 |
 | **`/lonewolf status`** | 无 | 输出英文状态摘要（阶段、`chainId`、`Chain #`、`turnCount/maxTurns`、`minHandoffTokens`、`tokens/maxTokens`、`autoSwitch`、`lastHandoffPath`）。 |
 | **`/lonewolf handoff`** | `[focus]` | 手动进入 `handoff_required`（未启用时自动创建 `chainId`、记录 `handoffRoot` 并加锁），激活 `write_handoff` 并模拟用户输入发起英文交接指令（空闲时直接发送，流式态 `!ctx.isIdle()` 传 `{ deliverAs: "steer" }` 立即插队转向）；可选 `focus` 按原样传入用于裁剪上下文。 |
-| **`/lonewolf next`** | 无 | 若 `!ctx.isIdle()` 先 `await ctx.waitForIdle()` 等待当前流自然结束（参照 [src/agents/tools/worktree.ts](file:///root/workspace/pi-tachikoma/src/agents/tools/worktree.ts#L100)）；校验当前链最新交接单存在后，调用 `switchToHandoffSession()` 创建关联 `parentSession` 的新会话并继续任务。 |
+| **`/lonewolf next`** | 无 | 若 `!ctx.isIdle()` 先 `await ctx.waitForIdle()` 等待当前流自然结束（参照 [src/agents/tools/worktree.ts](file:///root/workspace/pi-tachikoma/src/agents/tools/worktree.ts#L100)）；仅在 `handoff_ready` 且当前链最新交接单仍为 `pending` 时，调用 `switchToHandoffSession()` 创建关联 `parentSession` 的新会话并继续任务。 |
 | **`/lonewolf resume`** | `[chainId]` | 若 `!ctx.isIdle()` 先 `await ctx.waitForIdle()`；显式传参时严格校验 `chainId` 格式防路径穿越；无参则扫描当前仓库未加锁的 `pending` 链，多条时在 TUI 中通过 `ctx.ui.select()` 弹窗选择（非 TUI 则列出 `chainId` 提示显式传参）；原子加锁后切入新会话接力。 |
 | **`/lonewolf clean`** | `[--all]` | 默认清理所有非 `pending`、无存活锁的历史 `archive/` 文件；加 `--all` 时额外清空所有未加锁的任务链目录（保留存活进程加锁的链，跳过 `.tachikoma-lock.sqlite`）。 |
 
@@ -450,6 +454,7 @@ export interface LonewolfState {
 	handoffRoot?: string;           // 链创建时锁定的仓库根路径（$TMPDIR/pi-lonewolf/<repoHash>），免疫中途 /enter-worktree 切换 cwd
 	withdrawnTools?: string[];      // 仅记录被独狼模式从 activeTools 实际撤回的工具名，关闭时精确还原
 	turnCount: number;
+	lastCountedEntryId?: string;   // 本链段最后已计数的 assistant 消息 ID
 	chainIndex: number;
 	softWarned: boolean;            // 当前链是否已发过上下文软预警
 	turnWarned: boolean;            // 当前链是否已发过轮次软提醒（未满 120k）

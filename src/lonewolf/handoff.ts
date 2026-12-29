@@ -10,6 +10,7 @@ import {
 	getChainDir,
 	hasLiveChainLock,
 	listAllChainDirs,
+	readChainLock,
 	readChainMeta,
 	releaseChainLock,
 	writeChainMeta,
@@ -218,6 +219,7 @@ export function commitHandoff(input: CommitHandoffInput): CommitHandoffResult {
 	// Step 3: Atomically update meta.json (and release lock if completed).
 	const meta: ChainMeta = {
 		status: input.isTaskComplete ? "completed" : "pending",
+		activeSessionId: readChainLock(input.handoffRoot, input.chainId)?.sessionId,
 		handoffPath: newHandoffPath,
 		chainIndex: input.chainIndex,
 		nextSessionFocus: redactedFocus,

@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { writeFileAtomic } from "../shared/atomic-file.ts";
 import { withFileLock } from "../shared/file-lock.ts";
-import type { LonewolfConfig } from "./state.ts";
+import type { LonewolfConfig, LonewolfState } from "./state.ts";
 
 export const CHAIN_ID_REGEX = /^[a-z0-9][a-z0-9-]{0,63}$/;
 export const ACTIVE_LOCK_FILENAME = "active.lock";
@@ -25,6 +25,7 @@ export interface ChainLockPayload {
 
 export interface ChainMeta {
 	status: ChainStatus;
+	activeSessionId?: string;
 	handoffPath?: string;
 	chainIndex: number;
 	nextSessionFocus?: string;
@@ -174,6 +175,44 @@ export function acquireChainLock(
 
 	const owner = readChainLock(handoffRoot, chainId);
 	return { ok: false, ownerPid: owner?.pid ?? 0 };
+}
+
+/** A restore may re-enter its own lock, but only a new handoff may transfer it to another session. */
+export function claimRestoredChain(
+	root: string,
+	sessionId: string,
+	state: LonewolfState,
+): AcquireLockResult | { ok: false; stale: true } {
+	const { chainId, chainIndex, phase, lastHandoffPath } = state;
+	if (!chainId || !validateChainId(chainId)) return { ok: false, stale: true };
+	const lock = readChainLock(root, chainId);
+	if (lock?.pid === process.pid && lock.sessionId !== sessionId) return { ok: false, stale: true };
+	const result = acquireChainLock(root, chainId, sessionId);
+	if (!result.ok) return result;
+
+	// Validate after taking the lock: a concurrent handoff may have advanced the chain.
+	const meta = readChainMeta(root, chainId);
+	const ready = phase === "handoff_ready";
+	if (
+		meta?.status === "completed" ||
+		(meta && meta.chainIndex > chainIndex) ||
+		(meta?.activeSessionId && meta.activeSessionId !== sessionId) ||
+		ready !== (meta?.status === "pending") ||
+		(ready && (!lastHandoffPath || meta?.handoffPath !== lastHandoffPath || !existsSync(lastHandoffPath)))
+	) {
+		releaseChainLock(root, chainId);
+		return { ok: false, stale: true };
+	}
+	// Older handoffs left active metadata at the previous segment until the next handoff.
+	if (meta?.status === "active" && sessionId && (!meta.activeSessionId || meta.chainIndex < chainIndex)) {
+		try {
+			writeChainMeta(root, chainId, { ...meta, activeSessionId: sessionId, chainIndex, updatedAt: new Date().toISOString() });
+		} catch (error) {
+			releaseChainLock(root, chainId);
+			throw error;
+		}
+	}
+	return result;
 }
 
 export function releaseChainLock(

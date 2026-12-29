@@ -7,6 +7,7 @@ import { test } from "node:test";
 import {
 	acquireChainLock,
 	ACTIVE_LOCK_FILENAME,
+	claimRestoredChain,
 	generateChainId,
 	getChainDir,
 	getChainsDir,
@@ -21,7 +22,7 @@ import {
 	validateChainId,
 	writeChainMeta,
 } from "../../src/lonewolf/lock.ts";
-import { DEFAULT_CONFIG } from "../../src/lonewolf/state.ts";
+import { createIdleState, DEFAULT_CONFIG } from "../../src/lonewolf/state.ts";
 
 function makeTempRoot(t: { after: (fn: () => void) => void }): string {
 	const dir = mkdtempSync(join(tmpdir(), "pi-lonewolf-lock-test-"));
@@ -85,6 +86,21 @@ test("O_EXCL lock prevents duplicate claim by live PID, allows re-entry by same 
 
 	// Owner releases lock cleanly
 	assert.equal(releaseChainLock(root, chainId, process.pid), true);
+	assert.equal(readChainLock(root, chainId), undefined);
+});
+
+test("only a current active session can upgrade legacy chain metadata", (t) => {
+	const root = makeTempRoot(t);
+	const chainId = "legacy-1111";
+	const state = { ...createIdleState(), enabled: true, phase: "running" as const, chainId, chainIndex: 2 };
+	writeChainMeta(root, chainId, { status: "active", chainIndex: 1, config: DEFAULT_CONFIG, updatedAt: new Date().toISOString() });
+	assert.ok(claimRestoredChain(root, "current", state).ok);
+	assert.equal(readChainMeta(root, chainId)?.chainIndex, 2);
+	assert.equal(readChainMeta(root, chainId)?.activeSessionId, "current");
+	releaseChainLock(root, chainId);
+	assert.equal(claimRestoredChain(root, "current", { ...state, chainIndex: 1 }).ok, false);
+	updateChainMeta(root, chainId, meta => meta && { ...meta, status: "completed" });
+	assert.equal(claimRestoredChain(root, "current", state).ok, false);
 	assert.equal(readChainLock(root, chainId), undefined);
 });
 
