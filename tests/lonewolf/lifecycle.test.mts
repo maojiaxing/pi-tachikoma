@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import lonewolfExtension from "../../extensions/lonewolf.ts";
@@ -12,6 +13,7 @@ import { LONEWOLF_STATE_ENTRY_TYPE, WRITE_HANDOFF_TOOL_NAME } from "../../src/lo
 import { clearBackgroundActivity, setBackgroundAgentCount } from "../../src/shared/background-activity.ts";
 import { runInChildSessionContext } from "../../src/shared/child-session-context.ts";
 import { clearLonewolfHudState, getLonewolfHudState } from "../../src/shared/lonewolf-hud.ts";
+import { createTestHarness } from "../support/harness.mts";
 
 interface MockEnv {
 	pi: ExtensionAPI;
@@ -332,7 +334,7 @@ test("session_before_compact handles manual, threshold, and overflow correctly",
 	});
 	assert.equal(manualRes, undefined);
 
-	// threshold compaction cancels and queues handoff prompt for agent_settled
+	// threshold compaction while idle cancels and queues handoff prompt for agent_settled
 	const threshRes = await env.emit("session_before_compact", {
 		type: "session_before_compact",
 		reason: "threshold",
@@ -341,8 +343,33 @@ test("session_before_compact handles manual, threshold, and overflow correctly",
 	});
 	assert.deepEqual(threshRes, { cancel: true });
 	assert.equal(getLonewolfHudState(env.sessionId)?.phase, "handoff_required");
+
+	// Repeated threshold compaction during handoff_required must still be cancelled
+	const repeatThreshRes = await env.emit("session_before_compact", {
+		type: "session_before_compact",
+		reason: "threshold",
+		branchEntries: [],
+		signal: new AbortController().signal,
+	});
+	assert.deepEqual(repeatThreshRes, { cancel: true });
+
 	await env.emit("agent_settled", { type: "agent_settled", aborted: false });
 	assert.equal(env.sentUserMessages.length, 1);
+
+	// Streaming threshold compaction immediately steers with user handoff message
+	await env.runCommand("off");
+	await env.runCommand("on compact-stream-test");
+	env.idle = false;
+	const streamThreshRes = await env.emit("session_before_compact", {
+		type: "session_before_compact",
+		reason: "threshold",
+		branchEntries: [],
+		signal: new AbortController().signal,
+	});
+	assert.deepEqual(streamThreshRes, { cancel: true });
+	assert.equal(env.sentUserMessages.length, 2);
+	assert.deepEqual(env.sentUserMessages[1].options, { deliverAs: "steer" });
+	env.idle = true;
 
 	// Reset and test overflow emergency handoff
 	await env.runCommand("off");
@@ -524,4 +551,180 @@ test("fork resets lonewolf to idle, session_tree restores branch state, and in-p
 	assert.equal(getLonewolfHudState(env.sessionId), undefined);
 	assert.equal(readChainLock(root, chainId), undefined);
 	assert.ok(existsSync(join(root, "chains")));
+});
+
+test("real Pi SDK delivers handoff user message on the immediate next turn for mid-run compaction threshold and async input hooks", async (t) => {
+	const harness = createTestHarness();
+	const prevAgentDir = process.env.PI_CODING_AGENT_DIR;
+	const prevOffline = process.env.PI_OFFLINE;
+	t.after(() => {
+		if (prevAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = prevAgentDir;
+		if (prevOffline === undefined) delete process.env.PI_OFFLINE;
+		else process.env.PI_OFFLINE = prevOffline;
+		rmSync(getHandoffRoot(harness.directory), { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+		harness.dispose();
+	});
+
+	process.env.PI_CODING_AGENT_DIR = join(harness.directory, "agent");
+	process.env.PI_OFFLINE = "1";
+	const sdk: typeof import("@earendil-works/pi-coding-agent") = await import(harness.moduleUrl("@earendil-works/pi-coding-agent"));
+	const ai: typeof import("@earendil-works/pi-ai") = await import(harness.moduleUrl("@earendil-works/pi-ai"));
+
+	let turnIdx = 0;
+	const seenLastUsers: string[] = [];
+	const settingsManager = sdk.SettingsManager.inMemory({
+		compaction: { enabled: true, reserveTokens: 5000, keepRecentTokens: 10 },
+		retry: { enabled: false },
+		cacheWarming: "off",
+		defaultProjectTrust: "never",
+	});
+	const lonewolfEntry = harness.copyExtension("lonewolf.ts", "lonewolf.ts");
+	const services = await sdk.createAgentSessionServices({
+		cwd: harness.directory,
+		agentDir: process.env.PI_CODING_AGENT_DIR,
+		settingsManager,
+		resourceLoaderOptions: {
+			additionalExtensionPaths: [fileURLToPath(lonewolfEntry)],
+			noExtensions: true,
+			noSkills: true,
+			noPromptTemplates: true,
+			noThemes: true,
+			noContextFiles: true,
+			extensionFactories: [
+				(api) => {
+					// Simulate an async input handler to ensure steer queuing never races getSteeringMessages().
+					api.on("input", async () => {
+						await new Promise((resolve) => setTimeout(resolve, 5));
+						return { action: "continue" };
+					});
+					api.registerProvider("lw-sdk-test", {
+						apiKey: "disposable",
+						api: "openai-completions",
+						baseUrl: "https://example.invalid",
+						models: [
+							{
+								id: "m",
+								name: "m",
+								reasoning: false,
+								input: ["text"],
+								cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+								contextWindow: 20_000,
+								maxTokens: 512,
+							},
+						],
+						streamSimple(model, context) {
+							turnIdx++;
+							const userTexts = context.messages
+								.filter((m) => m.role === "user")
+								.map((m) => (typeof m.content === "string" ? m.content : m.content.map((p) => (p.type === "text" ? p.text : "")).join("")));
+							seenLastUsers.push(userTexts.at(-1) ?? "");
+							const stream = ai.createAssistantMessageEventStream();
+							if (turnIdx === 1) {
+								stream.push({
+									type: "done",
+									reason: "stop",
+									message: {
+										role: "assistant",
+										api: model.api,
+										provider: model.provider,
+										model: model.id,
+										content: [{ type: "text", text: "A".repeat(200) }],
+										stopReason: "stop",
+										timestamp: Date.now(),
+										usage: { input: 5000, output: 50, cacheRead: 0, cacheWrite: 0, totalTokens: 5050, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+									},
+								});
+							} else if (turnIdx === 2) {
+								// 16050 > 15000 compaction threshold, < 20000 maxTokens: triggers mid-run session_before_compact
+								stream.push({
+									type: "done",
+									reason: "toolUse",
+									message: {
+										role: "assistant",
+										api: model.api,
+										provider: model.provider,
+										model: model.id,
+										content: [{ type: "toolCall", id: "tc-1", name: "ls", arguments: {} }],
+										stopReason: "toolUse",
+										timestamp: Date.now(),
+										usage: { input: 16000, output: 50, cacheRead: 0, cacheWrite: 0, totalTokens: 16050, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+									},
+								});
+							} else if (turnIdx === 3) {
+								// Model calls write_handoff immediately upon seeing the steered handoff user message
+								stream.push({
+									type: "done",
+									reason: "toolUse",
+									message: {
+										role: "assistant",
+										api: model.api,
+										provider: model.provider,
+										model: model.id,
+										content: [
+											{
+												type: "toolCall",
+												id: "tc-handoff",
+												name: WRITE_HANDOFF_TOOL_NAME,
+												arguments: {
+													nextSessionFocus: "Continue cleanly",
+													verifiedState: ["Turn 2 completed"],
+													uncertaintiesAndBlockers: [],
+													rejectedAlternatives: [],
+													artifactRefs: ["README.md"],
+													nextActions: ["Verify next turn"],
+													isTaskComplete: false,
+												},
+											},
+										],
+										stopReason: "toolUse",
+										timestamp: Date.now(),
+										usage: { input: 16200, output: 80, cacheRead: 0, cacheWrite: 0, totalTokens: 16280, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+									},
+								});
+							} else {
+								stream.push({
+									type: "done",
+									reason: "stop",
+									message: {
+										role: "assistant",
+										api: model.api,
+										provider: model.provider,
+										model: model.id,
+										content: [{ type: "text", text: "HANDOFF_SAVED" }],
+										stopReason: "stop",
+										timestamp: Date.now(),
+										usage: { input: 16300, output: 20, cacheRead: 0, cacheWrite: 0, totalTokens: 16320, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+									},
+								});
+							}
+							return stream;
+						},
+					});
+				},
+			],
+		},
+	});
+
+	const { session } = await sdk.createAgentSessionFromServices({
+		services,
+		sessionManager: sdk.SessionManager.inMemory(harness.directory),
+	});
+	t.after(() => session.dispose());
+	const errors: unknown[] = [];
+	await session.bindExtensions({
+		mode: "print",
+		onError: (err) => errors.push(err),
+	});
+
+	await session.prompt("/lonewolf on --max-tokens 20000 --auto-switch off");
+	await session.prompt("turn 1 " + "x".repeat(200));
+	await session.waitForIdle();
+	await session.prompt("turn 2 " + "y".repeat(200));
+	await session.waitForIdle();
+
+	assert.deepEqual(errors, []);
+	assert.equal(seenLastUsers.length, 4, "no extra compaction LLM calls should occur");
+	assert.match(seenLastUsers[2], /^\[LONEWOLF HANDOFF TRIGGERED\]/, "turn 3 must immediately receive the steered user handoff message");
+	assert.equal(seenLastUsers.some((text) => text.startsWith("<conversation>")), false, "threshold compaction must stay cancelled during handoff_required");
 });

@@ -268,8 +268,25 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 		syncHudAndStatus(pi, ctx, state);
 	};
 
-	const deliverHandoffPrompt = (reason: string, focus: string | undefined, steer: boolean): void => {
+	const deliverHandoffPrompt = async (
+		ctx: ExtensionContext,
+		reason: string,
+		focus: string | undefined,
+		steer: boolean,
+	): Promise<void> => {
+		const hadPending = ctx.hasPendingMessages();
 		pi.sendUserMessage(buildHandoffUserPrompt(reason, focus), steer ? { deliverAs: "steer" } : undefined);
+		if (!steer) return;
+		// pi.sendUserMessage() is fire-and-forget async (awaits input hooks before _queueSteer).
+		// Wait briefly so agent.steer() enqueues before turn_end / session_before_compact returns.
+		if (!hadPending) {
+			const deadline = Date.now() + 50;
+			while (!ctx.hasPendingMessages() && Date.now() < deadline) {
+				await new Promise((resolve) => setTimeout(resolve, 1));
+			}
+		} else {
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		}
 	};
 
 	const resetToIdle = (ctx: ExtensionContext, baseConfig: LonewolfConfig, keepLastPath?: string): void => {
@@ -571,7 +588,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 		}
 	});
 
-	pi.on("turn_end", (event, ctx) => {
+	pi.on("turn_end", async (event, ctx) => {
 		if (!state.enabled || state.phase !== "running" || event.outcome !== "completed") return;
 
 		state.turnCount += 1;
@@ -596,7 +613,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 				ctx.hasPendingMessages();
 			if (loopWillContinue) {
 				pendingHandoffPrompt = false;
-				deliverHandoffPrompt(reason, undefined, true);
+				await deliverHandoffPrompt(ctx, reason, undefined, true);
 			} else {
 				pendingHandoffPrompt = true;
 			}
@@ -636,16 +653,57 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 	});
 
 	pi.on("session_before_compact", async (event, ctx) => {
-		if (!state.enabled || state.phase !== "running") return;
+		if (!state.enabled || state.phase === "idle") return;
 
 		if (event.reason === "manual") {
 			return;
 		}
 
+		// Once in handoff_required or handoff_ready, never let threshold compaction wipe context before handoff completes.
+		if (state.phase === "handoff_ready") {
+			return { cancel: true };
+		}
+
+		if (state.phase === "handoff_required") {
+			if (event.reason === "threshold") {
+				return { cancel: true };
+			}
+			if (event.reason === "overflow") {
+				if (!state.chainId) state.chainId = generateChainId();
+				const root = state.handoffRoot ?? getHandoffRoot(ctx.cwd);
+				state.handoffRoot = root;
+				const result = await buildEmergencyOverflowHandoff(
+					pi,
+					ctx,
+					state,
+					root,
+					event.branchEntries,
+					event.signal,
+				);
+				state.phase = "handoff_ready";
+				state.lastHandoffPath = result.handoffPath;
+				state.triggerReason = LIFECYCLE_TEXT.overflowEmergencyReason;
+				pendingHandoffPrompt = false;
+				syncToolPolicy(pi, state);
+				persistState(pi, state);
+				syncHudAndStatus(pi, ctx, state);
+				safeNotify(ctx, LIFECYCLE_TEXT.overflowEmergencyNotice(result.handoffPath), "warning");
+				return { cancel: true };
+			}
+			return;
+		}
+
 		if (event.reason === "threshold") {
 			enterHandoffRequired(ctx, LIFECYCLE_TEXT.compactInterceptReason);
-			pendingHandoffPrompt = true;
 			safeNotify(ctx, LIFECYCLE_TEXT.compactInterceptReason, "info");
+			if (!ctx.isIdle()) {
+				// Auto-compaction runs mid-run (_compactBeforeNextAssistantResponse / _prepareRun / _handlePostAgentRun).
+				// Steer immediately so the very next LLM call receives the user handoff prompt.
+				pendingHandoffPrompt = false;
+				await deliverHandoffPrompt(ctx, LIFECYCLE_TEXT.compactInterceptReason, undefined, true);
+			} else {
+				pendingHandoffPrompt = true;
+			}
 			return { cancel: true };
 		}
 
@@ -673,7 +731,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 		}
 	});
 
-	pi.on("agent_settled", (event, ctx) => {
+	pi.on("agent_settled", async (event, ctx) => {
 		if (!state.enabled || state.phase === "idle") return;
 
 		if (event.aborted) {
@@ -687,7 +745,8 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 		if (state.phase === "handoff_required") {
 			if (pendingHandoffPrompt) {
 				pendingHandoffPrompt = false;
-				deliverHandoffPrompt(
+				await deliverHandoffPrompt(
+					ctx,
 					state.triggerReason ?? LIFECYCLE_TEXT.manualHandoffReason(),
 					undefined,
 					false,
@@ -1007,7 +1066,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 											state.config.minHandoffTokens,
 										);
 							enterHandoffRequired(ctx, reason);
-							deliverHandoffPrompt(reason, undefined, !ctx.isIdle());
+							await deliverHandoffPrompt(ctx, reason, undefined, !ctx.isIdle());
 						} else if (outcome.kind === "soft_turn_warn" && !outcome.alreadyWarned) {
 							state.turnWarned = true;
 							persistState(pi, state);
@@ -1181,7 +1240,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 					enterHandoffRequired(ctx, reason);
 					pendingHandoffPrompt = false;
 					safeNotify(ctx, COMMAND_TEXT.manualHandoffTriggered(state.chainId!, focus), "info");
-					deliverHandoffPrompt(reason, focus, !ctx.isIdle());
+					await deliverHandoffPrompt(ctx, reason, focus, !ctx.isIdle());
 					return;
 				}
 
