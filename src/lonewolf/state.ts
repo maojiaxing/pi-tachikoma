@@ -44,7 +44,6 @@ export interface LonewolfConfig {
 	softWarnRatio: number;
 	maxTurns: number;
 	minHandoffTokens: number;
-	maxChains: number;
 	maxHandoffRetries: number;
 	autoSwitch: boolean;
 	keepLast: number;
@@ -61,7 +60,6 @@ export const DEFAULT_CONFIG: LonewolfConfig = {
 	softWarnRatio: 0.9,
 	maxTurns: 70,
 	minHandoffTokens: 140_000,
-	maxChains: 8,
 	maxHandoffRetries: 2,
 	autoSwitch: true,
 	keepLast: 5,
@@ -262,9 +260,6 @@ export function normalizeConfig(raw: unknown, fallback: LonewolfConfig): Lonewol
 		minHandoffTokens: typeof raw.minHandoffTokens === "number" && Number.isInteger(raw.minHandoffTokens) && raw.minHandoffTokens > 0
 			? raw.minHandoffTokens
 			: fallback.minHandoffTokens,
-		maxChains: typeof raw.maxChains === "number" && Number.isInteger(raw.maxChains) && raw.maxChains > 0
-			? raw.maxChains
-			: fallback.maxChains,
 		maxHandoffRetries: typeof raw.maxHandoffRetries === "number" && Number.isInteger(raw.maxHandoffRetries) && raw.maxHandoffRetries >= 0
 			? raw.maxHandoffRetries
 			: fallback.maxHandoffRetries,

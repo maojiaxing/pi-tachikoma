@@ -96,7 +96,6 @@ test("readLonewolfSettings merges env > tachikoma.lonewolf > defaults and append
 				softWarnRatio: 0.85,
 				maxTurns: 50,
 				minHandoffTokens: 90_000,
-				maxChains: 12,
 				maxHandoffRetries: 3,
 				autoSwitch: false,
 				keepLast: 9,
@@ -109,7 +108,6 @@ test("readLonewolfSettings merges env > tachikoma.lonewolf > defaults and append
 	const env = {
 		PI_TACHIKOMA_LONEWOLF_MAX_TOKENS: "100000",
 		PI_TACHIKOMA_LONEWOLF_MAX_TURNS: "40",
-		PI_TACHIKOMA_LONEWOLF_MAX_CHAINS: "6",
 		PI_TACHIKOMA_LONEWOLF_AUTO_SWITCH: "on",
 		PI_TACHIKOMA_LONEWOLF_DISALLOW_SUBAGENTS: "TRUE",
 	};
@@ -119,7 +117,6 @@ test("readLonewolfSettings merges env > tachikoma.lonewolf > defaults and append
 	assert.equal(config.maxTokens, 100_000);
 	assert.equal(config.maxTurns, 40);
 	assert.equal(config.minHandoffTokens, 90_000); // from settings, capped at maxTokens
-	assert.equal(config.maxChains, 6);
 	assert.equal(config.softWarnRatio, 0.85);
 	assert.equal(config.maxHandoffRetries, 3);
 	assert.equal(config.autoSwitch, true);

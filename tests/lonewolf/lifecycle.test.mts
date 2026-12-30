@@ -484,6 +484,35 @@ function replaceSession(from: MockEnv, to: MockEnv, unrelated?: MockEnv) {
 	};
 }
 
+test("unfinished handoffs continue past segment 8 and stop when the task is complete", async t => {
+	const cwd = makeWorkspace(t);
+	let env = createMockEnv(cwd);
+	registerLonewolf(env.pi);
+	await env.runCommand("on long-task --auto-switch on");
+	const chainId = getLonewolfHudState(env.sessionId)!.chainId;
+	for (let segment = 1; segment <= 9; segment++) {
+		assert.equal(getLonewolfHudState(env.sessionId)?.chainIndex, segment);
+		await env.runCommand("handoff");
+		await env.tools.get(WRITE_HANDOFF_TOOL_NAME).execute("call", {
+			nextSessionFocus: "Verify", verifiedState: [], uncertaintiesAndBlockers: [], rejectedAlternatives: [],
+			artifactRefs: [], nextActions: [], isTaskComplete: segment === 9,
+		}, undefined, undefined, env.ctx);
+		const sent = env.sentUserMessages.length;
+		await env.emit("agent_settled", { aborted: false });
+		if (segment === 9) {
+			assert.equal(env.sentUserMessages.length, sent);
+			assert.equal(readChainMeta(getHandoffRoot(cwd), chainId)?.status, "completed");
+			break;
+		}
+		assert.equal(env.sentUserMessages[sent]?.content, "/lonewolf next");
+		const next = createMockEnv(cwd);
+		registerLonewolf(next.pi);
+		env.newSessionBehavior = replaceSession(env, next);
+		await env.runCommand("next");
+		env = next;
+	}
+});
+
 test("/clear carries only active Lonewolf settings into an independent chain, unlike /new", async (t) => {
 	const cwd = makeWorkspace(t);
 	const root = getHandoffRoot(cwd);

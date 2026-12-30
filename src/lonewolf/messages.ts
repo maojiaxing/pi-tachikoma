@@ -260,8 +260,6 @@ export const LIFECYCLE_TEXT = {
 		`Lonewolf handoff paused after abort (phase: ${phase}). Run /lonewolf ${phase === "handoff_ready" ? "next" : "handoff"} or /lonewolf off to proceed.`,
 	handoffRetryExhausted: (maxRetries: number): string =>
 		`Lonewolf: model did not call write_handoff after ${maxRetries} retry attempt(s). Auto-retry stopped; run /lonewolf handoff or /lonewolf off.`,
-	maxChainsReached: (chainIndex: number, maxChains: number, chainId: string): string =>
-		`Lonewolf: reached maxChains limit (${chainIndex}/${maxChains}) on chain "${chainId}". Stopping auto-handoff; chain remains pending for manual /lonewolf resume.`,
 	taskCompleted: (chainId: string, chainIndex: number): string =>
 		`Lonewolf: task marked complete on chain "${chainId}" (Chain #${chainIndex}). Returning to idle.`,
 	semiAutoNextReady: (chainId: string, chainIndex: number, isTui: boolean): string =>

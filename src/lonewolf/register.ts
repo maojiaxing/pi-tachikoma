@@ -462,7 +462,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 			const pending: PendingHandoffSnapshot = {
 				chainId, handoffRoot, handoffPath: meta.handoffPath,
 				nextChainIndex: meta.chainIndex + 1,
-				config: cloneConfig(meta.config),
+				config: normalizeConfig(meta.config, loadBaseConfig()),
 				model: ctx.model,
 				thinkingLevel: safeGetThinkingLevel(pi),
 			};
@@ -575,7 +575,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 				syncToolPolicy(pi, state);
 				persistState(pi, state);
 				writeChainMeta(handoffRoot, chainId, {
-					...previous, status: "active", chainIndex: state.chainIndex,
+					...previous, status: "active", chainIndex: state.chainIndex, config: state.config,
 					activeSessionId: sessionId, updatedAt: new Date().toISOString(),
 				});
 				syncHudAndStatus(pi, ctx, state);
@@ -835,19 +835,6 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 		}
 
 		if (state.phase === "handoff_ready") {
-			if (state.chainIndex >= state.config.maxChains) {
-				const chainId = state.chainId ?? "";
-				const chainIndex = state.chainIndex;
-				const maxChains = state.config.maxChains;
-				const root = state.handoffRoot;
-				const lastPath = state.lastHandoffPath;
-				// Keep meta.json as "pending" so manual /lonewolf resume works, and release active.lock.
-				if (chainId && root) releaseChainLock(root, chainId);
-				resetToIdle(ctx, loadBaseConfig(), lastPath);
-				safeNotify(ctx, LIFECYCLE_TEXT.maxChainsReached(chainIndex, maxChains, chainId), "warning");
-				return;
-			}
-
 			if (state.config.autoSwitch) {
 				deferHandoff("/lonewolf next", true);
 			} else {
