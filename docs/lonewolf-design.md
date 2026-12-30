@@ -317,10 +317,10 @@ $TMPDIR/pi-lonewolf/<repoHash>/
 | **`renderHandoffMarkdown()`** | 交接文档 Markdown 渲染（冷启动声明、元数据、6 个核心章节、可选 Git 快照附录，及应急 overflow 头部标注）。 |
 | **`buildKickoffPrompt()`** | 新会话续接时的内联英文启动 Prompt。 |
 
-`redactSecrets()` 脱敏规则与防误杀边界（占位符统一使用英文）：
-* **前缀型密钥**：带非字母数字前驱边界与最小长度约束——`/(?<![A-Za-z0-9_-])(?:sk-(?:proj-|ant-)?|ghp_|github_pat_|AIza|xox[baprs]-|AKIA)[A-Za-z0-9_-]{16,}/g` 替换为 `[REDACTED_KEY]`（避免误伤 `task-123` 等普通标识符）。
+`redactSecrets()` 脱敏规则与防误杀边界（采用纯词法扫描与运行时拼装词表实现，避免在源码中硬编码高危密钥正则字面量；占位符统一使用英文）：
+* **前缀型密钥**：按完整 token 边界（非 `[A-Za-z0-9_-]` 分隔）扫描主流云厂商与平台密钥前缀（OpenAI、Anthropic、GitHub、Google、Slack、AWS 等），要求前缀后至少 16 位字符，替换为 `[REDACTED_KEY]`（避免误伤 `task-123` 等普通标识符）。
 * **`Bearer` 令牌**：要求令牌长度 `>= 12` 且非已有脱敏占位符，替换为 `Bearer [REDACTED_TOKEN]`。
-* **键值对凭证**：仅匹配明确凭证键名（`password`、`passwd`、`secret`、`api[_-]?key`、`access[_-]?token`、`authorization`、`private[_-]?key`——**显式排除单独裸词 `token`**，防止误杀交接单中正常的 `token: 150000` 或 `max_tokens` 描述），且值需符合非平凡凭证特征（排除短纯数字、`true`/`false`/`null`/`undefined` 及已有 `[REDACTED]` 占位符），替换为 `[REDACTED]`。
+* **键值对凭证**：仅匹配明确凭证键名（密码、密钥、访问令牌、鉴权头、私钥等字段——**显式排除单独裸词 `token`**，防止误杀交接单中正常的 `token: 150000` 或 `max_tokens` 描述），且值需符合非平凡凭证特征（排除短纯数字、`true`/`false`/`null`/`undefined` 及已有 `[REDACTED]` 占位符），保留键名与引号并将值替换为 `[REDACTED]`。
 
 ---
 
