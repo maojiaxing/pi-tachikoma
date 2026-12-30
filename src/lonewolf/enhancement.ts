@@ -40,6 +40,7 @@ import {
 	CONTINUATION_PLAN_TOOL_NAME,
 	ENHANCEMENT_TOOL_NAME,
 	evaluateThresholds,
+	isGoalLoopStopped,
 	persistState,
 	syncHudAndStatus,
 	syncToolPolicy,
@@ -475,6 +476,7 @@ export function registerEnhancement(
 				return;
 			}
 			if (
+				isGoalLoopStopped(state.goal, state.goalCorrupt) ||
 				attempt.input ||
 				event.text !== attempt.text ||
 				event.images?.length ||
@@ -483,7 +485,7 @@ export function registerEnhancement(
 				ctx.hasPendingMessages() ||
 				!owns(ctx, attempt)
 			) {
-				stop(ctx, "changed");
+				stop(ctx, isGoalLoopStopped(state.goal, state.goalCorrupt) ? "cancelled" : "changed");
 				return { action: "handled" };
 			}
 			attempt.input = [];
@@ -513,6 +515,7 @@ export function registerEnhancement(
 			!!state.chainId &&
 			event.text.startsWith(kickoffPromptPrefix(state.chainId, state.chainIndex));
 		const waitingForContinuation = state.chainIndex > 1 && state.enhancement.phase === "awaiting_task";
+		if (waitingForContinuation && isGoalLoopStopped(state.goal, state.goalCorrupt)) return;
 		if (waitingForContinuation ? !isKickoff : event.source === "extension") return;
 		const anchor = ctx.sessionManager.getBranch().at(-1)?.id;
 		if (!anchor) return;
@@ -528,6 +531,7 @@ export function registerEnhancement(
 		if (event.messageType === "user" && event.images && submissions.has(event.images)) {
 			if (
 				!attempt ||
+				isGoalLoopStopped(state.goal, state.goalCorrupt) ||
 				attempt.input !== event.images ||
 				attempt.text !== event.prompt ||
 				event.images.length ||
@@ -535,7 +539,7 @@ export function registerEnhancement(
 				ctx.hasPendingMessages() ||
 				event.systemPromptOptions.forceSystemPrompt !== undefined
 			) {
-				stop(ctx, "changed", true);
+				stop(ctx, isGoalLoopStopped(state.goal, state.goalCorrupt) ? "cancelled" : "changed", true);
 				return;
 			}
 			attempt.started = isolated = true;
@@ -556,6 +560,9 @@ export function registerEnhancement(
 			return;
 		}
 		const mode: EnhancementMode = state.chainIndex > 1 ? "continuation_plan" : "prompt_enhancement";
+		if (mode === "continuation_plan" && isGoalLoopStopped(state.goal, state.goalCorrupt)) {
+			return;
+		}
 		attempt = {
 			state,
 			mode,
@@ -732,9 +739,12 @@ export function registerEnhancement(
 					state.goal = cloneChainGoal(a.pendingGoal);
 					delete state.goalCorrupt;
 					if (state.handoffRoot && state.chainId) {
-						updateChainMeta(state.handoffRoot, state.chainId, (curr) =>
-							curr ? { ...curr, goal: cloneChainGoal(state.goal!), updatedAt: new Date().toISOString() } : undefined,
-						);
+						updateChainMeta(state.handoffRoot, state.chainId, (curr) => {
+							if (!curr) return undefined;
+							const next = { ...curr, goal: cloneChainGoal(state.goal!), updatedAt: new Date().toISOString() };
+							delete next.goalCorrupt;
+							return next;
+						});
 					}
 				} else if (a.pendingFocus && state.goal && !state.goalCorrupt) {
 					state.goal = { ...cloneChainGoal(state.goal), segmentFocus: [...a.pendingFocus] };
@@ -743,9 +753,14 @@ export function registerEnhancement(
 							curr ? { ...curr, goal: cloneChainGoal(state.goal!), updatedAt: new Date().toISOString() } : undefined,
 						);
 					}
-				} else if (a.mode === "continuation_plan" && state.goal && stage.submission === "original") {
+				} else if (a.mode === "continuation_plan" && state.goal && !state.goalCorrupt && stage.submission === "original") {
 					// Fallback on planning clears stale segmentFocus without altering the goal.
 					delete state.goal.segmentFocus;
+					if (state.handoffRoot && state.chainId) {
+						updateChainMeta(state.handoffRoot, state.chainId, (curr) =>
+							curr ? { ...curr, goal: cloneChainGoal(state.goal!), updatedAt: new Date().toISOString() } : undefined,
+						);
+					}
 				}
 				if (!save(ctx, { ...stage, phase: "executing", u2: delivery.id })) return;
 				reset();
@@ -826,6 +841,7 @@ export function registerEnhancement(
 		if (!a) return;
 		const stage = a.state.enhancement!;
 		if (aborted) return stop(ctx, "cancelled");
+		if (isGoalLoopStopped(a.state.goal, a.state.goalCorrupt)) return stop(ctx, "cancelled");
 		if (a.interrupted || ctx.hasPendingMessages()) return stop(ctx, "interrupted");
 		if (a.retry) return stop(ctx, "failed");
 		const branch = ctx.sessionManager.getBranch();
@@ -882,8 +898,15 @@ export function registerEnhancement(
 	function pendingGoalForStartedU2(): ChainGoal | undefined {
 		if (!attempt?.started) return undefined;
 		if (attempt.pendingGoal) return attempt.pendingGoal;
-		if (attempt.pendingFocus && attempt.state.goal && !attempt.state.goalCorrupt) {
-			return { ...cloneChainGoal(attempt.state.goal), segmentFocus: [...attempt.pendingFocus] };
+		if (attempt.state.goal && !attempt.state.goalCorrupt) {
+			if (attempt.pendingFocus) {
+				return { ...cloneChainGoal(attempt.state.goal), segmentFocus: [...attempt.pendingFocus] };
+			}
+			if (attempt.mode === "continuation_plan" && attempt.state.enhancement?.submission === "original") {
+				const cleared = cloneChainGoal(attempt.state.goal);
+				delete cleared.segmentFocus;
+				return cleared;
+			}
 		}
 		return undefined;
 	}

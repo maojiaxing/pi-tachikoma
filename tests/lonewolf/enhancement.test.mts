@@ -1077,3 +1077,161 @@ test('SDK: fast circuit breaker pauses after 2 stagnant stops and resumes on int
   await runtime.session.waitForIdle()
   assert.equal(execCalls, 4)
 })
+
+test('SDK: Chain #2 system prompt uses newly planned segmentFocus instead of stale previous segmentFocus', { timeout: 20000 }, async t => {
+  const harness = createTestHarness()
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR
+  const previousOffline = process.env.PI_OFFLINE
+  process.env.PI_CODING_AGENT_DIR = join(harness.directory, 'agent')
+  process.env.PI_OFFLINE = '1'
+  const sdk: typeof import('@earendil-works/pi-coding-agent') = await import(harness.moduleUrl('@earendil-works/pi-coding-agent'))
+  const ai: typeof import('@earendil-works/pi-ai') = await import(harness.moduleUrl('@earendil-works/pi-ai'))
+  const settings = {
+    compaction: { enabled: false }, retry: { enabled: false },
+    cacheWarming: 'off', defaultProjectTrust: 'never',
+  } as const
+  const lonewolfPath = fileURLToPath(harness.copyExtension('lonewolf.ts', 'lonewolf.ts'))
+  let seenChain2GoalSection: string | undefined
+  let seenChain2PlanMessage: string | undefined
+  let handoffWritten = false
+  let chain2ExecTurn = 0
+  let inChain2 = false
+
+  const createServices = () => sdk.createAgentSessionServices({
+    cwd: harness.directory, agentDir: process.env.PI_CODING_AGENT_DIR,
+    settingsManager: sdk.SettingsManager.inMemory(settings),
+    resourceLoaderOptions: {
+      additionalExtensionPaths: [lonewolfPath],
+      noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
+      extensionFactories: [api => api.registerProvider('lw-focus-sync', {
+        apiKey: 'disposable', api: 'openai-completions', baseUrl: 'https://example.invalid',
+        models: [{
+          id: 'm', name: 'm', reasoning: false, input: ['text'],
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 20000, maxTokens: 512,
+        }],
+        streamSimple(model, context) {
+          const toolNames = new Set(ai.getCurrentTools(context.messages).map(tool => tool.name))
+          let answer: string | ToolCall[] = 'done'
+
+          if (toolNames.has(ENHANCEMENT_TOOL_NAME)) {
+            answer = [{
+              type: 'toolCall', id: 'e1', name: ENHANCEMENT_TOOL_NAME,
+              arguments: {
+                prompt: 'Complete G1 and G2.',
+                goal: {
+                  objective: 'Complete G1 and G2 sequentially',
+                  acceptanceCriteria: ['Finish G1', 'Finish G2'],
+                  constraints: [],
+                  blockedCondition: 'Ask if blocked',
+                },
+              },
+            }]
+          } else if (toolNames.has(CONTINUATION_PLAN_TOOL_NAME)) {
+            inChain2 = true
+            answer = [{
+              type: 'toolCall', id: 'p2', name: CONTINUATION_PLAN_TOOL_NAME,
+              arguments: {
+                focusCriteria: ['G2'],
+                readRefs: ['handoff-001.md:L1-L30'],
+                verificationFirst: ['Inspect workspace'],
+                guardrails: ['Stay in scope'],
+                executionSteps: ['Verify G2 and finish'],
+              },
+            }]
+          } else if (toolNames.has(WRITE_HANDOFF_TOOL_NAME)) {
+            handoffWritten = true
+            answer = [{
+              type: 'toolCall', id: 'h1', name: WRITE_HANDOFF_TOOL_NAME,
+              arguments: {
+                nextSessionFocus: 'Advance G2',
+                verifiedState: ['Still working on G1 and G2'],
+                uncertaintiesAndBlockers: [],
+                rejectedAlternatives: [],
+                artifactRefs: ['README.md'],
+                nextActions: ['Work on G2'],
+                isTaskComplete: false,
+              },
+            }]
+          } else if (!inChain2) {
+            // Trigger handoff cleanly on turn 1 while goal stays active, then stop once handoff is written
+            answer = handoffWritten
+              ? 'Handoff saved.'
+              : [{ type: 'toolCall', id: 'ls-1', name: 'ls', arguments: {} }]
+          } else {
+            chain2ExecTurn++
+            if (chain2ExecTurn === 1) {
+              seenChain2GoalSection = context.messages
+                .flatMap(m => m.role === 'system' ? [m.sections?.pi_tachikoma_goal] : [])
+                .filter(Boolean)
+                .join('\n')
+              seenChain2PlanMessage = users(context.messages).at(-1)
+              answer = [{
+                type: 'toolCall', id: 'g-complete', name: UPDATE_GOAL_TOOL_NAME,
+                arguments: {
+                  updates: [
+                    { id: 'G1', status: 'verified', evidence: { kind: 'observation', ref: 'src/a.ts', summary: 'G1 verified completely' } },
+                    { id: 'G2', status: 'verified', evidence: { kind: 'observation', ref: 'src/b.ts', summary: 'G2 verified completely' } },
+                  ],
+                  loopAction: 'complete',
+                },
+              }]
+            } else {
+              answer = 'Done'
+            }
+          }
+
+          const stream = ai.createAssistantMessageEventStream()
+          const reason = typeof answer === 'string' ? 'stop' : 'toolUse'
+          stream.push({
+            type: 'done', reason,
+            message: {
+              role: 'assistant', api: model.api, provider: model.provider, model: model.id,
+              content: typeof answer === 'string' ? [{ type: 'text', text: answer }] : answer,
+              stopReason: reason, timestamp: Date.now(),
+              usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+            },
+          })
+          return stream
+        },
+      })],
+    },
+  })
+
+  const runtime = await sdk.createAgentSessionRuntime(async options => {
+    const services = await createServices()
+    const result = await sdk.createAgentSessionFromServices({ ...options, services })
+    return { ...result, services, diagnostics: services.diagnostics }
+  }, { cwd: harness.directory, agentDir: process.env.PI_CODING_AGENT_DIR, sessionManager: sdk.SessionManager.inMemory(harness.directory) })
+  const errors: unknown[] = []
+  const acp = await bindRpc(runtime, harness.directory, errors)
+
+  t.after(() => {
+    acp.dispose()
+    runtime.dispose()
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir
+    if (previousOffline === undefined) delete process.env.PI_OFFLINE
+    else process.env.PI_OFFLINE = previousOffline
+    rmSync(getHandoffRoot(harness.directory), { recursive: true, force: true })
+    harness.dispose()
+    assert.deepEqual(errors, [])
+  })
+
+  await runtime.session.prompt('/lonewolf on --max-turns 1 --min-handoff-tokens 1 --auto-switch off')
+  const chainId = getLonewolfHudState(runtime.session.sessionId)!.chainId
+  await acp.prompt('do G1 and G2')
+  await runtime.session.waitForIdle()
+  assert.equal(getLonewolfHudState(runtime.session.sessionId)?.phase, 'handoff_ready')
+
+  // Seed meta.json with previous segmentFocus: ['G1'] (simulating Chain #2 -> Chain #3 handoff)
+  const root = getHandoffRoot(harness.directory)
+  const { updateChainMeta } = await import('../../src/lonewolf/lock.ts')
+  updateChainMeta(root, chainId, curr => curr && curr.goal ? { ...curr, goal: { ...curr.goal, segmentFocus: ['G1'] } } : curr)
+
+  // Switch to Chain #2: plan_continuation picks G2; system prompt must ALSO show G2 (not stale G1)!
+  assert.equal(await acp.prompt('/lonewolf next'), 'end_turn')
+  await runtime.session.waitForIdle()
+  assert.match(seenChain2PlanMessage ?? '', /Focus: G2/)
+  assert.match(seenChain2GoalSection ?? '', /Current Segment Focus: G2/)
+  assert.doesNotMatch(seenChain2GoalSection ?? '', /Current Segment Focus: G1/)
+})

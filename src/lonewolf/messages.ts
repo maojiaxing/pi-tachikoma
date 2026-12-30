@@ -361,10 +361,28 @@ export const LIFECYCLE_TEXT = {
 		`Lonewolf goal loop paused after abort on chain "${chainId}". Send a message to resume or redirect, or run /lonewolf off.`,
 	goalPausedStagnant: (chainId: string, reason: string): string =>
 		`Lonewolf goal loop paused on chain "${chainId}" (${reason}). Inspect the conversation and reply to resume, or run /lonewolf off.`,
+	goalPausedGateway: (chainId: string, detail: string): string =>
+		`Lonewolf goal loop paused on chain "${chainId}" after a possible gateway/policy block (${detail}). Inspect recent output or run /lonewolf handoff to continue in a clean session.`,
 	goalBlocked: (chainId: string, neededInput: string): string =>
 		`Lonewolf goal blocked on chain "${chainId}". Needed input: ${neededInput}`,
 	goalCorruptWarning: (chainId: string): string =>
 		`Lonewolf chain "${chainId}" has corrupted goal metadata. Autonomous goal continuation and auto-completion are disabled; inspect /lonewolf status.`,
+	zeroTurnAutoSwitchPaused: (chainId: string, chainIndex: number, streak: number, maxTokens: number): string =>
+		`Lonewolf paused auto-switch on chain "${chainId}" (Chain #${chainIndex}) after ${streak} consecutive handoffs with 0 execution turns. Your maxTokens threshold (${maxTokens}) may be lower than the session startup context. Check thresholds or run /lonewolf off / /lonewolf next.`,
+	goalStoppedAutoSwitchPaused: (chainId: string, chainIndex: number, status: string, neededInput?: string): string =>
+		neededInput
+			? `Lonewolf handoff saved for chain "${chainId}" (Chain #${chainIndex}), but auto-switch is paused because the Chain Goal is ${status}. Needed input: ${neededInput}. Run /lonewolf next or /lonewolf off when ready.`
+			: `Lonewolf handoff saved for chain "${chainId}" (Chain #${chainIndex}), but auto-switch is paused because the Chain Goal is ${status}. Run /lonewolf next or /lonewolf off when ready.`,
+	goalStoppedSessionSwitched: (
+		chainId: string,
+		chainIndex: number,
+		status: string,
+		handoffPath: string,
+		neededInput?: string,
+	): string =>
+		neededInput
+			? `Switched to chain "${chainId}" (Chain #${chainIndex}; handoff: ${handoffPath}), but execution did not auto-start because the Chain Goal is ${status}. Needed input: ${neededInput}. Reply to resume or run /lonewolf off.`
+			: `Switched to chain "${chainId}" (Chain #${chainIndex}; handoff: ${handoffPath}), but execution did not auto-start because the Chain Goal is ${status}. Reply to resume or run /lonewolf off.`,
 } as const;
 
 export const GUARD_TEXT = {
@@ -378,10 +396,18 @@ export const GUARD_TEXT = {
 		`Blocked by lonewolf mode: "${toolName}" is a multi-agent/delegation tool and is disabled in single-session lonewolf mode. Complete the work directly in this session.`,
 	nestedPiBlocked: (toolName: string): string =>
 		`Blocked by lonewolf mode: spawning nested Pi CLI processes via "${toolName}" is prohibited in single-session lonewolf mode.`,
+	sensitiveFileBlocked: (filePath: string, category: string): string =>
+		`Blocked by lonewolf secret guard: reading ${category} ("${filePath}") is blocked to prevent leaking credentials to the model gateway. Inspect a template file (e.g. .env.example) or key names only, or whitelist the path in tachikoma.lonewolf.allowedSensitivePaths.`,
+	sensitiveCommandBlocked: (reason: string): string =>
+		`Blocked by lonewolf secret guard: ${reason} is blocked to prevent leaking plaintext credentials to the model gateway. Inspect key names only or configure tachikoma.lonewolf.allowedSensitivePaths / blockSensitiveFiles if intentional.`,
+	toolResultRedactedNotice:
+		"[lonewolf: sensitive values were redacted before sending to the model gateway; do not write redacted placeholders back to disk]",
 	handoffRequiredBlocked: (toolName: string): string =>
 		`Blocked by lonewolf handoff lock: tool "${toolName}" is not permitted while handoff is required. Only read-only inspection (read, grep, find, ls) and write_handoff are allowed. Call write_handoff now.`,
 	handoffReadyBlocked: (toolName: string): string =>
 		`Blocked by lonewolf handoff lock: handoff is already written and waiting for session switch. Tool "${toolName}" cannot execute in this retiring session.`,
+	goalStoppedToolBlocked: (toolName: string, status: string): string =>
+		`Blocked by lonewolf goal lock: Chain Goal is currently "${status}" waiting for user input. Tool "${toolName}" is disabled until the user replies to resume.`,
 } as const;
 
 export const HANDOFF_TOOL_TEXT = {

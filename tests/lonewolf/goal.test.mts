@@ -9,8 +9,12 @@ import {
 	createChainGoal,
 	downgradeGoalForOverflow,
 	evaluateGoalCompletion,
+	fitsGoalByteLimit,
 	GOAL_LIMITS,
+	MAX_GOAL_BYTES,
 	MAX_GOAL_CRITERIA,
+	MAX_LAST_NUDGE_ANCHOR_ID_CHARS,
+	normalizeNudgeAnchorId,
 	parseChainGoal,
 	renderGoalMarkdown,
 	renderGoalSection,
@@ -284,4 +288,130 @@ test("indexHandoffSections and buildPlanningHandoffContext preserve P0 sections 
 	assert.match(ctx.content, /Omitted for planning budget/);
 	assert.ok(ctx.omittedPointers.some((p) => p.includes("Git State Snapshot")));
 	assert.ok(ctx.omittedPointers.every((p) => /^handoff-001\.md:L\d+-L\d+/.test(p)));
+});
+
+test("runtime control fields on a near-8KiB goal never cause parseChainGoal corruption", () => {
+	// Construct a valid Chinese goal whose initial serialized size is ~8150-8185 bytes (just under 8 KiB).
+	const criteria = Array.from({ length: 10 }, (_, i) => `目标${i + 1}：${"测".repeat(110)}`);
+	const constraints = Array.from({ length: 12 }, (_, i) => `约束${i + 1}：${"限".repeat(90)}`);
+	const base = createChainGoal({
+		objective: `完成任务：${"目".repeat(80)}`,
+		acceptanceCriteria: criteria,
+		constraints,
+		blockedCondition: `阻塞条件：${"阻".repeat(80)}`,
+	});
+	assert.ok(base, "near-8KiB draft should create a valid goal");
+	const baseBytes = Buffer.byteLength(JSON.stringify(base), "utf8");
+	assert.ok(baseBytes > 7500 && baseBytes <= MAX_GOAL_BYTES + 200, `unexpected base size ${baseBytes}`);
+
+	// Add progressNote so total serialized JSON is right near 8180 bytes.
+	const padChars = Math.max(10, Math.floor((MAX_GOAL_BYTES - 16 - baseBytes) / 3));
+	const enriched = applyGoalUpdates(base, {
+		updates: [{
+			id: "G1",
+			status: "in_progress",
+		}],
+		progressNote: "进".repeat(Math.min(130, padChars)),
+	});
+	assert.equal(enriched.ok, true);
+	const withRuntime = {
+		...enriched.goal,
+		segmentFocus: ["G1", "G2", "G3", "G4", "G5"],
+		lastNudgeAnchorId: normalizeNudgeAnchorId("entry-anchor-1234567890-abcdef"),
+		pauseReason: "gateway_blocked" as const,
+		stagnantCount: 2,
+		nudgesWithoutGoalDelta: 5,
+	};
+	assert.ok(Buffer.byteLength(JSON.stringify(withRuntime), "utf8") > MAX_GOAL_BYTES, "test should cross 8 KiB once runtime fields are attached");
+	assert.equal(fitsGoalByteLimit(withRuntime), true);
+	const parsed = parseChainGoal(withRuntime);
+	assert.equal(parsed.ok, true, "adding runtime control fields must stay parseable");
+
+	// Overflow downgrade on a near-limit goal must also remain parseable.
+	const overflowed = downgradeGoalForOverflow(withRuntime);
+	assert.equal(parseChainGoal(overflowed).ok, true, "overflow-downgraded goal must remain parseable");
+
+	// Overlong anchor IDs are deterministically hashed within bounds, and raw oversized anchor IDs fail parseChainGoal.
+	const longId = "x".repeat(MAX_LAST_NUDGE_ANCHOR_ID_CHARS + 50);
+	const bounded = normalizeNudgeAnchorId(longId)!;
+	assert.ok(bounded.length <= MAX_LAST_NUDGE_ANCHOR_ID_CHARS);
+	assert.equal(normalizeNudgeAnchorId(longId), bounded);
+	const badAnchor = parseChainGoal({ ...withRuntime, lastNudgeAnchorId: longId });
+	assert.equal(badAnchor.ok, false);
+});
+
+test("applyGoalUpdates ignores empty or placeholder blocker objects on continue/complete while still validating blocked", () => {
+	const base = createChainGoal(makeDraft())!;
+	// Simulate an existing blocker that should be cleared on continue/complete
+	const blocked = applyGoalUpdates(base, {
+		blocker: { reason: "Waiting on spec", tried: ["Read docs"], neededInput: "Confirm format" },
+		loopAction: "blocked",
+	}, { strict: true });
+	assert.equal(blocked.ok, true);
+	assert.ok(blocked.goal.blocker);
+
+	// Empty blocker on continue clears existing blocker instead of throwing
+	const contEmpty = applyGoalUpdates(blocked.goal, {
+		addCriteria: [],
+		blocker: { reason: "", tried: [], neededInput: "" },
+		loopAction: "continue",
+	}, { strict: true });
+	assert.equal(contEmpty.ok, true);
+	assert.equal(contEmpty.goal.blocker, undefined);
+
+	// Placeholder blocker on complete clears existing blocker and passes validation
+	const completePlaceholder = applyGoalUpdates(blocked.goal, {
+		addCriteria: [],
+		blocker: { reason: "none", tried: [], neededInput: "N/A" },
+		loopAction: "complete",
+	}, { strict: true });
+	assert.equal(completePlaceholder.ok, true);
+	assert.equal(completePlaceholder.goal.blocker, undefined);
+
+	// Even a non-empty dummy blocker passed alongside loopAction="complete" (from strict schemas) is ignored and clears blocker
+	const completeWithDummyBlocker = applyGoalUpdates(blocked.goal, {
+		addCriteria: [],
+		blocker: { reason: "No blocker; all tasks finished", tried: ["Ran tests"], neededInput: "None" },
+		loopAction: "complete",
+	}, { strict: true });
+	assert.equal(completeWithDummyBlocker.ok, true);
+	assert.equal(completeWithDummyBlocker.goal.blocker, undefined);
+
+	// Empty or placeholder blocker on loopAction="blocked" is still rejected
+	const blockedEmpty = applyGoalUpdates(base, {
+		blocker: { reason: "", tried: [], neededInput: "" },
+		loopAction: "blocked",
+	}, { strict: true });
+	assert.equal(blockedEmpty.ok, false);
+
+	// Partially filled blocker on loopAction="blocked" is still rejected
+	const partialBlocker = applyGoalUpdates(base, {
+		blocker: { reason: "Missing API key", tried: [], neededInput: "" },
+		loopAction: "blocked",
+	}, { strict: true });
+	assert.equal(partialBlocker.ok, false);
+});
+
+test("progressNote-only update persists metadata without resetting stagnation circuit-breaker counters", () => {
+	const goal = createChainGoal(makeDraft())!;
+	goal.stagnantCount = 1;
+	goal.nudgesWithoutGoalDelta = 4;
+
+	const noteOnly = applyGoalUpdates(goal, { progressNote: "Trying attempt #5" }, { strict: true });
+	assert.equal(noteOnly.ok, true);
+	assert.equal(noteOnly.changed, true);
+	assert.equal(noteOnly.substantiveChanged, false);
+	assert.equal(noteOnly.goal.progressNote, "Trying attempt #5");
+	assert.equal(noteOnly.goal.stagnantCount, 1);
+	assert.equal(noteOnly.goal.nudgesWithoutGoalDelta, 4);
+
+	const realProgress = applyGoalUpdates(noteOnly.goal, {
+		updates: [{ id: "G1", status: "in_progress" }],
+		progressNote: "Started G1",
+	}, { strict: true });
+	assert.equal(realProgress.ok, true);
+	assert.equal(realProgress.changed, true);
+	assert.equal(realProgress.substantiveChanged, true);
+	assert.equal(realProgress.goal.stagnantCount, 0);
+	assert.equal(realProgress.goal.nudgesWithoutGoalDelta, 0);
 });

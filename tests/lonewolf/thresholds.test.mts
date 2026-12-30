@@ -141,6 +141,28 @@ test("readLonewolfSettings merges env > tachikoma.lonewolf > defaults and append
 	);
 	assert.equal(fallback.autoSwitch, false);
 	assert.equal(fallback.maxTokens, 120_000);
+
+	// Secret guard defaults and overrides
+	const defaults = readLonewolfSettings({});
+	assert.equal(defaults.redactToolResults, true);
+	assert.equal(defaults.blockSensitiveFiles, true);
+	assert.deepEqual(defaults.allowedSensitivePaths, []);
+
+	const customGuard = readLonewolfSettings(
+		{ PI_TACHIKOMA_LONEWOLF_REDACT_TOOL_RESULTS: "false" },
+		{
+			tachikoma: {
+				lonewolf: {
+					redactToolResults: true,
+					blockSensitiveFiles: false,
+					allowedSensitivePaths: [".env.test", ".ENV.TEST", "fixtures/*.key", "  "],
+				},
+			},
+		},
+	);
+	assert.equal(customGuard.redactToolResults, false);
+	assert.equal(customGuard.blockSensitiveFiles, false);
+	assert.deepEqual(customGuard.allowedSensitivePaths, [".env.test", "fixtures/*.key"]);
 });
 
 test("parseOnArgs supports flags, backward-compatible positionals, and strict validation", () => {

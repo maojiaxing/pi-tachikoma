@@ -70,6 +70,22 @@ function mergeBlockedSubagentTools(defaults: readonly string[], configured: unkn
 	return merged;
 }
 
+function normalizeStringList(configured: unknown): string[] {
+	const merged: string[] = [];
+	const seen = new Set<string>();
+	if (!Array.isArray(configured)) return merged;
+	for (const item of configured) {
+		if (typeof item !== "string") continue;
+		const trimmed = item.trim();
+		if (!trimmed) continue;
+		const key = trimmed.toLowerCase();
+		if (seen.has(key)) continue;
+		seen.add(key);
+		merged.push(trimmed);
+	}
+	return merged;
+}
+
 export function readLonewolfSettings(
 	environment: NodeJS.ProcessEnv,
 	piSettings?: unknown,
@@ -100,6 +116,14 @@ export function readLonewolfSettings(
 		parseBooleanEnv(environment.PI_TACHIKOMA_LONEWOLF_DISALLOW_SUBAGENTS) ??
 		parseBooleanSetting(stored.disallowSubagents) ??
 		DEFAULT_CONFIG.disallowSubagents;
+	const redactToolResults =
+		parseBooleanEnv(environment.PI_TACHIKOMA_LONEWOLF_REDACT_TOOL_RESULTS) ??
+		parseBooleanSetting(stored.redactToolResults) ??
+		DEFAULT_CONFIG.redactToolResults;
+	const blockSensitiveFiles =
+		parseBooleanEnv(environment.PI_TACHIKOMA_LONEWOLF_BLOCK_SENSITIVE_FILES) ??
+		parseBooleanSetting(stored.blockSensitiveFiles) ??
+		DEFAULT_CONFIG.blockSensitiveFiles;
 
 	return {
 		promptEnhancement: parseBooleanSetting(stored.promptEnhancement) ?? DEFAULT_CONFIG.promptEnhancement,
@@ -116,5 +140,8 @@ export function readLonewolfSettings(
 			DEFAULT_CONFIG.blockedSubagentTools,
 			stored.blockedSubagentTools,
 		),
+		redactToolResults,
+		blockSensitiveFiles,
+		allowedSensitivePaths: normalizeStringList(stored.allowedSensitivePaths),
 	};
 }

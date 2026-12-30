@@ -322,6 +322,8 @@ export interface CommitHandoffInput {
 	readonly markdown: string;
 	readonly config: LonewolfConfig;
 	readonly goal?: ChainGoal;
+	readonly goalCorrupt?: boolean;
+	readonly consecutiveZeroTurnHandoffs?: number;
 	readonly isEmergencyOverflow?: boolean;
 	readonly isTaskComplete: boolean;
 }
@@ -358,11 +360,19 @@ export function commitHandoff(input: CommitHandoffInput): CommitHandoffResult {
 		handoffPath: newHandoffPath,
 		chainIndex: input.chainIndex,
 		nextSessionFocus: redactedFocus,
-		...(input.goal ? { goal: cloneChainGoal(input.goal) } : {}),
+		...(input.goal && !input.goalCorrupt ? { goal: cloneChainGoal(input.goal) } : {}),
+		...(input.goalCorrupt ? { goalCorrupt: true } : {}),
+		...(!input.isTaskComplete &&
+		typeof input.consecutiveZeroTurnHandoffs === "number" &&
+		Number.isInteger(input.consecutiveZeroTurnHandoffs) &&
+		input.consecutiveZeroTurnHandoffs > 0
+			? { consecutiveZeroTurnHandoffs: input.consecutiveZeroTurnHandoffs }
+			: {}),
 		...(input.isEmergencyOverflow ? { isEmergencyOverflow: true } : {}),
 		config: {
 			...input.config,
 			blockedSubagentTools: [...input.config.blockedSubagentTools],
+			allowedSensitivePaths: [...input.config.allowedSensitivePaths],
 		},
 		updatedAt: new Date().toISOString(),
 	};
@@ -619,7 +629,8 @@ export async function buildEmergencyOverflowHandoff(
 		signal,
 	});
 	const sourceSession = ctx.sessionManager.getSessionFile() ?? "(in-memory)";
-	const overflowGoal = state.goal ? downgradeGoalForOverflow(state.goal) : undefined;
+	const overflowGoal = state.goal && !state.goalCorrupt ? downgradeGoalForOverflow(state.goal) : undefined;
+	const nextZeroTurnHandoffs = state.turnCount === 0 ? (state.consecutiveZeroTurnHandoffs ?? 0) + 1 : 0;
 
 	const markdown = renderHandoffMarkdown({
 		chainId,
@@ -656,6 +667,8 @@ export async function buildEmergencyOverflowHandoff(
 		markdown,
 		config: state.config,
 		goal: overflowGoal,
+		goalCorrupt: state.goalCorrupt,
+		consecutiveZeroTurnHandoffs: nextZeroTurnHandoffs,
 		isEmergencyOverflow: true,
 		isTaskComplete: false,
 	});

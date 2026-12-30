@@ -11,7 +11,7 @@ import { registerCommandAliases } from "../../src/commands/aliases.ts";
 import { registerLonewolf } from "../../src/lonewolf/register.ts";
 import { commitHandoff } from "../../src/lonewolf/handoff.ts";
 import { acquireChainLock, getHandoffRoot, listAllChainDirs, listPendingChains, readChainLock, readChainMeta, releaseChainLock } from "../../src/lonewolf/lock.ts";
-import { DEFAULT_CONFIG, LONEWOLF_STATE_ENTRY_TYPE, restoreState, WRITE_HANDOFF_TOOL_NAME } from "../../src/lonewolf/state.ts";
+import { DEFAULT_CONFIG, LONEWOLF_STATE_ENTRY_TYPE, restoreState, UPDATE_GOAL_TOOL_NAME, WRITE_HANDOFF_TOOL_NAME } from "../../src/lonewolf/state.ts";
 import { clearBackgroundActivity, setBackgroundAgentCount } from "../../src/shared/background-activity.ts";
 import { runInChildSessionContext } from "../../src/shared/child-session-context.ts";
 import { clearLonewolfHudState, getLonewolfHudState } from "../../src/shared/lonewolf-hud.ts";
@@ -1377,4 +1377,506 @@ test("slow circuit breaker pauses after 5 consecutive agent_before_settle nudges
 	assert.equal(paused.goal?.loopStatus, "paused");
 	assert.equal(paused.goal?.pauseReason, "stagnant");
 	await env.runCommand("off");
+});
+
+test("in-flight secret guards block sensitive files/dumps, redact tool_result/context, respect settings whitelist, and pause on gateway error", async (t) => {
+	const cwd = makeWorkspace(t);
+	let settingsObj: unknown = {};
+	const env = createMockEnv(cwd, { sessionId: "sess-sec-guard" });
+	(env.pi as any).getSettings = () => settingsObj;
+	t.after(() => clearLonewolfHudState(env.sessionId));
+	registerLonewolf(env.pi);
+	await env.emit("session_start", { reason: "startup" });
+	await env.runCommand("on sec-guard");
+
+	const rsaFile = ["id_", "rsa"].join("");
+	// Default: blocks reading .env, private keys, and shell credential dumps
+	assert.equal((await env.emit("tool_call", { type: "tool_call", toolName: "read", input: { path: ".env" } }))?.block, true);
+	assert.equal((await env.emit("tool_call", { type: "tool_call", toolName: "read", input: { path: `/root/.ssh/${rsaFile}` } }))?.block, true);
+	assert.equal((await env.emit("tool_call", { type: "tool_call", toolName: "grep", input: { path: ".env.production", pattern: "DB" } }))?.block, true);
+	assert.equal((await env.emit("tool_call", { type: "tool_call", toolName: "bash", input: { command: "cat .env" } }))?.block, true);
+	assert.equal((await env.emit("tool_call", { type: "tool_call", toolName: "bash", input: { command: "printenv" } }))?.block, true);
+
+	// Allows benign templates and normal files/commands
+	assert.equal(await env.emit("tool_call", { type: "tool_call", toolName: "read", input: { path: ".env.example" } }), undefined);
+	assert.equal(await env.emit("tool_call", { type: "tool_call", toolName: "bash", input: { command: "env NODE_ENV=test npm test" } }), undefined);
+
+	// tool_result returns undefined on clean output (no mutation)
+	const cleanRes = await env.emit("tool_result", {
+		type: "tool_result",
+		toolCallId: "tr-clean",
+		toolName: "read",
+		input: { path: "README.md" },
+		content: [{ type: "text", text: "Normal output without credentials." }],
+	});
+	assert.equal(cleanRes, undefined);
+
+	// tool_result redacts secrets in both content and structuredContent
+	const fakeKey = ["sk", "proj", "1234567890abcdef12345678"].join("-");
+	const dirtyRes = await env.emit("tool_result", {
+		type: "tool_result",
+		toolCallId: "tr-dirty",
+		toolName: "bash",
+		input: { command: "node script.mjs" },
+		content: [{ type: "text", text: `Output leaked ${fakeKey}` }],
+		structuredContent: { db: "postgres://admin:superPass99@db.local:5432/app" },
+	});
+	assert.ok(dirtyRes);
+	assert.equal(dirtyRes.content[0].text, "Output leaked [REDACTED_KEY]");
+	assert.match(dirtyRes.content[1].text, /redacted before sending to the model gateway/i);
+	assert.deepEqual(dirtyRes.structuredContent, { db: "postgres://admin:[REDACTED]@db.local:5432/app" });
+
+	// context hook sanitizes residual dirty toolResult messages while returning undefined when clean
+	const cleanCtx = await env.emit("context", {
+		type: "context",
+		messages: [{ role: "toolResult", content: [{ type: "text", text: "clean log" }] }],
+	});
+	assert.equal(cleanCtx, undefined);
+	const dirtyCtx = await env.emit("context", {
+		type: "context",
+		messages: [{ role: "toolResult", content: [{ type: "text", text: `old log ${fakeKey}` }] }],
+	});
+	assert.ok(dirtyCtx);
+	assert.equal(dirtyCtx.messages[0].content[0].text, "old log [REDACTED_KEY]");
+
+	// Gateway 403 / policy error pauses active ChainGoal cleanly
+	const { createChainGoal } = await import("../../src/lonewolf/goal.ts");
+	const goal = createChainGoal({
+		objective: "Test gateway pause",
+		acceptanceCriteria: ["Done"],
+		constraints: [],
+		blockedCondition: "Ask",
+	})!;
+	const snap = restoreState(env.branchEntries, DEFAULT_CONFIG)!;
+	env.pi.appendEntry(LONEWOLF_STATE_ENTRY_TYPE, { ...snap, enhancement: { phase: "executing" }, goal });
+	await env.emit("session_start", { reason: "reload" });
+	await env.emit("turn_end", {
+		type: "turn_end",
+		outcome: "error",
+		message: { role: "assistant", errorMessage: "HTTP 403: blocked by gateway DLP policy" },
+		toolResults: [],
+		context: { pendingMessages: [] },
+	});
+	const paused = restoreState(env.branchEntries, DEFAULT_CONFIG)!;
+	assert.equal(paused.goal?.loopStatus, "paused");
+	assert.equal(paused.goal?.pauseReason, "gateway_blocked");
+
+	// Respects settings.json whitelist & disable flags on new chain
+	await env.runCommand("off");
+	settingsObj = {
+		tachikoma: {
+			lonewolf: {
+				allowedSensitivePaths: [".env.test"],
+				redactToolResults: false,
+			},
+		},
+	};
+	await env.runCommand("on sec-whitelist");
+	assert.equal(await env.emit("tool_call", { type: "tool_call", toolName: "read", input: { path: ".env.test" } }), undefined);
+	assert.equal((await env.emit("tool_call", { type: "tool_call", toolName: "read", input: { path: ".env.production" } }))?.block, true);
+	assert.equal(
+		await env.emit("tool_result", {
+			type: "tool_result",
+			toolCallId: "tr-off",
+			toolName: "read",
+			input: { path: "x.txt" },
+			content: [{ type: "text", text: `raw ${fakeKey}` }],
+		}),
+		undefined,
+	);
+	await env.runCommand("off");
+});
+
+test("consecutive zero-turn automatic handoffs pause auto-switch and warn the user to check maxTokens", async (t) => {
+	const cwd = makeWorkspace(t);
+	const root = getHandoffRoot(cwd);
+	let env = createMockEnv(cwd, { sessionId: "sess-zero-1" });
+	env.tokens = 10_000;
+	t.after(() => clearLonewolfHudState(env.sessionId));
+	registerLonewolf(env.pi);
+	await env.emit("session_start", { reason: "startup" });
+	await env.runCommand("on zero-loop --max-tokens 9000 --auto-switch on");
+	const chainId = getLonewolfHudState(env.sessionId)!.chainId;
+
+	// Segment 1: threshold compaction/auto handoff with 0 execution turns -> streak=1, auto-switch allowed once
+	await env.emit("session_before_compact", { reason: "threshold", branchEntries: [] });
+	assert.equal(getLonewolfHudState(env.sessionId)?.phase, "handoff_required");
+	await env.tools.get(WRITE_HANDOFF_TOOL_NAME).execute("zh-1", {
+		nextSessionFocus: "Try fresh session",
+		verifiedState: ["Context exceeded maxTokens before turn 1"],
+		uncertaintiesAndBlockers: [],
+		rejectedAlternatives: [],
+		artifactRefs: [],
+		nextActions: ["Start task"],
+		isTaskComplete: false,
+	}, undefined, undefined, env.ctx);
+	assert.equal(readChainMeta(root, chainId)?.consecutiveZeroTurnHandoffs, 1);
+	await env.emit("agent_settled", { aborted: false });
+	assert.equal(env.sentUserMessages.at(-1)?.content, "/lonewolf next");
+
+	// Switch to Segment 2: startup context is still 10,000 >= 9,000, hits auto handoff again with 0 turns -> streak=2 -> pauses auto-switch!
+	const env2 = createMockEnv(cwd, { sessionId: "sess-zero-2" });
+	env2.tokens = 10_000;
+	t.after(() => clearLonewolfHudState(env2.sessionId));
+	registerLonewolf(env2.pi);
+	env.newSessionBehavior = replaceSession(env, env2);
+	await env.runCommand("next");
+	env = env2;
+
+	await env.emit("session_before_compact", { reason: "threshold", branchEntries: [] });
+	await env.tools.get(WRITE_HANDOFF_TOOL_NAME).execute("zh-2", {
+		nextSessionFocus: "Still over threshold",
+		verifiedState: ["Context still exceeded maxTokens before turn 1"],
+		uncertaintiesAndBlockers: [],
+		rejectedAlternatives: [],
+		artifactRefs: [],
+		nextActions: ["Raise maxTokens"],
+		isTaskComplete: false,
+	}, undefined, undefined, env.ctx);
+	assert.equal(readChainMeta(root, chainId)?.consecutiveZeroTurnHandoffs, 2);
+	const sentBefore = env.sentUserMessages.length;
+	await env.emit("agent_settled", { aborted: false });
+	assert.equal(env.sentUserMessages.length, sentBefore, "2nd consecutive zero-turn auto handoff must pause auto-switch");
+	assert.ok(env.notifications.some((n) => n.type === "warning" && /0 execution turns/i.test(n.message) && /9000/.test(n.message)));
+	await env.runCommand("off");
+});
+
+test("blocked and paused goals skip auto-handoff, pause auto-switch, block mutating tools, and do not auto-execute after /lonewolf next", async (t) => {
+	const cwd = makeWorkspace(t);
+	const root = getHandoffRoot(cwd);
+	const env1 = createMockEnv(cwd, { sessionId: "sess-blocked-1" });
+	t.after(() => clearLonewolfHudState(env1.sessionId));
+	registerLonewolf(env1.pi);
+	await env1.emit("session_start", { reason: "startup" });
+	await env1.runCommand("on blocked-guard --max-tokens 9000 --auto-switch on");
+	const chainId = getLonewolfHudState(env1.sessionId)!.chainId;
+
+	const { createChainGoal } = await import("../../src/lonewolf/goal.ts");
+	const goal = createChainGoal({
+		objective: "Deploy config update",
+		acceptanceCriteria: ["Confirm target region", "Apply update"],
+		constraints: [],
+		blockedCondition: "Ask user for target region",
+	})!;
+	const snap = restoreState(env1.branchEntries, DEFAULT_CONFIG)!;
+	env1.pi.appendEntry(LONEWOLF_STATE_ENTRY_TYPE, { ...snap, enhancement: { phase: "executing" }, goal });
+	await env1.emit("session_start", { reason: "reload" });
+
+	// Model calls update_goal(blocked) on a turn whose token count already exceeds maxTokens
+	env1.tokens = 12_000;
+	const upd = await env1.tools.get(UPDATE_GOAL_TOOL_NAME).execute("ug-block", {
+		updates: [{ id: "G1", status: "blocked", reason: "Target region missing" }],
+		loopAction: "blocked",
+		blocker: {
+			reason: "Target region not specified",
+			tried: ["Checked config files"],
+			neededInput: "Which deployment region should be used?",
+		},
+	}, undefined, undefined, env1.ctx);
+	assert.equal(upd.details.blocked, true);
+
+	// Same turn_end must NOT trigger automatic handoff_required when goal is blocked
+	const turnRes = await env1.emit("turn_end", {
+		type: "turn_end",
+		outcome: "completed",
+		messageEntryId: "m-blocked",
+		toolResults: [],
+		context: { pendingMessages: [] },
+	});
+	assert.equal(turnRes, undefined);
+	assert.equal(getLonewolfHudState(env1.sessionId)?.phase, "running");
+
+	// Write/mutating tools are blocked while goal is blocked, while read-only inspection stays allowed
+	assert.equal((await env1.emit("tool_call", { type: "tool_call", toolName: "edit", input: {} }))?.block, true);
+	assert.equal((await env1.emit("tool_call", { type: "tool_call", toolName: "write", input: {} }))?.block, true);
+	assert.equal((await env1.emit("tool_call", { type: "tool_call", toolName: "bash", input: { command: "echo hi" } }))?.block, true);
+	assert.equal(await env1.emit("tool_call", { type: "tool_call", toolName: "read", input: { path: "README.md" } }), undefined);
+
+	// Manual handoff while blocked is allowed to save, but autoSwitch must NOT send /lonewolf next
+	await env1.runCommand("handoff Save blocked state");
+	await env1.tools.get(WRITE_HANDOFF_TOOL_NAME).execute("wh-blocked", {
+		nextSessionFocus: "Wait for target region",
+		verifiedState: ["Checked config files"],
+		uncertaintiesAndBlockers: ["Need target region from user"],
+		rejectedAlternatives: [],
+		artifactRefs: ["README.md"],
+		nextActions: ["Await user answer"],
+		isTaskComplete: false,
+	}, undefined, undefined, env1.ctx);
+	const sentCount = env1.sentUserMessages.length;
+	await env1.emit("agent_settled", { aborted: false });
+	assert.equal(env1.sentUserMessages.length, sentCount, "blocked goal must not auto-send /lonewolf next");
+	assert.ok(env1.notifications.some((n) => n.type === "warning" && /blocked/i.test(n.message)));
+
+	// Even when user manually runs /lonewolf next, next session must NOT send kickoff execution prompt
+	const env2 = createMockEnv(cwd, { sessionId: "sess-blocked-2" });
+	t.after(() => clearLonewolfHudState(env2.sessionId));
+	registerLonewolf(env2.pi);
+	let kickoffSent = false;
+	env1.newSessionBehavior = async (opts) => {
+		await env1.emit("session_shutdown", { reason: "new" });
+		await opts.setup(env2.ctx.sessionManager);
+		await env2.emit("session_start", { reason: "new" });
+		await opts.withSession({
+			...env2.ctx,
+			async sendUserMessage(content: string) {
+				kickoffSent = true;
+				recordKickoff(env2, content);
+			},
+		});
+		return { cancelled: false };
+	};
+	await env1.runCommand("next");
+	assert.equal(kickoffSent, false, "switching to a blocked chain must not auto-send kickoff execution prompt");
+	assert.equal(getLonewolfHudState(env2.sessionId)?.goal?.status, "blocked");
+	assert.equal(readChainMeta(root, chainId)?.status, "active");
+
+	// In Chain #2 while still blocked, before_agent_start strips mutating tools and tool_call blocks them
+	const promptOpts = {
+		selectedTools: ["read", "edit", "write", "bash", UPDATE_GOAL_TOOL_NAME],
+		sections: {} as Record<string, string>,
+	};
+	await env2.emit("before_agent_start", { type: "before_agent_start", messageType: "user", systemPromptOptions: promptOpts });
+	assert.deepEqual(promptOpts.selectedTools, ["read"]);
+	assert.equal((await env2.emit("tool_call", { type: "tool_call", toolName: "edit", input: {} }))?.block, true);
+
+	// Interactive user input resumes blocked -> active and restores full tools
+	await env2.emit("input", { source: "interactive", text: "Use us-east-1" });
+	const resumedOpts = {
+		selectedTools: ["read", "edit", "write", "bash"],
+		sections: {} as Record<string, string>,
+	};
+	await env2.emit("before_agent_start", { type: "before_agent_start", messageType: "user", systemPromptOptions: resumedOpts });
+	assert.equal(getLonewolfHudState(env2.sessionId)?.goal?.status, "active");
+	assert.ok(resumedOpts.selectedTools.includes("edit"));
+	assert.ok(resumedOpts.selectedTools.includes(UPDATE_GOAL_TOOL_NAME));
+	assert.equal(await env2.emit("tool_call", { type: "tool_call", toolName: "edit", input: {} }), undefined);
+	await env2.runCommand("off");
+});
+
+test("write_handoff refuses automatic completion when lenient goalUpdates produces validation warnings", async (t) => {
+	const cwd = makeWorkspace(t);
+	const root = getHandoffRoot(cwd);
+	const env = createMockEnv(cwd, { sessionId: "sess-warn-complete" });
+	t.after(() => clearLonewolfHudState(env.sessionId));
+	registerLonewolf(env.pi);
+	await env.emit("session_start", { reason: "startup" });
+	await env.runCommand("on warn-complete --auto-switch off");
+	const chainId = getLonewolfHudState(env.sessionId)!.chainId;
+
+	const { createChainGoal, applyGoalUpdates } = await import("../../src/lonewolf/goal.ts");
+	let goal = createChainGoal({
+		objective: "Complete 10 milestones",
+		acceptanceCriteria: Array.from({ length: 10 }, (_, i) => `Milestone ${i + 1}`),
+		constraints: [],
+		blockedCondition: "Ask if blocked",
+	})!;
+	goal = applyGoalUpdates(goal, {
+		updates: goal.criteria.map((c) => ({
+			id: c.id,
+			status: "verified" as const,
+			evidence: { kind: "command" as const, ref: "npm test", summary: `Verified ${c.id} with passing test output` },
+		})),
+	}).goal;
+	const snap = restoreState(env.branchEntries, DEFAULT_CONFIG)!;
+	env.pi.appendEntry(LONEWOLF_STATE_ENTRY_TYPE, { ...snap, enhancement: { phase: "executing" }, goal });
+	await env.emit("session_start", { reason: "reload" });
+
+	await env.runCommand("handoff");
+	const res = await env.tools.get(WRITE_HANDOFF_TOOL_NAME).execute("wh-warn", {
+		nextSessionFocus: "Address 11th requirement",
+		goalUpdates: { addCriteria: ["New 11th user requirement"] },
+		verifiedState: ["10 milestones verified"],
+		uncertaintiesAndBlockers: [],
+		rejectedAlternatives: [],
+		artifactRefs: ["README.md"],
+		nextActions: ["Handle 11th requirement"],
+		isTaskComplete: true,
+	}, undefined, undefined, env.ctx);
+
+	assert.equal(res.details.isTaskComplete, false);
+	assert.ok(Array.isArray(res.details.warnings) && res.details.warnings.length > 0);
+	assert.ok(Array.isArray(res.details.gaps) && res.details.gaps.some((g: string) => /10 criteria/i.test(g)));
+	assert.equal(readChainMeta(root, chainId)?.status, "pending");
+	assert.ok(readChainLock(root, chainId), "lock must remain held when completion is refused");
+	assert.equal(getLonewolfHudState(env.sessionId)?.phase, "handoff_ready");
+	await env.runCommand("off");
+});
+
+test("goalCorrupt protection survives normal and emergency overflow handoffs into the next session", async (t) => {
+	for (const kind of ["normal", "overflow"] as const) {
+		const cwd = makeWorkspace(t);
+		const root = getHandoffRoot(cwd);
+		const env1 = createMockEnv(cwd, { sessionId: `sess-corrupt-${kind}-1` });
+		t.after(() => clearLonewolfHudState(env1.sessionId));
+		registerLonewolf(env1.pi);
+		await env1.emit("session_start", { reason: "startup" });
+		await env1.runCommand(`on corrupt-${kind} --auto-switch off`);
+		const chainId = getLonewolfHudState(env1.sessionId)!.chainId;
+
+		const snap = restoreState(env1.branchEntries, DEFAULT_CONFIG)!;
+		env1.pi.appendEntry(LONEWOLF_STATE_ENTRY_TYPE, {
+			...snap,
+			enhancement: { phase: "executing" },
+			goal: { schemaVersion: 999, objective: "broken" },
+		});
+		await env1.emit("session_start", { reason: "reload" });
+
+		if (kind === "normal") {
+			await env1.runCommand("handoff");
+			const r1 = await env1.tools.get(WRITE_HANDOFF_TOOL_NAME).execute("c1", {
+				nextSessionFocus: "Inspect",
+				verifiedState: ["Verified something"],
+				uncertaintiesAndBlockers: [],
+				rejectedAlternatives: [],
+				artifactRefs: [],
+				nextActions: [],
+				isTaskComplete: true,
+			}, undefined, undefined, env1.ctx);
+			assert.equal(r1.details.isTaskComplete, false);
+		} else {
+			await env1.emit("session_before_compact", { reason: "overflow", branchEntries: [] });
+		}
+		assert.equal(readChainMeta(root, chainId)?.goalCorrupt, true, `${kind} handoff must persist goalCorrupt`);
+
+		// Switch to next session and verify goalCorrupt protection is still active
+		const env2 = createMockEnv(cwd, { sessionId: `sess-corrupt-${kind}-2` });
+		t.after(() => clearLonewolfHudState(env2.sessionId));
+		registerLonewolf(env2.pi);
+		env1.newSessionBehavior = replaceSession(env1, env2);
+		await env1.runCommand("next");
+
+		assert.equal(restoreState(env2.branchEntries, DEFAULT_CONFIG)?.goalCorrupt, true);
+		assert.equal(readChainMeta(root, chainId)?.goalCorrupt, true);
+
+		await env2.runCommand("handoff");
+		const r2 = await env2.tools.get(WRITE_HANDOFF_TOOL_NAME).execute("c2", {
+			nextSessionFocus: "Try complete again",
+			verifiedState: ["Verified again"],
+			uncertaintiesAndBlockers: [],
+			rejectedAlternatives: [],
+			artifactRefs: [],
+			nextActions: [],
+			isTaskComplete: true,
+		}, undefined, undefined, env2.ctx);
+		assert.equal(r2.details.isTaskComplete, false, `${kind} next session must still refuse auto-completion`);
+		assert.equal(readChainMeta(root, chainId)?.status, "pending");
+		await env2.runCommand("off");
+	}
+});
+
+test("progressNote-only update_goal calls cannot reset fast or slow stagnation circuit breakers", async (t) => {
+	// Case 1: Only progressNote updates with no other tool calls -> fast circuit breaker trips at 2 stops
+	{
+		const cwd = makeWorkspace(t);
+		const env = createMockEnv(cwd, { sessionId: "sess-note-fast" });
+		t.after(() => clearLonewolfHudState(env.sessionId));
+		registerLonewolf(env.pi);
+		await env.emit("session_start", { reason: "startup" });
+		await env.runCommand("on note-fast");
+
+		const { createChainGoal } = await import("../../src/lonewolf/goal.ts");
+		const goal = createChainGoal({
+			objective: "Fix bug",
+			acceptanceCriteria: ["Verify fix"],
+			constraints: [],
+			blockedCondition: "Ask if unclear",
+		})!;
+		const snap = restoreState(env.branchEntries, DEFAULT_CONFIG)!;
+		env.pi.appendEntry(LONEWOLF_STATE_ENTRY_TYPE, { ...snap, enhancement: { phase: "executing" }, goal });
+		await env.emit("session_start", { reason: "reload" });
+
+		for (let i = 1; i <= 2; i++) {
+			await env.tools.get(UPDATE_GOAL_TOOL_NAME).execute(`ug-fast-${i}`, {
+				progressNote: `Trying approach ${i}`,
+			}, undefined, undefined, env.ctx);
+			env.branchEntries.push({
+				type: "message",
+				id: `nf-${i}`,
+				parentId: env.branchEntries.at(-1)?.id ?? null,
+				timestamp: new Date().toISOString(),
+				message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: `note ${i}` }] } as any,
+			});
+			await env.emit("turn_end", {
+				type: "turn_end",
+				outcome: "completed",
+				messageEntryId: `nf-${i}`,
+				toolResults: [{ toolCallId: `ug-fast-${i}`, isError: false, content: [{ type: "text", text: "ok" }] }],
+				context: { pendingMessages: [] },
+			});
+			const res = await env.emit("agent_before_settle", {
+				type: "agent_before_settle",
+				outcome: "completed",
+				entries: [],
+				continue: false,
+				context: { canContinue: true, pendingMessages: [], contextEntries: [], contextMessages: [], llmMessages: [] },
+			});
+			if (i === 1) assert.equal(res?.continue, true);
+			else assert.equal(res, undefined, "2nd progressNote-only stop must trip fast fuse");
+		}
+		const paused = restoreState(env.branchEntries, DEFAULT_CONFIG)!;
+		assert.equal(paused.goal?.loopStatus, "paused");
+		assert.equal(paused.goal?.pauseReason, "stagnant");
+		assert.equal(paused.goal?.progressNote, "Trying approach 2");
+		await env.runCommand("off");
+	}
+
+	// Case 2: Real tool calls + progressNote-only updates -> slow circuit breaker still trips at 5 nudges
+	{
+		const cwd = makeWorkspace(t);
+		const env = createMockEnv(cwd, { sessionId: "sess-note-slow" });
+		t.after(() => clearLonewolfHudState(env.sessionId));
+		registerLonewolf(env.pi);
+		await env.emit("session_start", { reason: "startup" });
+		await env.runCommand("on note-slow");
+
+		const { createChainGoal } = await import("../../src/lonewolf/goal.ts");
+		const goal = createChainGoal({
+			objective: "Fix bug",
+			acceptanceCriteria: ["Verify fix"],
+			constraints: [],
+			blockedCondition: "Ask if unclear",
+		})!;
+		const snap = restoreState(env.branchEntries, DEFAULT_CONFIG)!;
+		env.pi.appendEntry(LONEWOLF_STATE_ENTRY_TYPE, { ...snap, enhancement: { phase: "executing" }, goal });
+		await env.emit("session_start", { reason: "reload" });
+
+		for (let i = 1; i <= 5; i++) {
+			await env.tools.get(UPDATE_GOAL_TOOL_NAME).execute(`ug-slow-${i}`, {
+				progressNote: `Still debugging iteration ${i}`,
+			}, undefined, undefined, env.ctx);
+			env.branchEntries.push({
+				type: "message",
+				id: `ns-${i}`,
+				parentId: env.branchEntries.at(-1)?.id ?? null,
+				timestamp: new Date().toISOString(),
+				message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: `try ${i}` }] } as any,
+			});
+			await env.emit("turn_end", {
+				type: "turn_end",
+				outcome: "completed",
+				messageEntryId: `ns-${i}`,
+				toolResults: [
+					{ toolCallId: `ug-slow-${i}`, isError: false, content: [{ type: "text", text: "ok" }] },
+					{ toolCallId: `read-${i}`, isError: false, content: [{ type: "text", text: "file content" }] },
+				],
+				context: { pendingMessages: [] },
+			});
+			const res = await env.emit("agent_before_settle", {
+				type: "agent_before_settle",
+				outcome: "completed",
+				entries: [],
+				continue: false,
+				context: { canContinue: true, pendingMessages: [], contextEntries: [], contextMessages: [], llmMessages: [] },
+			});
+			if (i < 5) assert.equal(res?.continue, true);
+			else assert.equal(res, undefined, "5th nudge with only progressNote changes must trip slow fuse");
+		}
+		const paused = restoreState(env.branchEntries, DEFAULT_CONFIG)!;
+		assert.equal(paused.goal?.loopStatus, "paused");
+		assert.equal(paused.goal?.pauseReason, "stagnant");
+		assert.equal(paused.goal?.nudgesWithoutGoalDelta, 5);
+		assert.equal(paused.goal?.progressNote, "Still debugging iteration 5");
+		await env.runCommand("off");
+	}
 });

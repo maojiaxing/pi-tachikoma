@@ -2,6 +2,7 @@
  * Chain-scoped ChainGoal data model, validation, redaction, shared delta merging,
  * unified completion verification, and prompt/Markdown/status rendering.
  */
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { Type, type Static } from "typebox";
 import type { GoalLoopStatus, LonewolfGoalHud } from "../shared/lonewolf-hud.ts";
@@ -9,6 +10,8 @@ import { redactSecrets } from "./redaction.ts";
 
 export const GOAL_SCHEMA_VERSION = 1;
 export const MAX_GOAL_BYTES = 8 * 1024;
+export const GOAL_RUNTIME_HEADROOM_BYTES = 1024;
+export const MAX_LAST_NUDGE_ANCHOR_ID_CHARS = 256;
 export const MAX_GOAL_CRITERIA = 10;
 
 export const GOAL_LIMITS = {
@@ -28,7 +31,7 @@ export const GOAL_LIMITS = {
 
 export type GoalCriterionStatus = "pending" | "in_progress" | "verified" | "blocked" | "dropped";
 export type GoalEvidenceKind = "command" | "file" | "git" | "observation";
-export type GoalPauseReason = "user_abort" | "stagnant";
+export type GoalPauseReason = "user_abort" | "stagnant" | "gateway_blocked";
 export type GoalLoopAction = "continue" | "blocked" | "complete";
 
 export interface GoalEvidence {
@@ -129,41 +132,37 @@ export const GOAL_BLOCKER_SCHEMA = Type.Object(
 		tried: Type.Array(Type.String(), { description: "Concrete checks or actions already attempted." }),
 		neededInput: Type.String({ description: "Smallest decision, file, or input needed from the user." }),
 	},
-	{ additionalProperties: false },
+	{
+		description: "Only include when loopAction is 'blocked'; omit when loopAction is 'continue' or 'complete'.",
+	},
 );
 
-export const GOAL_UPDATES_SCHEMA = Type.Object(
-	{
-		updates: Type.Optional(Type.Array(GOAL_UPDATE_ITEM_SCHEMA)),
-		addCriteria: Type.Optional(
-			Type.Array(Type.String(), {
-				description: "Only when the user explicitly added new requirements mid-chain. Assigned next G# automatically.",
-			}),
-		),
-		progressNote: Type.Optional(Type.String({ description: "Brief status note for this stage." })),
-		blocker: Type.Optional(GOAL_BLOCKER_SCHEMA),
-	},
-	{ additionalProperties: false },
-);
+export const GOAL_UPDATES_SCHEMA = Type.Object({
+	updates: Type.Optional(Type.Array(GOAL_UPDATE_ITEM_SCHEMA)),
+	addCriteria: Type.Optional(
+		Type.Array(Type.String(), {
+			description: "Only when the user explicitly added new requirements mid-chain. Assigned next G# automatically.",
+		}),
+	),
+	progressNote: Type.Optional(Type.String({ description: "Brief status note for this stage." })),
+	blocker: Type.Optional(GOAL_BLOCKER_SCHEMA),
+});
 
-export const UPDATE_GOAL_PARAMS_SCHEMA = Type.Object(
-	{
-		updates: Type.Optional(Type.Array(GOAL_UPDATE_ITEM_SCHEMA)),
-		addCriteria: Type.Optional(
-			Type.Array(Type.String(), {
-				description: "Only when the user explicitly added new requirements mid-chain. Assigned next G# automatically.",
-			}),
-		),
-		progressNote: Type.Optional(Type.String({ description: "Brief status note for this stage." })),
-		loopAction: Type.Optional(
-			Type.Union([Type.Literal("continue"), Type.Literal("blocked"), Type.Literal("complete")], {
-				description: "Declare whether to continue, stop as blocked, or request completion verification.",
-			}),
-		),
-		blocker: Type.Optional(GOAL_BLOCKER_SCHEMA),
-	},
-	{ additionalProperties: false },
-);
+export const UPDATE_GOAL_PARAMS_SCHEMA = Type.Object({
+	updates: Type.Optional(Type.Array(GOAL_UPDATE_ITEM_SCHEMA)),
+	addCriteria: Type.Optional(
+		Type.Array(Type.String(), {
+			description: "Only when the user explicitly added new requirements mid-chain. Assigned next G# automatically.",
+		}),
+	),
+	progressNote: Type.Optional(Type.String({ description: "Brief status note for this stage." })),
+	loopAction: Type.Optional(
+		Type.Union([Type.Literal("continue"), Type.Literal("blocked"), Type.Literal("complete")], {
+			description: "Declare whether to continue, stop as blocked, or request completion verification.",
+		}),
+	),
+	blocker: Type.Optional(GOAL_BLOCKER_SCHEMA),
+});
 
 export type GoalUpdateItem = Static<typeof GOAL_UPDATE_ITEM_SCHEMA>;
 export type GoalUpdatesInput = Static<typeof UPDATE_GOAL_PARAMS_SCHEMA>;
@@ -172,6 +171,7 @@ export interface GoalApplyResult {
 	readonly ok: boolean;
 	readonly goal: ChainGoal;
 	readonly changed: boolean;
+	readonly substantiveChanged: boolean;
 	readonly errors: readonly string[];
 	readonly warnings: readonly string[];
 }
@@ -189,6 +189,24 @@ export type ParseChainGoalResult =
 const CRITERION_ID_REGEX = /^G([1-9]\d*)$/;
 const PLACEHOLDER_SUMMARY_REGEX =
 	/^(?:done|ok|okay|yes|pass|passed|fixed|verified|complete|completed|finished|works|working|lgtm|good|green|true|n\/a|none|\.+|-+)$/i;
+const PLACEHOLDER_BLOCKER_REGEX =
+	/^(?:none|n\/a|na|null|nil|empty|无|没有|暂无|\.+|-+)$/i;
+
+function isEmptyOrPlaceholderBlocker(raw: unknown, allowPlaceholderText: boolean): boolean {
+	if (raw === null || raw === undefined) return true;
+	if (!isRecord(raw)) return false;
+	const isBlank = (value: unknown): boolean => {
+		if (value === undefined || value === null) return true;
+		if (typeof value !== "string") return false;
+		const trimmed = value.trim();
+		if (!trimmed) return true;
+		return allowPlaceholderText && PLACEHOLDER_BLOCKER_REGEX.test(trimmed);
+	};
+	if (!isBlank(raw.reason) || !isBlank(raw.neededInput)) return false;
+	if (raw.tried === undefined || raw.tried === null) return true;
+	if (!Array.isArray(raw.tried)) return false;
+	return raw.tried.every((item) => isBlank(item));
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -286,8 +304,29 @@ export function cloneChainGoal(goal: ChainGoal): ChainGoal {
 	};
 }
 
+export function normalizeNudgeAnchorId(anchorId: string | undefined): string | undefined {
+	if (!anchorId) return undefined;
+	if (anchorId.length <= MAX_LAST_NUDGE_ANCHOR_ID_CHARS) return anchorId;
+	return `sha256:${createHash("sha256").update(anchorId).digest("hex")}`;
+}
+
+function goalContentPayload(goal: ChainGoal) {
+	return {
+		schemaVersion: goal.schemaVersion,
+		objective: goal.objective,
+		criteria: goal.criteria,
+		constraints: goal.constraints,
+		blockedCondition: goal.blockedCondition,
+		...(goal.progressNote !== undefined ? { progressNote: goal.progressNote } : {}),
+		...(goal.blocker !== undefined ? { blocker: goal.blocker } : {}),
+	};
+}
+
 export function fitsGoalByteLimit(goal: ChainGoal): boolean {
-	return Buffer.byteLength(JSON.stringify(goal), "utf8") <= MAX_GOAL_BYTES;
+	const contentBytes = Buffer.byteLength(JSON.stringify(goalContentPayload(goal)), "utf8");
+	if (contentBytes > MAX_GOAL_BYTES) return false;
+	const totalBytes = Buffer.byteLength(JSON.stringify(goal), "utf8");
+	return totalBytes <= MAX_GOAL_BYTES + GOAL_RUNTIME_HEADROOM_BYTES;
 }
 
 export function createChainGoal(draft: unknown): ChainGoal | undefined {
@@ -427,7 +466,9 @@ export function parseChainGoal(raw: unknown): ParseChainGoalResult {
 	}
 
 	const pauseReason =
-		raw.pauseReason === "user_abort" || raw.pauseReason === "stagnant" ? raw.pauseReason : undefined;
+		raw.pauseReason === "user_abort" || raw.pauseReason === "stagnant" || raw.pauseReason === "gateway_blocked"
+			? raw.pauseReason
+			: undefined;
 	if (raw.pauseReason !== undefined && !pauseReason) {
 		return { ok: false, present: true, error: "Invalid pauseReason." };
 	}
@@ -447,9 +488,14 @@ export function parseChainGoal(raw: unknown): ParseChainGoalResult {
 	}
 
 	const lastNudgeAnchorId =
-		typeof raw.lastNudgeAnchorId === "string" && raw.lastNudgeAnchorId.length > 0
+		typeof raw.lastNudgeAnchorId === "string" &&
+		raw.lastNudgeAnchorId.length > 0 &&
+		raw.lastNudgeAnchorId.length <= MAX_LAST_NUDGE_ANCHOR_ID_CHARS
 			? raw.lastNudgeAnchorId
 			: undefined;
+	if (raw.lastNudgeAnchorId !== undefined && !lastNudgeAnchorId) {
+		return { ok: false, present: true, error: "Invalid lastNudgeAnchorId." };
+	}
 
 	const goal: ChainGoal = {
 		schemaVersion: GOAL_SCHEMA_VERSION,
@@ -583,15 +629,15 @@ export function applyGoalUpdates(
 		if (note) next.progressNote = note;
 	}
 
-	if (input.blocker !== undefined) {
+	if (input.loopAction === "continue" || input.loopAction === "complete") {
+		delete next.blocker;
+	} else if (input.blocker !== undefined && !isEmptyOrPlaceholderBlocker(input.blocker, true)) {
 		const blocker = parseBlocker(input.blocker);
 		if (!blocker) {
 			reportIssue("Blocker must include non-empty reason and neededInput.");
 		} else {
 			next.blocker = blocker;
 		}
-	} else if (input.loopAction === "continue" || input.loopAction === "complete") {
-		delete next.blocker;
 	}
 
 	// Keep segmentFocus pruned to still-open criteria if it exists.
@@ -615,7 +661,7 @@ export function applyGoalUpdates(
 	}
 
 	if (strict && errors.length > 0) {
-		return { ok: false, goal: current, changed: false, errors, warnings };
+		return { ok: false, goal: current, changed: false, substantiveChanged: false, errors, warnings };
 	}
 
 	if (!fitsGoalByteLimit(next)) {
@@ -623,24 +669,24 @@ export function applyGoalUpdates(
 		delete next.progressNote;
 		if (!fitsGoalByteLimit(next)) {
 			const msg = `Updated goal exceeds ${MAX_GOAL_BYTES}-byte limit; shorten summaries or notes.`;
-			if (strict) return { ok: false, goal: current, changed: false, errors: [msg], warnings };
+			if (strict) return { ok: false, goal: current, changed: false, substantiveChanged: false, errors: [msg], warnings };
 			warnings.push(msg);
-			return { ok: true, goal: current, changed: false, errors: [], warnings };
+			return { ok: true, goal: current, changed: false, substantiveChanged: false, errors: [], warnings };
 		}
 	}
 
-	const changed =
+	const substantiveChanged =
 		!isDeepStrictEqual(current.criteria, next.criteria) ||
-		current.progressNote !== next.progressNote ||
 		!isDeepStrictEqual(current.blocker, next.blocker) ||
 		current.loopStatus !== next.loopStatus;
+	const changed = substantiveChanged || current.progressNote !== next.progressNote;
 
-	if (changed) {
+	if (substantiveChanged) {
 		next.stagnantCount = 0;
 		next.nudgesWithoutGoalDelta = 0;
 	}
 
-	return { ok: true, goal: next, changed, errors: [], warnings };
+	return { ok: true, goal: next, changed, substantiveChanged, errors: [], warnings };
 }
 
 export function evaluateGoalCompletion(goal: ChainGoal): GoalCompletionResult {
@@ -678,10 +724,25 @@ export function validateFocusCriteria(goal: ChainGoal, focusCriteria: readonly s
 
 export function downgradeGoalForOverflow(goal: ChainGoal): ChainGoal {
 	const next = cloneChainGoal(goal);
+	const downgraded: GoalCriterion[] = [];
 	for (const criterion of next.criteria) {
 		if (criterion.status === "in_progress") {
 			criterion.status = "blocked";
 			criterion.reason = "Context overflow before verification; re-check workspace and Git diff.";
+			downgraded.push(criterion);
+		}
+	}
+	if (!fitsGoalByteLimit(next)) {
+		delete next.progressNote;
+	}
+	if (!fitsGoalByteLimit(next)) {
+		for (const criterion of downgraded) {
+			criterion.reason = "Overflow; re-verify.";
+		}
+	}
+	if (!fitsGoalByteLimit(next)) {
+		for (const criterion of downgraded) {
+			criterion.reason = "Overflow";
 		}
 	}
 	return next;

@@ -28,6 +28,7 @@ export interface ChainMeta {
 	status: ChainStatus;
 	goal?: ChainGoal;
 	goalCorrupt?: boolean;
+	consecutiveZeroTurnHandoffs?: number;
 	isEmergencyOverflow?: boolean;
 	activeSessionId?: string;
 	handoffPath?: string;
@@ -305,6 +306,11 @@ export function readChainMeta(handoffRoot: string, chainId: string): ChainMeta |
 				status: raw.status,
 				...(parsedGoal.ok ? { goal: cloneChainGoal(parsedGoal.goal) } : {}),
 				...(raw.goalCorrupt === true || (!parsedGoal.ok && parsedGoal.present) ? { goalCorrupt: true } : {}),
+				...(typeof raw.consecutiveZeroTurnHandoffs === "number" &&
+				Number.isInteger(raw.consecutiveZeroTurnHandoffs) &&
+				raw.consecutiveZeroTurnHandoffs > 0
+					? { consecutiveZeroTurnHandoffs: raw.consecutiveZeroTurnHandoffs }
+					: {}),
 				...(raw.isEmergencyOverflow === true ? { isEmergencyOverflow: true } : {}),
 				...(typeof raw.activeSessionId === "string" ? { activeSessionId: raw.activeSessionId } : {}),
 				...(typeof raw.handoffPath === "string" ? { handoffPath: raw.handoffPath } : {}),

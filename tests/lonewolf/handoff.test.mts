@@ -341,3 +341,43 @@ test("renderHandoffMarkdown and renderContinuationPlanMarkdown normalize milesto
 	assert.match(plan, /- \[x\] Phase 1/);
 	assert.match(plan, /Steps:/);
 });
+
+test("commitHandoff and buildEmergencyOverflowHandoff preserve goalCorrupt across handoff metadata", async (t) => {
+	const root = makeTempDir(t);
+	const chainId = "corrupt-meta-1234";
+
+	commitHandoff({
+		handoffRoot: root,
+		chainId,
+		chainIndex: 1,
+		nextSessionFocus: "Inspect broken goal",
+		markdown: "# Handoff 1\n",
+		config: DEFAULT_CONFIG,
+		goalCorrupt: true,
+		isTaskComplete: false,
+	});
+	const meta1 = readChainMeta(root, chainId);
+	assert.equal(meta1?.goalCorrupt, true);
+	assert.equal(meta1?.goal, undefined);
+
+	const state = createIdleState(DEFAULT_CONFIG);
+	state.enabled = true;
+	state.phase = "running";
+	state.chainId = "corrupt-overflow-5678";
+	state.chainIndex = 2;
+	state.goalCorrupt = true;
+
+	const fakePi = {
+		async exec() {
+			return { stdout: "", stderr: "", code: 1, killed: false, truncated: false };
+		},
+	};
+	const fakeCtx = {
+		cwd: root,
+		sessionManager: { getSessionFile: () => undefined },
+	} as never;
+	const overflowRes = await buildEmergencyOverflowHandoff(fakePi, fakeCtx, state, root, []);
+	assert.equal(overflowRes.meta.goalCorrupt, true);
+	assert.equal(overflowRes.meta.goal, undefined);
+	assert.equal(readChainMeta(root, state.chainId)?.goalCorrupt, true);
+});

@@ -25,6 +25,13 @@ export const BUILTIN_MULTI_AGENT_TOOLS = [
 	"TaskList",
 ] as const;
 
+export const GOAL_STOPPED_READONLY_WHITELIST = new Set<string>([
+	"read",
+	"grep",
+	"find",
+	"ls",
+]);
+
 export const HANDOFF_READONLY_WHITELIST = new Set<string>([
 	WRITE_HANDOFF_TOOL_NAME,
 	"read",
@@ -39,6 +46,11 @@ export const NESTED_PI_COMMAND_REGEX =
 	/(?:^|(?:&&|\|\||[;&|\r\n])\s*)pi(?:\.exe|\.cmd)?\s+(?:-p|--print|--headless|run)\b/i;
 
 export type Phase = "idle" | "running" | "handoff_required" | "handoff_ready";
+export type HandoffTriggerKind = "auto" | "manual";
+
+export function isGoalLoopStopped(goal: ChainGoal | undefined, goalCorrupt?: boolean): boolean {
+	return Boolean(goal && !goalCorrupt && (goal.loopStatus === "blocked" || goal.loopStatus === "paused"));
+}
 
 export interface LonewolfConfig {
 	promptEnhancement: boolean;
@@ -52,6 +64,9 @@ export interface LonewolfConfig {
 	retentionDays: number;
 	disallowSubagents: boolean;
 	blockedSubagentTools: string[];
+	redactToolResults: boolean;
+	blockSensitiveFiles: boolean;
+	allowedSensitivePaths: string[];
 }
 
 export const HARD_TURN_LIMIT = 85;
@@ -83,6 +98,9 @@ export const DEFAULT_CONFIG: LonewolfConfig = {
 		"spawn_agent",
 		"run_subagent",
 	],
+	redactToolResults: true,
+	blockSensitiveFiles: true,
+	allowedSensitivePaths: [],
 };
 
 export interface Enhancement {
@@ -112,6 +130,8 @@ export interface LonewolfState {
 	softWarned: boolean;
 	turnWarned: boolean;
 	handoffRetryCount: number;
+	consecutiveZeroTurnHandoffs?: number;
+	handoffTriggerKind?: HandoffTriggerKind;
 	lastHandoffPath?: string;
 	triggerReason?: string;
 	config: LonewolfConfig;
@@ -127,6 +147,7 @@ export function cloneConfig(config: LonewolfConfig): LonewolfConfig {
 	return {
 		...config,
 		blockedSubagentTools: [...config.blockedSubagentTools],
+		allowedSensitivePaths: [...config.allowedSensitivePaths],
 	};
 }
 
@@ -232,6 +253,10 @@ export function persistState(pi: Pick<ExtensionAPI, "appendEntry">, state: Lonew
 		softWarned: state.softWarned,
 		turnWarned: state.turnWarned,
 		handoffRetryCount: state.handoffRetryCount,
+		...(typeof state.consecutiveZeroTurnHandoffs === "number" && state.consecutiveZeroTurnHandoffs > 0
+			? { consecutiveZeroTurnHandoffs: state.consecutiveZeroTurnHandoffs }
+			: {}),
+		...(state.handoffTriggerKind ? { handoffTriggerKind: state.handoffTriggerKind } : {}),
 		...(state.lastHandoffPath !== undefined ? { lastHandoffPath: state.lastHandoffPath } : {}),
 		...(state.triggerReason !== undefined ? { triggerReason: state.triggerReason } : {}),
 		config: cloneConfig(state.config),
@@ -252,6 +277,9 @@ export function normalizeConfig(raw: unknown, fallback: LonewolfConfig): Lonewol
 	const blockedRaw = Array.isArray(raw.blockedSubagentTools)
 		? raw.blockedSubagentTools.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
 		: fallback.blockedSubagentTools;
+	const allowedSensitiveRaw = Array.isArray(raw.allowedSensitivePaths)
+		? raw.allowedSensitivePaths.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+		: fallback.allowedSensitivePaths;
 	return {
 		promptEnhancement: typeof raw.promptEnhancement === "boolean" ? raw.promptEnhancement : fallback.promptEnhancement,
 		maxTokens: typeof raw.maxTokens === "number" && Number.isInteger(raw.maxTokens) && raw.maxTokens > 0
@@ -278,6 +306,9 @@ export function normalizeConfig(raw: unknown, fallback: LonewolfConfig): Lonewol
 			: fallback.retentionDays,
 		disallowSubagents: typeof raw.disallowSubagents === "boolean" ? raw.disallowSubagents : fallback.disallowSubagents,
 		blockedSubagentTools: [...blockedRaw],
+		redactToolResults: typeof raw.redactToolResults === "boolean" ? raw.redactToolResults : fallback.redactToolResults,
+		blockSensitiveFiles: typeof raw.blockSensitiveFiles === "boolean" ? raw.blockSensitiveFiles : fallback.blockSensitiveFiles,
+		allowedSensitivePaths: [...allowedSensitiveRaw],
 	};
 }
 
@@ -394,6 +425,14 @@ export function restoreState(
 			handoffRetryCount: typeof data.handoffRetryCount === "number" && Number.isInteger(data.handoffRetryCount) && data.handoffRetryCount >= 0
 				? data.handoffRetryCount
 				: 0,
+			...(typeof data.consecutiveZeroTurnHandoffs === "number" &&
+			Number.isInteger(data.consecutiveZeroTurnHandoffs) &&
+			data.consecutiveZeroTurnHandoffs > 0
+				? { consecutiveZeroTurnHandoffs: data.consecutiveZeroTurnHandoffs }
+				: {}),
+			...(data.handoffTriggerKind === "auto" || data.handoffTriggerKind === "manual"
+				? { handoffTriggerKind: data.handoffTriggerKind }
+				: {}),
 			...(typeof data.lastHandoffPath === "string" && data.lastHandoffPath.length > 0 ? { lastHandoffPath: data.lastHandoffPath } : {}),
 			...(typeof data.triggerReason === "string" && data.triggerReason.length > 0 ? { triggerReason: data.triggerReason } : {}),
 			config: normalizeConfig(data.config, fallbackConfig),
@@ -465,6 +504,7 @@ export function syncToolPolicy(
 			state.phase === "running" &&
 			!turnTool &&
 			!state.goalCorrupt &&
+			!isGoalLoopStopped(state.goal, state.goalCorrupt) &&
 			(state.goal || hasPendingGoal) &&
 			allToolNames.has(UPDATE_GOAL_TOOL_NAME)
 		) {
