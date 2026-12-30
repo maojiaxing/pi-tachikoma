@@ -965,7 +965,7 @@ export function renderGoalMarkdown(goal: ChainGoal): string {
 	for (const c of goal.criteria) {
 		let line = `- [${criterionMark(c.status)}] ${c.id}: ${c.text}`;
 		if (c.evidence) line += ` — Evidence (${c.evidence.kind} @ ${c.evidence.ref}): ${c.evidence.summary}`;
-		else if (c.reason) line += ` — Reason: ${c.reason}`;
+		if (c.reason) line += ` — Reason: ${c.reason}`;
 		lines.push(line);
 	}
 	return lines.join("\n");
@@ -980,6 +980,7 @@ export function renderGoalSection(goal: ChainGoal, lastHandoffPath?: string): st
 	if (goal.segmentFocus?.length) {
 		lines.push(`Current Segment Focus: ${goal.segmentFocus.join(", ")}`);
 	}
+	if (goal.blocker) lines.push(`Unresolved blocker: ${goal.blocker.reason} (needs: ${goal.blocker.neededInput})`);
 	if (lastHandoffPath) {
 		lines.push(`Latest Handoff File: \`${lastHandoffPath}\` (use \`read\` on disk when details are needed; if unreadable or missing critical context, stop and report the gap)`);
 	}
@@ -987,7 +988,7 @@ export function renderGoalSection(goal: ChainGoal, lastHandoffPath?: string): st
 	for (const c of goal.criteria) {
 		let line = `- [${criterionMark(c.status)}] ${c.id}: ${c.text}`;
 		if (c.evidence) line += ` | Evidence(${c.evidence.kind} @ ${c.evidence.ref}): ${c.evidence.summary}`;
-		else if (c.reason) line += ` | Reason: ${c.reason}`;
+		if (c.reason) line += ` | Reason: ${c.reason}`;
 		lines.push(line);
 	}
 	if (goal.constraints.length > 0) {
@@ -1022,7 +1023,7 @@ export function renderGoalStatusDetails(goal: ChainGoal): string {
 	for (const c of goal.criteria) {
 		let line = `  [${criterionMark(c.status)}] ${c.id}: ${c.text}`;
 		if (c.evidence) line += ` (${c.evidence.kind} @ ${c.evidence.ref}: ${c.evidence.summary})`;
-		else if (c.reason) line += ` (${c.reason})`;
+		if (c.reason) line += ` (${c.reason})`;
 		lines.push(line);
 	}
 	return lines.join("\n");

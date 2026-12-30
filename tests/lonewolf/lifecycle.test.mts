@@ -1,6 +1,6 @@
 /** Lifecycle tests: hooks, tool blocking, incremental tool policy, session_tree/fork, worktree cwd drift, cross-session handoff, and child session isolation. */
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,7 +10,7 @@ import lonewolfExtension from "../../extensions/lonewolf.ts";
 import { registerCommandAliases } from "../../src/commands/aliases.ts";
 import { registerLonewolf } from "../../src/lonewolf/register.ts";
 import { commitHandoff } from "../../src/lonewolf/handoff.ts";
-import { acquireChainLock, getHandoffRoot, listAllChainDirs, listPendingChains, readChainLock, readChainMeta, releaseChainLock } from "../../src/lonewolf/lock.ts";
+import { acquireChainLock, getChainDir, getHandoffRoot, listAllChainDirs, listPendingChains, META_FILENAME, readChainLock, readChainMeta, releaseChainLock } from "../../src/lonewolf/lock.ts";
 import { DEFAULT_CONFIG, LONEWOLF_STATE_ENTRY_TYPE, restoreState, UPDATE_GOAL_TOOL_NAME, WRITE_HANDOFF_TOOL_NAME } from "../../src/lonewolf/state.ts";
 import { clearBackgroundActivity, setBackgroundAgentCount } from "../../src/shared/background-activity.ts";
 import { runInChildSessionContext } from "../../src/shared/child-session-context.ts";
@@ -164,11 +164,13 @@ function createMockEnv(cwd: string, options?: {
 			getSessionId: () => env.sessionId,
 			getSessionFile: () => env.sessionFile,
 			getBranch: () => [...env.branchEntries],
+			getEntries: () => [...env.branchEntries],
 		},
 		ui: {
 			notify(message: string, type = "info") { notifications.push({ message, type }); },
 			setStatus(key: string, text: string | undefined) { statuses.set(key, text); },
 			setEditorText(text: string) { env.editorText = text; },
+			async confirm() { return false; },
 			async select(_title: string, opts: string[]) { return env.selectChoice ?? opts[0]; },
 		},
 		isIdle: () => env.idle,
@@ -501,6 +503,33 @@ function replaceSession(from: MockEnv, to: MockEnv, unrelated?: MockEnv) {
 	};
 }
 
+test("off during the Git snapshot invalidates the pending completion handoff", async (t) => {
+	const env = createMockEnv(makeWorkspace(t));
+	registerLonewolf(env.pi);
+	await env.runCommand("handoff");
+	const root = getHandoffRoot(env.cwd);
+	const chainId = getLonewolfHudState(env.sessionId)!.chainId;
+	let release!: () => void;
+	const snapshot = new Promise<void>(resolve => { release = resolve; });
+	const git = t.mock.method(env.pi, "exec", async () => {
+		await snapshot;
+		return { stdout: "", stderr: "", code: 1, killed: false };
+	});
+	const writing = env.tools.get(WRITE_HANDOFF_TOOL_NAME).execute("old", {
+		nextSessionFocus: "Done", verifiedState: ["Verified result"], uncertaintiesAndBlockers: [],
+		rejectedAlternatives: [], artifactRefs: [], nextActions: [], isTaskComplete: true,
+	}, undefined, undefined, env.ctx);
+	assert.equal(git.mock.callCount(), 1);
+	await env.runCommand("off");
+	release();
+	await assert.rejects(writing, /no longer active/i);
+	assert.equal(readChainMeta(root, chainId)?.status, "stopped");
+	assert.equal(readChainLock(root, chainId), undefined);
+	assert.deepEqual(listAllChainDirs(root), [chainId]);
+	assert.equal(restoreState(env.branchEntries, DEFAULT_CONFIG)?.phase, "idle");
+	assert.equal(getLonewolfHudState(env.sessionId), undefined);
+});
+
 test("unfinished handoffs continue past segment 8 and stop when the task is complete", async t => {
 	const cwd = makeWorkspace(t);
 	let env = createMockEnv(cwd);
@@ -772,6 +801,58 @@ test("clean --all cannot resurrect a completed segment via an earlier running br
 	assert.deepEqual(listAllChainDirs(root), []);
 	assert.match(env.notifications.at(-1)!.message, /lonewolf on/);
 });
+
+for (const status of ["blocked", "paused", "goalCorrupt"] as const) {
+	test(`unstarted ${status} handoff survives quit after next and resume, but is consumed after chat`, async (t) => {
+		const cwd = makeWorkspace(t);
+		const root = getHandoffRoot(cwd);
+		const session = () => {
+			const env = createMockEnv(cwd);
+			registerLonewolf(env.pi);
+			t.after(() => clearLonewolfHudState(env.sessionId));
+			return env;
+		};
+		const source = session();
+		await source.runCommand("on unstarted");
+		const snap = restoreState(source.branchEntries, DEFAULT_CONFIG)!;
+		const chainId = snap.chainId!;
+		const { createChainGoal } = await import("../../src/lonewolf/goal.ts");
+		const goal = createChainGoal({ objective: "Check output", acceptanceCriteria: ["Verify"], constraints: [], blockedCondition: "Ask user" })!;
+		if (status !== "goalCorrupt") goal.loopStatus = status;
+		source.pi.appendEntry(LONEWOLF_STATE_ENTRY_TYPE, {
+			...snap, enhancement: { phase: "executing" }, ...(status === "goalCorrupt" ? { goalCorrupt: true } : { goal }),
+		});
+		await source.emit("session_start", { reason: "reload" });
+		await source.runCommand("handoff");
+		await source.tools.get(WRITE_HANDOFF_TOOL_NAME).execute("save", {
+			nextSessionFocus: "Wait", verifiedState: [], uncertaintiesAndBlockers: [], rejectedAlternatives: [], artifactRefs: [], nextActions: [],
+		}, undefined, undefined, source.ctx);
+		const original = readChainMeta(root, chainId)!;
+		assert.equal(original.status, "pending");
+		for (const command of ["next", `resume ${chainId}`, "resume"]) {
+			const from = command === "next" ? source : session();
+			const target = session();
+			from.newSessionBehavior = replaceSession(from, target);
+			await from.runCommand(command);
+			assert.equal(getLonewolfHudState(target.sessionId)?.chainIndex, 2);
+			assert.equal(readChainLock(root, chainId)?.sessionId, target.sessionId);
+			assert.ok(!target.branchEntries.some(e => e.type === "message"));
+			assert.equal(target.sentUserMessages.length, 0);
+			if (command === "resume") recordKickoff(target, "Inspect the handoff");
+			await target.emit("session_shutdown", { reason: "quit" });
+			assert.equal(readChainLock(root, chainId), undefined);
+			if (command !== "resume") {
+				assert.deepEqual(listPendingChains(root), [{ chainId, meta: original }]);
+			} else {
+				assert.deepEqual(listPendingChains(root), []);
+				assert.equal(readChainMeta(root, chainId)?.activeSessionId, target.sessionId);
+				await target.emit("session_start", { reason: "resume" });
+				assert.equal(getLonewolfHudState(target.sessionId)?.chainIndex, 2);
+				await target.runCommand("off");
+			}
+		}
+	});
+}
 
 test("cancelled or failed resume keeps the original lock and returns the target to the pending list", async (t) => {
 	const cwd = makeWorkspace(t);
@@ -1650,7 +1731,8 @@ test("blocked and paused goals skip auto-handoff, pause auto-switch, block mutat
 	assert.deepEqual(promptOpts.selectedTools, ["read"]);
 	assert.equal((await env2.emit("tool_call", { type: "tool_call", toolName: "edit", input: {} }))?.block, true);
 
-	// Interactive user input resumes blocked -> active and restores full tools
+	// User confirms the answer resolves the blocker before restoring full tools.
+	t.mock.method(env2.ctx.ui, "confirm", async () => true);
 	await env2.emit("input", { source: "interactive", text: "Use us-east-1" });
 	const resumedOpts = {
 		selectedTools: ["read", "edit", "write", "bash"],
@@ -1891,6 +1973,100 @@ test("progressNote-only update_goal calls cannot reset fast or slow stagnation c
 	}
 });
 
+for (const tool of [UPDATE_GOAL_TOOL_NAME, WRITE_HANDOFF_TOOL_NAME]) {
+	test(`${tool} completion keeps active session turn progress across wrap-up and reload`, async (t) => {
+		const env = createMockEnv(makeWorkspace(t));
+		registerLonewolf(env.pi);
+		await env.runCommand("on progress --max-turns 2");
+		const { createChainGoal } = await import("../../src/lonewolf/goal.ts");
+		const goal = createChainGoal({ objective: "Verify output", acceptanceCriteria: ["Check output"], constraints: [], blockedCondition: "Ask user" })!;
+		const snap = restoreState(env.branchEntries, DEFAULT_CONFIG)!;
+		env.pi.appendEntry(LONEWOLF_STATE_ENTRY_TYPE, {
+			...snap, config: { ...snap.config, promptEnhancement: false }, enhancement: { phase: "executing" }, goal,
+		});
+		await env.emit("session_start", { reason: "reload" });
+		const turn = async (id: string) => {
+			env.branchEntries.push({
+				type: "message", id, parentId: env.branchEntries.at(-1)?.id ?? null, timestamp: new Date().toISOString(),
+				message: { role: "assistant", stopReason: "stop" } as any,
+			});
+			if (id === "wrap") {
+				// A reload can land between the SDK appending the reply and turn_end.
+				assert.equal(restoreState(env.branchEntries, DEFAULT_CONFIG)?.turnCount, 2);
+			}
+			await env.emit("turn_end", { outcome: "completed", messageEntryId: id, toolResults: [] });
+		};
+		await turn("one");
+		await turn("two");
+		const updates = [{ id: "G1", status: "verified", evidence: { kind: "command", ref: "check", summary: "Output matched fixture" } }];
+		if (tool === WRITE_HANDOFF_TOOL_NAME) await env.runCommand("handoff");
+		const result = await env.tools.get(tool).execute("finish", tool === UPDATE_GOAL_TOOL_NAME ? { updates, loopAction: "complete" } : {
+			goalUpdates: { updates }, nextSessionFocus: "Done", verifiedState: [], uncertaintiesAndBlockers: [],
+			rejectedAlternatives: [], artifactRefs: [], nextActions: [], isTaskComplete: true,
+		}, undefined, undefined, env.ctx);
+		const root = getHandoffRoot(env.cwd);
+		assert.equal(readChainMeta(root, snap.chainId!)?.status, "completed");
+		assert.equal(readChainMeta(root, result.details.nextChainId)?.status, "active");
+		assert.equal(getLonewolfHudState(env.sessionId)?.turnCount, 2);
+		assert.equal(restoreState(env.branchEntries, DEFAULT_CONFIG)?.lastCountedEntryId, "two");
+		await turn("wrap");
+		await env.emit("agent_settled", { aborted: false });
+		await env.emit("session_start", { reason: "reload" });
+		assert.equal(getLonewolfHudState(env.sessionId)?.phase, "running");
+		assert.equal(getLonewolfHudState(env.sessionId)?.turnCount, 2);
+		await env.runCommand("status");
+		assert.match(env.notifications.at(-1)!.message, /Turns: 2\/2/);
+		assert.equal(restoreState(env.branchEntries, DEFAULT_CONFIG)?.turnWarned, true);
+		await env.emit("before_agent_start", { messageType: "user", prompt: "Next task" });
+		recordKickoff(env, "Next task");
+		await turn("three");
+		assert.equal(getLonewolfHudState(env.sessionId)?.turnCount, 3);
+		assert.equal(restoreState(env.branchEntries, DEFAULT_CONFIG)?.turnCount, 3);
+		await env.runCommand("off");
+	});
+}
+
+for (const failure of ["appendEntry", "writeChainMeta"] as const) {
+	test(`completion falls back to idle if the next chain fails in ${failure}`, async (t) => {
+		const env = createMockEnv(makeWorkspace(t));
+		const root = getHandoffRoot(env.cwd);
+		registerLonewolf(env.pi);
+		const tools = [...env.activeTools];
+		await env.runCommand("handoff");
+		const completed = getLonewolfHudState(env.sessionId)!.chainId;
+		const append = env.pi.appendEntry;
+		const checkpointError = new Error("next checkpoint failed");
+		let next: string | undefined;
+		const mock = t.mock.method(env.pi, "appendEntry", (type: string, data: any) => {
+			if (type === LONEWOLF_STATE_ENTRY_TYPE && data.phase === "running") {
+				next = data.chainId;
+				if (failure === "appendEntry") throw checkpointError;
+				// Force the atomic rename to fail after the new checkpoint was appended.
+				mkdirSync(join(getChainDir(root, data.chainId), META_FILENAME));
+			}
+			append(type, data);
+		});
+		await assert.rejects(env.tools.get(WRITE_HANDOFF_TOOL_NAME).execute("complete", {
+			nextSessionFocus: "Done", verifiedState: ["Verified output"], uncertaintiesAndBlockers: [],
+			rejectedAlternatives: [], artifactRefs: [], nextActions: [], isTaskComplete: true,
+		}, undefined, undefined, env.ctx), (err: Error) => failure === "appendEntry" ? err === checkpointError : err.message.includes(META_FILENAME));
+		mock.mock.restore();
+		assert.ok(next && next !== completed);
+		assert.equal(readChainMeta(root, completed)?.status, "completed");
+		assert.equal(readChainLock(root, completed), undefined);
+		assert.equal(readChainMeta(root, next), undefined);
+		assert.equal(readChainLock(root, next), undefined);
+		assert.equal(restoreState(env.branchEntries, DEFAULT_CONFIG)?.phase, "idle");
+		assert.deepEqual(env.activeTools, tools);
+		assert.equal(getLonewolfHudState(env.sessionId), undefined);
+		assert.equal(env.statuses.get("lonewolf"), undefined);
+		await env.emit("session_start", { reason: "reload" });
+		assert.equal(getLonewolfHudState(env.sessionId), undefined);
+		assert.equal(readChainLock(root, next), undefined);
+		assert.equal(readChainMeta(root, completed)?.status, "completed");
+	});
+}
+
 test("task completion keeps lonewolf active on a fresh chain without returning to idle or triggering wrap-up handoff", async (t) => {
 	const cwd = makeWorkspace(t);
 	const env = createMockEnv(cwd, { sessionId: "sess-stay-lonewolf" });
@@ -1970,7 +2146,13 @@ test("task completion keeps lonewolf active on a fresh chain without returning t
 		context: { canContinue: true, pendingMessages: [], contextEntries: [], contextMessages: [], llmMessages: [] },
 	});
 	assert.equal(settle, undefined);
+	const threshold = { reason: "threshold", branchEntries: env.branchEntries };
+	assert.equal(await env.emit("session_before_compact", threshold), undefined);
 	await env.emit("agent_settled", { type: "agent_settled", aborted: false });
+	assert.equal(env.sentUserMessages.length, 0);
+	assert.equal(getLonewolfHudState(env.sessionId)?.phase, "running");
+	assert.equal(getLonewolfHudState(env.sessionId)?.turnCount, 0);
+	assert.equal(await env.emit("session_before_compact", { ...threshold, reason: "overflow" }), undefined);
 
 	// Reloading after completion keeps lonewolf active on chain2 with 0 turns and awaiting_task
 	await env.emit("session_start", { reason: "reload" });
@@ -1984,6 +2166,20 @@ test("task completion keeps lonewolf active on a fresh chain without returning t
 	assert.equal(restored.lastHandoffPath, undefined);
 	assert.equal(restored.config.maxTokens, 10_000);
 	assert.equal(restored.config.autoSwitch, false);
+
+	// The SDK also checks compaction before starting the next prompt.
+	const prompt = "Next task";
+	const input = await env.emit("input", { source: "interactive", text: prompt, images: [] });
+	assert.equal(await env.emit("session_before_compact", threshold), undefined);
+	await env.emit("before_agent_start", {
+		messageType: "user", prompt, images: input?.images, systemPromptOptions: { sections: {}, selectedTools: ["read"] },
+	});
+	recordKickoff(env, prompt);
+	assert.equal(restoreState(env.branchEntries, DEFAULT_CONFIG)?.awaitingNextTaskTurn, undefined);
+	assert.deepEqual(await env.emit("session_before_compact", threshold), { cancel: true });
+	assert.equal(getLonewolfHudState(env.sessionId)?.phase, "handoff_required");
+	await env.emit("agent_settled", { aborted: false });
+	assert.equal(env.sentUserMessages.length, 1);
 
 	// Only explicit /lonewolf off returns to idle and releases chain2's lock
 	await env.runCommand("off");
@@ -2055,6 +2251,21 @@ test("rejected 11th addCriteria during write_handoff persists blocker across seg
 	assert.equal(env2.sentUserMessages.length, 0, "blocked segment must not auto-kickoff");
 	assert.equal((await env2.emit("tool_call", { type: "tool_call", toolName: UPDATE_GOAL_TOOL_NAME, input: { loopAction: "complete" } }))?.block, true);
 
+	const ask = async (env: MockEnv, text: string) => {
+		const opts = { selectedTools: ["read", "edit"], sections: {} as Record<string, string> };
+		await env.emit("input", { source: "interactive", text });
+		await env.emit("before_agent_start", { messageType: "user", prompt: text, systemPromptOptions: opts });
+		return opts;
+	};
+	const progress = await ask(env2, "目前进度如何？");
+	assert.match(progress.sections.pi_tachikoma_goal, /New 11th user requirement/);
+	assert.deepEqual(progress.selectedTools, ["read"]);
+	assert.deepEqual(restoreState(env2.branchEntries, DEFAULT_CONFIG)?.goal?.blocker, meta1.goal?.blocker);
+	const premature = await env2.tools.get(UPDATE_GOAL_TOOL_NAME).execute("too-soon", { loopAction: "complete" }, undefined, undefined, env2.ctx);
+	assert.equal(premature.details.complete, false);
+	assert.match(premature.details.gaps.join(" "), /New 11th user requirement/);
+	assert.deepEqual(readChainMeta(root, chainId)?.goal?.blocker, meta1.goal?.blocker);
+
 	await env2.runCommand("handoff");
 	const r2 = await env2.tools.get(WRITE_HANDOFF_TOOL_NAME).execute("wh-11-2", {
 		nextSessionFocus: "Try complete again",
@@ -2067,7 +2278,22 @@ test("rejected 11th addCriteria during write_handoff persists blocker across seg
 	}, undefined, undefined, env2.ctx);
 	assert.equal(r2.details.isTaskComplete, false);
 	assert.equal(readChainMeta(root, chainId)?.status, "pending");
-	await env2.runCommand("off");
+	const env3 = createMockEnv(cwd);
+	t.after(() => clearLonewolfHudState(env3.sessionId));
+	registerLonewolf(env3.pi);
+	env2.newSessionBehavior = replaceSession(env2, env3);
+	await env2.runCommand("next");
+	t.mock.method(env3.ctx.ui, "confirm", async (_title: string, message: string) => {
+		assert.match(message, /New 11th user requirement/);
+		return true;
+	});
+	const resumed = await ask(env3, "确认第 11 项不在本次范围内");
+	assert.ok(resumed.selectedTools.includes(UPDATE_GOAL_TOOL_NAME));
+	assert.equal(readChainMeta(root, chainId)?.goal?.blocker, undefined);
+	const completed = await env3.tools.get(UPDATE_GOAL_TOOL_NAME).execute("confirmed", { loopAction: "complete" }, undefined, undefined, env3.ctx);
+	assert.equal(completed.details.complete, true);
+	assert.equal(readChainMeta(root, chainId)?.status, "completed");
+	await env3.runCommand("off");
 });
 
 test("all-dropped criteria pause the continuation loop instead of urging completion while mixed verified+dropped still completes", async (t) => {

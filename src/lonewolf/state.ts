@@ -126,6 +126,7 @@ export interface LonewolfState {
 	withdrawnTools?: string[];
 	turnCount: number;
 	lastCountedEntryId?: string;
+	awaitingNextTaskTurn?: true;
 	chainIndex: number;
 	softWarned: boolean;
 	turnWarned: boolean;
@@ -249,6 +250,7 @@ export function persistState(pi: Pick<ExtensionAPI, "appendEntry">, state: Lonew
 		...(state.withdrawnTools !== undefined ? { withdrawnTools: [...state.withdrawnTools] } : {}),
 		turnCount: state.turnCount,
 		...(state.lastCountedEntryId ? { lastCountedEntryId: state.lastCountedEntryId } : {}),
+		...(state.awaitingNextTaskTurn ? { awaitingNextTaskTurn: true } : {}),
 		chainIndex: state.chainIndex,
 		softWarned: state.softWarned,
 		turnWarned: state.turnWarned,
@@ -377,8 +379,14 @@ function restoreTurns(entries: readonly SessionEntry[], tip: number, latest: Rec
 		lastCountedEntryId = data.lastCountedEntryId;
 	}
 
+	let awaitingNextTaskTurn = latest.awaitingNextTaskTurn === true && latest.phase === "running";
 	for (let i = start + 1; i < entries.length; i++) {
 		const entry = entries[i];
+		if (awaitingNextTaskTurn) {
+			// Completion replies before the next user message are not execution turns.
+			if (i > tip && entry.type === "message" && entry.message.role === "user") awaitingNextTaskTurn = false;
+			continue;
+		}
 		if (entry.type === "custom" && entry.customType === LONEWOLF_PAUSE_ENTRY_TYPE) running = false;
 		if (isSnapshot(entry)) running = countsTurns(entry.data);
 		if (isRecord(latest.enhancement) && entry.id === latest.enhancement.a1) continue;
@@ -388,7 +396,11 @@ function restoreTurns(entries: readonly SessionEntry[], tip: number, latest: Rec
 		turnCount++;
 		lastCountedEntryId = entry.id;
 	}
-	return lastCountedEntryId ? { turnCount, lastCountedEntryId } : { turnCount };
+	return {
+		turnCount,
+		...(lastCountedEntryId ? { lastCountedEntryId } : {}),
+		...(awaitingNextTaskTurn ? { awaitingNextTaskTurn: true as const } : {}),
+	};
 }
 
 /** Restore the latest lonewolf state from the current session branch (not full session entries). */

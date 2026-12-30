@@ -19,6 +19,7 @@ import {
 	parseChainGoal,
 	renderGoalMarkdown,
 	renderGoalSection,
+	renderGoalStatusDetails,
 	summarizeGoalForHud,
 	summarizeGoalOneLine,
 	validateFocusCriteria,
@@ -205,6 +206,24 @@ test("evaluateGoalCompletion handles dropped criteria, addCriteria, blockers, an
 		addCriteria: Array.from({ length: MAX_GOAL_CRITERIA }, (_, i) => `Extra criterion ${i + 1}`),
 	});
 	assert.equal(many.ok, false);
+});
+
+test("blocked criteria show current reasons alongside earlier evidence in every goal view", () => {
+	const prior = applyGoalUpdates(createChainGoal(makeDraft())!, {
+		updates: [
+			{ id: "G1", status: "verified", evidence: { kind: "file", ref: "export.ts:7", summary: "Export emitted UTF-8" } },
+			{ id: "G2", status: "in_progress", evidence: { kind: "command", ref: "test csv", summary: "First two cases passed" } },
+		],
+	}).goal;
+	const blocked = applyGoalUpdates(prior, { updates: [{ id: "G1", status: "blocked", reason: "Fixture changed" }] }).goal;
+	const overflowed = downgradeGoalForOverflow(blocked);
+	for (const render of [renderGoalSection, renderGoalMarkdown, renderGoalStatusDetails]) {
+		const text = render(overflowed);
+		assert.match(text, /Fixture changed/);
+		assert.match(text, /Export emitted UTF-8/);
+		assert.match(text, /Context overflow before verification/);
+		assert.match(text, /First two cases passed/);
+	}
 });
 
 test("downgradeGoalForOverflow preserves verified evidence and downgrades in_progress items", () => {

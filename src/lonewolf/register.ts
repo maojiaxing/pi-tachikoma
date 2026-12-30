@@ -328,7 +328,6 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 	let switchingChainId: string | undefined;
 	let lastCwd = "";
 	let pendingUserResume = false;
-	let awaitingNextTaskTurn = false;
 	let hasToolActionSinceLastNudge = false;
 	let hasGoalDeltaSinceLastNudge = false;
 	const noOpGoalCallIds = new Set<string>();
@@ -394,14 +393,13 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 		enhancement.reset();
 		resetNudgeTracking();
 		pendingUserResume = false;
-		awaitingNextTaskTurn = false;
 		const prevWithdrawn = state.withdrawnTools ? [...state.withdrawnTools] : [];
 		state = createIdleState(baseConfig);
 		if (keepLastPath) state.lastHandoffPath = keepLastPath;
 		state.withdrawnTools = prevWithdrawn;
 		syncToolPolicy(pi, state);
-		persistState(pi, state);
 		syncHudAndStatus(pi, ctx, state);
+		persistState(pi, state);
 	};
 
 	const continueInLonewolfAfterCompletion = (
@@ -411,21 +409,27 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 		const sessionId = safeSessionId(ctx);
 		const preservedConfig = cloneConfig(state.config);
 		const prevWithdrawn = state.withdrawnTools ? [...state.withdrawnTools] : [];
-		const nextChainId = reserveChainId(handoffRoot);
-		const lock = acquireChainLock(handoffRoot, nextChainId, sessionId);
-		if (!lock.ok) {
-			resetToIdle(ctx, preservedConfig);
-			safeNotify(ctx, COMMAND_TEXT.lockBusy(nextChainId, lock.ownerPid), "error");
-			return undefined;
-		}
+		let lockedChainId: string | undefined;
 		try {
+			const nextChainId = reserveChainId(handoffRoot);
+			const lock = acquireChainLock(handoffRoot, nextChainId, sessionId);
+			if (!lock.ok) {
+				resetToIdle(ctx, preservedConfig);
+				safeNotify(ctx, COMMAND_TEXT.lockBusy(nextChainId, lock.ownerPid), "error");
+				return undefined;
+			}
+			lockedChainId = nextChainId;
 			enhancement.reset();
 			resetNudgeTracking();
 			pendingUserResume = false;
 			pendingHandoffPrompt = undefined;
-			awaitingNextTaskTurn = true;
 			state = {
 				...createIdleState(preservedConfig),
+				// A new goal in the same session still uses the current turn budget.
+				turnCount: state.turnCount,
+				lastCountedEntryId: state.lastCountedEntryId,
+				turnWarned: state.turnWarned,
+				awaitingNextTaskTurn: true,
 				enabled: true,
 				phase: "running",
 				enhancement: { phase: preservedConfig.promptEnhancement ? "awaiting_task" : "executing" },
@@ -446,7 +450,9 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 			syncHudAndStatus(pi, ctx, state);
 			return nextChainId;
 		} catch (error) {
-			releaseChainLock(handoffRoot, nextChainId);
+			if (lockedChainId) releaseChainLock(handoffRoot, lockedChainId);
+			// The previous chain is final. Even a second checkpoint failure must not revive it or mask the first error.
+			try { resetToIdle(ctx, preservedConfig); } catch { /* Best-effort idle checkpoint. */ }
 			throw error;
 		}
 	};
@@ -483,7 +489,6 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 		try {
 			resetNudgeTracking();
 			pendingUserResume = false;
-			awaitingNextTaskTurn = false;
 			state = {
 				...createIdleState(config),
 				enabled: true,
@@ -527,7 +532,6 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 		pauseOnTurn = false;
 		resetNudgeTracking();
 		pendingUserResume = false;
-		awaitingNextTaskTurn = false;
 		if (reason === "tree" && state.enabled && state.chainId && state.handoffRoot &&
 			(!restored?.enabled || restored.chainId !== state.chainId || restored.handoffRoot !== state.handoffRoot)) {
 			releaseChainLock(state.handoffRoot, state.chainId);
@@ -650,8 +654,12 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 				},
 				withSession: async (replacementCtx) => {
 					if (!pending.rollback || target !== replacementCtx.sessionManager) return;
-					if (goalCorrupt) {
+					if (goalCorrupt || goalStopped) {
+						// SDK setup entries alone do not create a session file. Keep rollback until shutdown.
+						pendingHandoffs.set(target, pending);
 						delivered = true;
+					}
+					if (goalCorrupt) {
 						safeNotify(
 							replacementCtx,
 							LIFECYCLE_TEXT.goalCorruptSessionSwitched(
@@ -664,7 +672,6 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 						return;
 					}
 					if (goalStopped) {
-						delivered = true;
 						const neededInput =
 							meta.goal?.blocker?.neededInput ??
 							meta.goal?.criteria
@@ -705,8 +712,8 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 		} finally {
 			const sourceStillOwnsLock = switchingChainId === chainId;
 			switchingChainId = undefined;
-			if (target) pendingHandoffs.delete(target);
 			if (!delivered) {
+				if (target) pendingHandoffs.delete(target);
 				if (snapshot?.rollback) snapshot.rollback();
 				else if (!sourceStillOwnsLock) releaseChainLock(handoffRoot, chainId);
 			}
@@ -726,7 +733,6 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 		enhancement.reset();
 		resetNudgeTracking();
 		pendingUserResume = false;
-		awaitingNextTaskTurn = false;
 		lastCwd = ctx.cwd;
 		pendingHandoffPrompt = undefined;
 
@@ -861,29 +867,35 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 		enhancement.reset();
 		resetNudgeTracking();
 		pendingUserResume = false;
-		awaitingNextTaskTurn = false;
 		lastCwd = ctx.cwd;
 		pendingHandoffPrompt = undefined;
 		restoreFromBranch(ctx, "tree");
 	});
 
-	pi.on("before_agent_start", (event, ctx) => {
+	pi.on("before_agent_start", async (event, ctx) => {
 		const interactiveUserStart = pendingUserResume && event.messageType === "user";
 		pendingUserResume = false;
-		awaitingNextTaskTurn = false;
+		if (event.messageType === "user") delete state.awaitingNextTaskTurn;
 
 		if (!state.enabled) return;
 
 		// Natural resume on genuine interactive user input only (never on Chain #2 kickoff U1 or U2).
 		if (interactiveUserStart && state.phase === "running" && state.goal && !state.goalCorrupt) {
 			resetNudgeTracking();
-			if (state.goal.loopStatus === "paused" || state.goal.loopStatus === "blocked") {
-				state.goal.loopStatus = "active";
-				state.goal.stagnantCount = 0;
-				state.goal.nudgesWithoutGoalDelta = 0;
-				delete state.goal.pauseReason;
-				delete state.goal.blocker;
-				delete state.goal.lastNudgeAnchorId;
+			const goal = state.goal;
+			const blocker = goal.blocker;
+			const resume = blocker ? ctx.hasUI && await ctx.ui.confirm(
+				"Has this Lonewolf blocker been resolved?",
+				`${blocker.reason}\n${blocker.neededInput}\nConfirm to clear the blocker and resume execution.`,
+			).catch(() => false) : isGoalLoopStopped(goal);
+			if (!state.enabled) return;
+			if (resume && state.phase === "running" && state.goal === goal && goal.blocker === blocker) {
+				goal.loopStatus = "active";
+				goal.stagnantCount = 0;
+				goal.nudgesWithoutGoalDelta = 0;
+				delete goal.pauseReason;
+				delete goal.blocker;
+				delete goal.lastNudgeAnchorId;
 				persistState(pi, state);
 				syncGoalToMeta();
 				syncHudAndStatus(pi, ctx, state);
@@ -1095,7 +1107,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 			return;
 		}
 		if (event.outcome !== "completed") return;
-		if (awaitingNextTaskTurn) {
+		if (state.awaitingNextTaskTurn) {
 			if (!enhancing && event.messageEntryId && event.messageEntryId !== state.lastCountedEntryId) {
 				state.lastCountedEntryId = event.messageEntryId;
 				persistState(pi, state);
@@ -1181,6 +1193,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 			enhancement.stop(ctx, "changed");
 			return;
 		}
+		if (state.phase === "running" && state.awaitingNextTaskTurn) return;
 		if (state.phase === "handoff_ready") return { cancel: true };
 
 		if (event.reason === "threshold") {
@@ -1333,7 +1346,6 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 	});
 
 	pi.on("agent_settled", (event, ctx) => {
-		awaitingNextTaskTurn = false;
 		enhancement.settled(ctx, event.aborted);
 		if (!state.enabled || state.phase === "idle") return;
 
@@ -1447,7 +1459,6 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 		enhancement.reset();
 		resetNudgeTracking();
 		pendingUserResume = false;
-		awaitingNextTaskTurn = false;
 		const sessionId = safeSessionId(ctx);
 		const clear = pendingClears.get(ctx.sessionManager);
 		if (event.reason === "new" && clear && state.enabled && state.phase !== "idle") {
@@ -1461,7 +1472,17 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 				event.reason === "quit" ||
 				(event.reason !== "reload" && switchingChainId !== state.chainId);
 			if (shouldRelease) {
-				releaseChainLock(state.handoffRoot, state.chainId);
+				const pending = pendingHandoffs.get(ctx.sessionManager);
+				pendingHandoffs.delete(ctx.sessionManager);
+				if (
+					pending?.rollback && pending.chainId === state.chainId && pending.handoffRoot === state.handoffRoot &&
+					pending.nextChainIndex === state.chainIndex && state.phase !== "handoff_ready" &&
+					!ctx.sessionManager.getEntries().some(e => e.type === "message" && (e.message.role === "user" || e.message.role === "assistant"))
+				) {
+					pending.rollback();
+				} else {
+					releaseChainLock(state.handoffRoot, state.chainId);
+				}
 			}
 		}
 		switchingChainId = undefined;
@@ -1641,12 +1662,17 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 		defaultActive: false,
 		executionMode: "sequential",
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
-			const chainId = state.chainId ?? generateChainId();
-			const handoffRoot = state.handoffRoot ?? getHandoffRoot(ctx.cwd);
-			const chainIndex = Math.max(1, state.chainIndex || 1);
-			state.chainId = chainId;
-			state.handoffRoot = handoffRoot;
-			state.chainIndex = chainIndex;
+			const original = state;
+			const { chainId, handoffRoot, chainIndex } = original;
+			const sessionId = safeSessionId(ctx);
+			const gitSnapshot = await collectGitSnapshot(pi, ctx.cwd, { signal });
+			// Extension commands can stop or replace the chain while Git runs.
+			const owner = handoffRoot && chainId ? readChainLock(handoffRoot, chainId) : undefined;
+			if (
+				!chainId || !handoffRoot || state !== original || !state.enabled || state.phase !== "handoff_required" ||
+				state.chainId !== chainId || state.handoffRoot !== handoffRoot || state.chainIndex !== chainIndex ||
+				owner?.pid !== process.pid || owner.sessionId !== sessionId
+			) throw new Error("Lonewolf handoff is no longer active for this session.");
 
 			let goalWarnings: readonly string[] = [];
 			let rejectedAddCriteria: readonly string[] = [];
@@ -1737,7 +1763,6 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 				...goalWarnings.map((warning) => `Goal update warning during handoff: ${warning}`),
 			];
 
-			const gitSnapshot = await collectGitSnapshot(pi, ctx.cwd, { signal });
 			const sourceSession = ctx.sessionManager.getSessionFile() ?? "(in-memory)";
 			const markdown = renderHandoffMarkdown({
 				chainId,
