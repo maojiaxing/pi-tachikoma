@@ -381,3 +381,78 @@ test("commitHandoff and buildEmergencyOverflowHandoff preserve goalCorrupt acros
 	assert.equal(overflowRes.meta.goal, undefined);
 	assert.equal(readChainMeta(root, state.chainId)?.goalCorrupt, true);
 });
+
+test("buildEmergencyOverflowHandoff preserves exact-8KiB goals without producing goalCorrupt", async (t) => {
+	const { applyGoalUpdates, createChainGoal, GOAL_LIMITS, MAX_GOAL_BYTES } = await import("../../src/lonewolf/goal.ts");
+	const root = makeTempDir(t);
+	const criteria = Array.from({ length: 10 }, (_, i) => `目标${i + 1}：${"测".repeat(110)}`);
+	const constraints = Array.from({ length: 12 }, (_, i) => `约束${i + 1}：${"限".repeat(90)}`);
+	let goal = createChainGoal({
+		objective: `完成任务：${"目".repeat(60)}`,
+		acceptanceCriteria: criteria,
+		constraints,
+		blockedCondition: `阻塞条件：${"阻".repeat(60)}`,
+	})!;
+	goal = applyGoalUpdates(goal, {
+		updates: [
+			{ id: "G1", status: "in_progress" },
+			{ id: "G2", status: "verified", evidence: { kind: "file", ref: "src/app.ts:10", summary: "Checked implementation" } },
+		],
+	}).goal;
+	const contentBytes = Buffer.byteLength(
+		JSON.stringify({
+			schemaVersion: goal.schemaVersion,
+			objective: goal.objective,
+			criteria: goal.criteria,
+			constraints: goal.constraints,
+			blockedCondition: goal.blockedCondition,
+		}),
+		"utf8",
+	);
+	let diff = MAX_GOAL_BYTES - contentBytes;
+	assert.ok(diff >= 0);
+	const objPad = Math.min(diff, GOAL_LIMITS.objective - goal.objective.length);
+	goal.objective = `${goal.objective}${"a".repeat(objPad)}`;
+	diff -= objPad;
+	if (diff > 0) {
+		const bcPad = Math.min(diff, GOAL_LIMITS.blockedCondition - goal.blockedCondition.length);
+		goal.blockedCondition = `${goal.blockedCondition}${"b".repeat(bcPad)}`;
+		diff -= bcPad;
+	}
+	for (const c of goal.criteria) {
+		if (diff <= 0) break;
+		const pad = Math.min(diff, GOAL_LIMITS.criterionText - c.text.length);
+		if (pad > 0) {
+			(c as { text: string }).text = `${c.text}${"c".repeat(pad)}`;
+			diff -= pad;
+		}
+	}
+	assert.equal(diff, 0);
+
+	const state = createIdleState(DEFAULT_CONFIG);
+	state.enabled = true;
+	state.phase = "running";
+	state.chainId = "overflow-8kib-1234";
+	state.chainIndex = 1;
+	state.goal = goal;
+
+	const fakePi = {
+		async exec() {
+			return { stdout: "", stderr: "", code: 1, killed: false, truncated: false };
+		},
+	};
+	const fakeCtx = {
+		cwd: root,
+		sessionManager: { getSessionFile: () => undefined },
+	} as never;
+
+	const res = await buildEmergencyOverflowHandoff(fakePi, fakeCtx, state, root, []);
+	const reloaded = readChainMeta(root, state.chainId);
+	assert.equal(reloaded?.goalCorrupt, undefined);
+	assert.ok(reloaded?.goal);
+	assert.equal(reloaded.goal.criteria[0].status, "pending");
+	assert.equal(reloaded.goal.criteria[1].status, "verified");
+	assert.equal(reloaded.goal.criteria[1].evidence?.ref, "src/app.ts:10");
+	const handoffText = readFileSync(res.handoffPath, "utf8");
+	assert.match(handoffText, /Criteria G1 were in_progress during context overflow/);
+});

@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, s
 import { basename, join, sep } from "node:path";
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { writeFileAtomic } from "../shared/atomic-file.ts";
-import { cloneChainGoal, downgradeGoalForOverflow, type ChainGoal } from "./goal.ts";
+import { cloneChainGoal, downgradeGoalForOverflowWithInfo, type ChainGoal } from "./goal.ts";
 import {
 	getChainDir,
 	hasLiveChainLock,
@@ -629,7 +629,9 @@ export async function buildEmergencyOverflowHandoff(
 		signal,
 	});
 	const sourceSession = ctx.sessionManager.getSessionFile() ?? "(in-memory)";
-	const overflowGoal = state.goal && !state.goalCorrupt ? downgradeGoalForOverflow(state.goal) : undefined;
+	const overflowDowngrade =
+		state.goal && !state.goalCorrupt ? downgradeGoalForOverflowWithInfo(state.goal) : undefined;
+	const overflowGoal = overflowDowngrade?.goal;
 	const nextZeroTurnHandoffs = state.turnCount === 0 ? (state.consecutiveZeroTurnHandoffs ?? 0) + 1 : 0;
 
 	const markdown = renderHandoffMarkdown({
@@ -646,6 +648,11 @@ export async function buildEmergencyOverflowHandoff(
 				: ["Context overflow occurred before recent text messages could be extracted; inspect workspace files directly."],
 		uncertaintiesAndBlockers: [
 			"Emergency fallback handoff was auto-generated after a context overflow; verify the latest file edits and test results on disk.",
+			...(overflowDowngrade?.usedPendingFallback && overflowDowngrade.downgradedIds.length > 0
+				? [
+						`Criteria ${overflowDowngrade.downgradedIds.join(", ")} were in_progress during context overflow and were downgraded to pending to keep the Chain Goal within the 8 KiB limit; re-verify workspace files and Git diff before marking them verified.`,
+					]
+				: []),
 			...(stage?.u1 ? ["Verify the original user request and restrictions. Prompt enhancement is not progress or additional permission."] : []),
 		],
 		rejectedAlternatives: ["No structured rejected alternatives were recorded before context overflow."],

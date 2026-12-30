@@ -8,6 +8,7 @@ import {
 	applyGoalUpdates,
 	createChainGoal,
 	downgradeGoalForOverflow,
+	downgradeGoalForOverflowWithInfo,
 	evaluateGoalCompletion,
 	fitsGoalByteLimit,
 	GOAL_LIMITS,
@@ -22,6 +23,7 @@ import {
 	summarizeGoalOneLine,
 	validateFocusCriteria,
 } from "../../src/lonewolf/goal.ts";
+import { buildGoalContinuePrompt } from "../../src/lonewolf/messages.ts";
 import {
 	buildPlanningHandoffContext,
 	indexHandoffSections,
@@ -166,7 +168,7 @@ test("evaluateGoalCompletion handles dropped criteria, addCriteria, blockers, an
 	const goal = createChainGoal(makeDraft())!;
 	assert.equal(evaluateGoalCompletion(goal).complete, false);
 
-	// Dropping all criteria cannot complete the task
+	// Dropping all criteria cannot complete the task, and summary/continue prompt must not urge completion
 	const allDropped = applyGoalUpdates(goal, {
 		updates: [
 			{ id: "G1", status: "dropped", reason: "User cancelled" },
@@ -174,6 +176,11 @@ test("evaluateGoalCompletion handles dropped criteria, addCriteria, blockers, an
 		],
 	});
 	assert.equal(evaluateGoalCompletion(allDropped.goal).complete, false);
+	assert.match(summarizeGoalOneLine(allDropped.goal), /all criteria dropped/i);
+	assert.doesNotMatch(summarizeGoalOneLine(allDropped.goal), /all active criteria verified/i);
+	const droppedPrompt = buildGoalContinuePrompt(allDropped.goal);
+	assert.match(droppedPrompt, /dropped/i);
+	assert.match(droppedPrompt, /Do not call/i);
 
 	// Verifying G1 and dropping G2 (per user narrowing) passes completion
 	const narrowed = applyGoalUpdates(goal, {
@@ -340,18 +347,103 @@ test("runtime control fields on a near-8KiB goal never cause parseChainGoal corr
 	assert.equal(badAnchor.ok, false);
 });
 
-test("applyGoalUpdates ignores empty or placeholder blocker objects on continue/complete while still validating blocked", () => {
-	const base = createChainGoal(makeDraft())!;
-	// Simulate an existing blocker that should be cleared on continue/complete
-	const blocked = applyGoalUpdates(base, {
-		blocker: { reason: "Waiting on spec", tried: ["Read docs"], neededInput: "Confirm format" },
-		loopAction: "blocked",
-	}, { strict: true });
-	assert.equal(blocked.ok, true);
-	assert.ok(blocked.goal.blocker);
+test("downgradeGoalForOverflow keeps exact-8KiB goals without progressNote parseable across 1 or 5 in_progress criteria", () => {
+	// Helper to build a valid goal with no progressNote whose content JSON is right at targetContentBytes.
+	const buildNearLimitGoal = (inProgressCount: number, targetContentBytes: number) => {
+		const criteria = Array.from({ length: 10 }, (_, i) => `目标${i + 1}：${"测".repeat(110)}`);
+		const constraints = Array.from({ length: 12 }, (_, i) => `约束${i + 1}：${"限".repeat(90)}`);
+		const draft = {
+			objective: `完成任务：${"目".repeat(60)}`,
+			acceptanceCriteria: criteria,
+			constraints,
+			blockedCondition: `阻塞条件：${"阻".repeat(60)}`,
+		};
+		let goal = createChainGoal(draft)!;
+		assert.ok(goal);
+		const updates = goal.criteria.map((c, idx) =>
+			idx < inProgressCount
+				? { id: c.id, status: "in_progress" as const }
+				: idx === inProgressCount
+					? {
+							id: c.id,
+							status: "verified" as const,
+							evidence: { kind: "file" as const, ref: "src/export.ts:42", summary: "Verified output matches spec" },
+						}
+					: { id: c.id, status: "pending" as const },
+		);
+		goal = applyGoalUpdates(goal, { updates }).goal;
+		const contentBytes = (g: typeof goal) =>
+			Buffer.byteLength(
+				JSON.stringify({
+					schemaVersion: g.schemaVersion,
+					objective: g.objective,
+					criteria: g.criteria,
+					constraints: g.constraints,
+					blockedCondition: g.blockedCondition,
+				}),
+				"utf8",
+			);
+		// Fine-tune objective/blockedCondition length with ASCII padding (within GOAL_LIMITS) to hit targetContentBytes.
+		let diff = targetContentBytes - contentBytes(goal);
+		assert.ok(diff >= 0, `base content already exceeded target by ${-diff} bytes`);
+		const objRoom = GOAL_LIMITS.objective - goal.objective.length;
+		const objPad = Math.min(diff, objRoom);
+		goal.objective = `${goal.objective}${"a".repeat(objPad)}`;
+		diff -= objPad;
+		if (diff > 0) {
+			const bcRoom = GOAL_LIMITS.blockedCondition - goal.blockedCondition.length;
+			const bcPad = Math.min(diff, bcRoom);
+			goal.blockedCondition = `${goal.blockedCondition}${"b".repeat(bcPad)}`;
+			diff -= bcPad;
+		}
+		for (const c of goal.criteria) {
+			if (diff <= 0) break;
+			const room = GOAL_LIMITS.criterionText - c.text.length;
+			if (room > 0) {
+				const pad = Math.min(diff, room);
+				(c as { text: string }).text = `${c.text}${"c".repeat(pad)}`;
+				diff -= pad;
+			}
+		}
+		assert.equal(diff, 0, `could not pad remaining ${diff} bytes`);
+		assert.equal(contentBytes(goal), targetContentBytes);
+		assert.equal(parseChainGoal(goal).ok, true);
+		return goal;
+	};
 
-	// Empty blocker on continue clears existing blocker instead of throwing
-	const contEmpty = applyGoalUpdates(blocked.goal, {
+	// Case 1: content exactly 8192 bytes, no progressNote, 1 in_progress criterion
+	const exactLimit = buildNearLimitGoal(1, MAX_GOAL_BYTES);
+	const res1 = downgradeGoalForOverflowWithInfo(exactLimit);
+	assert.equal(res1.usedPendingFallback, true);
+	assert.deepEqual(res1.downgradedIds, ["G1"]);
+	assert.equal(fitsGoalByteLimit(res1.goal), true);
+	assert.equal(parseChainGoal(res1.goal).ok, true);
+	assert.equal(res1.goal.criteria[0].status, "pending");
+	assert.equal(res1.goal.criteria[1].status, "verified");
+	assert.equal(res1.goal.criteria[1].evidence?.ref, "src/export.ts:42");
+
+	// Case 2: content 8125 bytes (total ~8192 bytes), no progressNote, 5 in_progress criteria
+	const fiveInProgress = buildNearLimitGoal(5, 8125);
+	const res2 = downgradeGoalForOverflowWithInfo(fiveInProgress);
+	assert.equal(res2.usedPendingFallback, true);
+	assert.equal(res2.downgradedIds.length, 5);
+	assert.equal(fitsGoalByteLimit(res2.goal), true);
+	assert.equal(parseChainGoal(res2.goal).ok, true);
+	assert.equal(res2.goal.criteria[5].status, "verified");
+	assert.equal(res2.goal.criteria[5].evidence?.ref, "src/export.ts:42");
+});
+
+test("applyGoalUpdates preserves existing unresolved blockers on continue/complete and requires loopAction='blocked' to record one", () => {
+	const base = createChainGoal(makeDraft())!;
+	const verifiedBase = applyGoalUpdates(base, {
+		updates: [
+			{ id: "G1", status: "verified", evidence: { kind: "command", ref: "node verify.mjs", summary: "Filename verified" } },
+			{ id: "G2", status: "verified", evidence: { kind: "command", ref: "npm test", summary: "Regression test passed" } },
+		],
+	}).goal;
+
+	// When no existing blocker exists, empty/placeholder/dummy blocker objects on continue/complete are ignored cleanly
+	const contEmpty = applyGoalUpdates(verifiedBase, {
 		addCriteria: [],
 		blocker: { reason: "", tried: [], neededInput: "" },
 		loopAction: "continue",
@@ -359,23 +451,62 @@ test("applyGoalUpdates ignores empty or placeholder blocker objects on continue/
 	assert.equal(contEmpty.ok, true);
 	assert.equal(contEmpty.goal.blocker, undefined);
 
-	// Placeholder blocker on complete clears existing blocker and passes validation
-	const completePlaceholder = applyGoalUpdates(blocked.goal, {
+	const completePlaceholder = applyGoalUpdates(verifiedBase, {
 		addCriteria: [],
 		blocker: { reason: "none", tried: [], neededInput: "N/A" },
 		loopAction: "complete",
 	}, { strict: true });
 	assert.equal(completePlaceholder.ok, true);
 	assert.equal(completePlaceholder.goal.blocker, undefined);
+	assert.equal(evaluateGoalCompletion(completePlaceholder.goal).complete, true);
 
-	// Even a non-empty dummy blocker passed alongside loopAction="complete" (from strict schemas) is ignored and clears blocker
-	const completeWithDummyBlocker = applyGoalUpdates(blocked.goal, {
+	const completeWithDummyBlocker = applyGoalUpdates(verifiedBase, {
 		addCriteria: [],
 		blocker: { reason: "No blocker; all tasks finished", tried: ["Ran tests"], neededInput: "None" },
 		loopAction: "complete",
 	}, { strict: true });
 	assert.equal(completeWithDummyBlocker.ok, true);
 	assert.equal(completeWithDummyBlocker.goal.blocker, undefined);
+	assert.equal(evaluateGoalCompletion(completeWithDummyBlocker.goal).complete, true);
+
+	// Empty/placeholder blocker with omitted loopAction is also ignored cleanly
+	const omittedEmpty = applyGoalUpdates(verifiedBase, {
+		progressNote: "Ready",
+		blocker: { reason: "", tried: [], neededInput: "" },
+	}, { strict: true });
+	assert.equal(omittedEmpty.ok, true);
+	assert.equal(omittedEmpty.goal.blocker, undefined);
+
+	// Recording a real blocker while omitting loopAction is rejected in strict mode
+	const omittedReal = applyGoalUpdates(verifiedBase, {
+		blocker: { reason: "Waiting on spec", tried: ["Read docs"], neededInput: "Confirm format" },
+	}, { strict: true });
+	assert.equal(omittedReal.ok, false);
+	assert.ok(omittedReal.errors.some((e) => /loopAction='blocked'/i.test(e)));
+	assert.equal(omittedReal.goal.blocker, undefined);
+
+	// Existing unresolved blocker MUST NOT be cleared by loopAction="continue" or "complete"
+	const blocked = applyGoalUpdates(verifiedBase, {
+		blocker: { reason: "Waiting on spec", tried: ["Read docs"], neededInput: "Confirm format" },
+		loopAction: "blocked",
+	}, { strict: true });
+	assert.equal(blocked.ok, true);
+	assert.ok(blocked.goal.blocker);
+
+	const contWithExisting = applyGoalUpdates(blocked.goal, {
+		loopAction: "continue",
+	}, { strict: true });
+	assert.equal(contWithExisting.ok, true);
+	assert.deepEqual(contWithExisting.goal.blocker, blocked.goal.blocker);
+	assert.equal(evaluateGoalCompletion(contWithExisting.goal).complete, false);
+
+	const completeWithExisting = applyGoalUpdates(blocked.goal, {
+		blocker: { reason: "", tried: [], neededInput: "" },
+		loopAction: "complete",
+	}, { strict: true });
+	assert.equal(completeWithExisting.ok, true);
+	assert.deepEqual(completeWithExisting.goal.blocker, blocked.goal.blocker);
+	assert.equal(evaluateGoalCompletion(completeWithExisting.goal).complete, false);
 
 	// Empty or placeholder blocker on loopAction="blocked" is still rejected
 	const blockedEmpty = applyGoalUpdates(base, {

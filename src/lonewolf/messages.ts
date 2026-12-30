@@ -140,8 +140,10 @@ export const UPDATE_GOAL_TOOL_TEXT = {
 	].join("\n"),
 	notActive: "Lonewolf goal tracking is not active for this turn.",
 	corrupt: "Lonewolf chain goal metadata is corrupted; autonomous goal updates are paused. Inspect /lonewolf status.",
-	completed: (chainId: string, chainIndex: number): string =>
-		`Chain Goal verified complete on chain "${chainId}" (Chain #${chainIndex}). Chain marked completed and lonewolf returned to idle.`,
+	completed: (chainId: string, chainIndex: number, nextChainId?: string): string =>
+		nextChainId
+			? `Chain Goal verified complete on chain "${chainId}" (Chain #${chainIndex}). Chain marked completed; lonewolf remains active on fresh chain "${nextChainId}" awaiting the next task.`
+			: `Chain Goal verified complete on chain "${chainId}" (Chain #${chainIndex}). Chain marked completed.`,
 	blocked: (reason: string, neededInput: string): string =>
 		`Chain Goal marked blocked (${reason}). Autonomous continuation paused. Report what was tried and ask the user for: ${neededInput}`,
 	incomplete: (gaps: readonly string[]): string =>
@@ -351,8 +353,10 @@ export const LIFECYCLE_TEXT = {
 		`Lonewolf handoff paused after abort (phase: ${phase}). Run /lonewolf ${phase === "handoff_ready" ? "next" : "handoff"} or /lonewolf off to proceed.`,
 	handoffRetryExhausted: (maxRetries: number): string =>
 		`Lonewolf: model did not call write_handoff after ${maxRetries} retry attempt(s). Auto-retry stopped; run /lonewolf handoff or /lonewolf off.`,
-	taskCompleted: (chainId: string, chainIndex: number): string =>
-		`Lonewolf: task verified complete on chain "${chainId}" (Chain #${chainIndex}). Returning to idle.`,
+	taskCompleted: (chainId: string, chainIndex: number, nextChainId?: string): string =>
+		nextChainId
+			? `Lonewolf: task verified complete on chain "${chainId}" (Chain #${chainIndex}). Staying in lonewolf mode on fresh chain "${nextChainId}" (ready for next task).`
+			: `Lonewolf: task verified complete on chain "${chainId}" (Chain #${chainIndex}). Staying in lonewolf mode.`,
 	semiAutoNextReady: (chainId: string, chainIndex: number, isTui: boolean): string =>
 		isTui
 			? `Lonewolf handoff ready for chain "${chainId}" (Chain #${chainIndex}). Press Enter to run /lonewolf next.`
@@ -363,10 +367,16 @@ export const LIFECYCLE_TEXT = {
 		`Lonewolf goal loop paused on chain "${chainId}" (${reason}). Inspect the conversation and reply to resume, or run /lonewolf off.`,
 	goalPausedGateway: (chainId: string, detail: string): string =>
 		`Lonewolf goal loop paused on chain "${chainId}" after a possible gateway/policy block (${detail}). Inspect recent output or run /lonewolf handoff to continue in a clean session.`,
+	goalPausedAllDropped: (chainId: string): string =>
+		`Lonewolf goal loop paused on chain "${chainId}" because all acceptance criteria were dropped. Confirm updated scope or run /lonewolf off.`,
 	goalBlocked: (chainId: string, neededInput: string): string =>
 		`Lonewolf goal blocked on chain "${chainId}". Needed input: ${neededInput}`,
 	goalCorruptWarning: (chainId: string): string =>
 		`Lonewolf chain "${chainId}" has corrupted goal metadata. Autonomous goal continuation and auto-completion are disabled; inspect /lonewolf status.`,
+	goalCorruptAutoSwitchPaused: (chainId: string, chainIndex: number): string =>
+		`Lonewolf handoff saved for chain "${chainId}" (Chain #${chainIndex}), but auto-switch is paused because the Chain Goal metadata is corrupted. Inspect /lonewolf status and run /lonewolf next or /lonewolf off.`,
+	goalCorruptSessionSwitched: (chainId: string, chainIndex: number, handoffPath: string): string =>
+		`Switched to chain "${chainId}" (Chain #${chainIndex}; handoff: ${handoffPath}), but execution did not auto-start because the Chain Goal metadata is corrupted. Inspect /lonewolf status and reply or run /lonewolf off.`,
 	zeroTurnAutoSwitchPaused: (chainId: string, chainIndex: number, streak: number, maxTokens: number): string =>
 		`Lonewolf paused auto-switch on chain "${chainId}" (Chain #${chainIndex}) after ${streak} consecutive handoffs with 0 execution turns. Your maxTokens threshold (${maxTokens}) may be lower than the session startup context. Check thresholds or run /lonewolf off / /lonewolf next.`,
 	goalStoppedAutoSwitchPaused: (chainId: string, chainIndex: number, status: string, neededInput?: string): string =>
@@ -437,8 +447,10 @@ export const HANDOFF_TOOL_TEXT = {
 		suggestedSkills: "Optional skills, slash commands, or verification scripts recommended for the next session.",
 		isTaskComplete: "Set true only if the entire user task (every active criterion with evidence) is finished and verified, ending the handoff chain.",
 	},
-	writtenComplete: (handoffPath: string, chainId: string, chainIndex: number): string =>
-		`Handoff recorded at ${handoffPath} and chain "${chainId}" (Chain #${chainIndex}) marked completed. No further session switch is needed.`,
+	writtenComplete: (handoffPath: string, chainId: string, chainIndex: number, nextChainId?: string): string =>
+		nextChainId
+			? `Handoff recorded at ${handoffPath} and chain "${chainId}" (Chain #${chainIndex}) marked completed. No further session switch is needed; lonewolf remains active on fresh chain "${nextChainId}" awaiting the next task.`
+			: `Handoff recorded at ${handoffPath} and chain "${chainId}" (Chain #${chainIndex}) marked completed. No further session switch is needed.`,
 	writtenContinue: (
 		handoffPath: string,
 		chainId: string,
@@ -498,8 +510,25 @@ export function buildHandoffUserPrompt(reason: string, focus?: string, goal?: Ch
 }
 
 export function buildGoalContinuePrompt(goal: ChainGoal): string {
-	const remaining = goal.criteria.filter((c) => c.status === "pending" || c.status === "in_progress");
+	const active = goal.criteria.filter((c) => c.status !== "dropped");
+	const remaining = active.filter((c) => c.status === "pending" || c.status === "in_progress");
+	const blockedItems = active.filter((c) => c.status === "blocked");
 	const lines = ["[LONEWOLF GOAL CONTINUATION]"];
+	if (active.length === 0) {
+		lines.push(
+			"All Chain Goal criteria have been dropped; no active criteria remain. Do not call `update_goal` with `loopAction: \"complete\"`. Ask the user to confirm updated scope or run `/lonewolf off`.",
+		);
+		return lines.join("\n");
+	}
+	if (remaining.length === 0 && (goal.blocker || blockedItems.length > 0)) {
+		const detail =
+			goal.blocker?.neededInput ??
+			blockedItems.map((b) => `${b.id}: ${b.reason ?? "blocked"}`).join("; ");
+		lines.push(
+			`Chain Goal has an unresolved blocker (${detail}). Do not call \`update_goal\` with \`loopAction: "complete"\`; report what was tried and ask the user for the needed input.`,
+		);
+		return lines.join("\n");
+	}
 	if (remaining.length === 0) {
 		lines.push(
 			"All active Chain Goal criteria are marked verified. Confirm everything is verified against workspace/Git state and call `update_goal` with `loopAction: \"complete\"` to finish the chain (or report any remaining gap).",

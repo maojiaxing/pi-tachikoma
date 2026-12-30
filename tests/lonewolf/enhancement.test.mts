@@ -868,9 +868,17 @@ test('SDK: pi-goal loop auto-continues on premature stop, verifies across handof
   // Switch to Chain #2: plan_continuation picks focusCriteria=['G2'], then Chain #2 verifies G2 and completes!
   assert.equal(await acp.prompt('/lonewolf next'), 'end_turn')
   await runtime.session.waitForIdle()
-  assert.equal(getLonewolfHudState(runtime.session.sessionId), undefined, 'chain must return to idle upon verified completion')
+  const hudAfterComplete = getLonewolfHudState(runtime.session.sessionId)
+  assert.ok(hudAfterComplete, 'lonewolf must remain active after verified task completion')
+  assert.equal(hudAfterComplete.phase, 'running')
+  assert.notEqual(hudAfterComplete.chainId, hud1.chainId)
+  assert.equal(hudAfterComplete.chainIndex, 1)
+  assert.equal(hudAfterComplete.turnCount, 0)
+  assert.equal(hudAfterComplete.enhancement, 'awaiting_task')
+  assert.equal(hudAfterComplete.goal, undefined)
   assert.equal(readChainMeta(getHandoffRoot(harness.directory), hud1.chainId)?.status, 'completed')
   assert.equal(readChainMeta(getHandoffRoot(harness.directory), hud1.chainId)?.goal?.loopStatus, 'completed')
+  assert.equal(readChainMeta(getHandoffRoot(harness.directory), hudAfterComplete.chainId)?.status, 'active')
 })
 
 test('SDK: cancelled enhance_prompt leaves no phantom goal on state or meta.json', { timeout: 15000 }, async t => {

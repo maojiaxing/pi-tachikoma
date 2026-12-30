@@ -373,7 +373,17 @@ for (const [taskChecklist, verifiedState, complete] of [
 	assert.equal(details.isTaskComplete, complete);
 	assert.equal(readChainMeta(root, details.chainId)?.status, complete ? "completed" : "pending");
 	assert.equal(readChainLock(root, details.chainId)?.sessionId, complete ? undefined : env.sessionId);
-	assert.equal(getLonewolfHudState(env.sessionId)?.phase, complete ? undefined : "handoff_ready");
+	if (complete) {
+		assert.ok(details.nextChainId && details.nextChainId !== details.chainId);
+		assert.equal(readChainMeta(root, details.nextChainId)?.status, "active");
+		assert.equal(readChainLock(root, details.nextChainId)?.sessionId, env.sessionId);
+		const hud = getLonewolfHudState(env.sessionId);
+		assert.equal(hud?.phase, "running");
+		assert.equal(hud?.chainId, details.nextChainId);
+		assert.equal(hud?.chainIndex, 1);
+	} else {
+		assert.equal(getLonewolfHudState(env.sessionId)?.phase, "handoff_ready");
+	}
 	await env.emit("session_shutdown", { reason: "quit" });
 });
 
@@ -1879,4 +1889,330 @@ test("progressNote-only update_goal calls cannot reset fast or slow stagnation c
 		assert.equal(paused.goal?.progressNote, "Still debugging iteration 5");
 		await env.runCommand("off");
 	}
+});
+
+test("task completion keeps lonewolf active on a fresh chain without returning to idle or triggering wrap-up handoff", async (t) => {
+	const cwd = makeWorkspace(t);
+	const env = createMockEnv(cwd, { sessionId: "sess-stay-lonewolf" });
+	t.after(() => clearLonewolfHudState(env.sessionId));
+	registerLonewolf(env.pi);
+	await env.emit("session_start", { reason: "startup" });
+	await env.runCommand("on task-one --max-tokens 10000 --max-turns 5 --auto-switch off");
+	const root = getHandoffRoot(cwd);
+	const chain1 = getLonewolfHudState(env.sessionId)!.chainId;
+
+	const { createChainGoal } = await import("../../src/lonewolf/goal.ts");
+	const goal = createChainGoal({
+		objective: "Ship task one",
+		acceptanceCriteria: ["Verify output"],
+		constraints: [],
+		blockedCondition: "Ask if unclear",
+	})!;
+	const snap = restoreState(env.branchEntries, DEFAULT_CONFIG)!;
+	env.pi.appendEntry(LONEWOLF_STATE_ENTRY_TYPE, { ...snap, enhancement: { phase: "executing" }, goal });
+	await env.emit("session_start", { reason: "reload" });
+
+	// Complete task via update_goal while context tokens are already above maxTokens
+	env.tokens = 12_000;
+	const res = await env.tools.get(UPDATE_GOAL_TOOL_NAME).execute("ug-done", {
+		updates: [{ id: "G1", status: "verified", evidence: { kind: "command", ref: "npm test", summary: "All 12 tests passed" } }],
+		loopAction: "complete",
+	}, undefined, undefined, env.ctx);
+	assert.equal(res.details.complete, true);
+	const chain2 = res.details.nextChainId as string;
+	assert.ok(chain2 && chain2 !== chain1);
+
+	// Completed chain is finalized and unlocked; fresh chain is active and locked with preserved config
+	assert.equal(readChainMeta(root, chain1)?.status, "completed");
+	assert.equal(readChainMeta(root, chain1)?.goal?.loopStatus, "completed");
+	assert.equal(readChainLock(root, chain1), undefined);
+	assert.equal(readChainMeta(root, chain2)?.status, "active");
+	assert.equal(readChainLock(root, chain2)?.sessionId, env.sessionId);
+
+	const hudAfter = getLonewolfHudState(env.sessionId)!;
+	assert.equal(hudAfter.phase, "running");
+	assert.equal(hudAfter.chainId, chain2);
+	assert.equal(hudAfter.chainIndex, 1);
+	assert.equal(hudAfter.turnCount, 0);
+	assert.equal(hudAfter.maxTokens, 10_000);
+	assert.equal(hudAfter.maxTurns, 5);
+	assert.equal(hudAfter.enhancement, "awaiting_task");
+	assert.equal(hudAfter.goal, undefined);
+
+	// Lonewolf guards (subagent blocking & secret file guard) remain enforced immediately
+	assert.equal((await env.emit("tool_call", { type: "tool_call", toolName: "Agent", input: {} }))?.block, true);
+	assert.equal((await env.emit("tool_call", { type: "tool_call", toolName: "read", input: { path: ".env" } }))?.block, true);
+
+	// Wrap-up turn_end right after completion must NOT increment turnCount or trigger handoff even with tokens >= maxTokens
+	env.branchEntries.push({
+		type: "message",
+		id: "m-wrapup",
+		parentId: env.branchEntries.at(-1)?.id ?? null,
+		timestamp: new Date().toISOString(),
+		message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Task one complete." }] } as any,
+	});
+	const wrapTurn = await env.emit("turn_end", {
+		type: "turn_end",
+		outcome: "completed",
+		messageEntryId: "m-wrapup",
+		toolResults: [],
+		context: { pendingMessages: [] },
+	});
+	assert.equal(wrapTurn, undefined);
+	assert.equal(getLonewolfHudState(env.sessionId)?.phase, "running");
+	assert.equal(getLonewolfHudState(env.sessionId)?.turnCount, 0);
+
+	const settle = await env.emit("agent_before_settle", {
+		type: "agent_before_settle",
+		outcome: "completed",
+		entries: [],
+		continue: false,
+		context: { canContinue: true, pendingMessages: [], contextEntries: [], contextMessages: [], llmMessages: [] },
+	});
+	assert.equal(settle, undefined);
+	await env.emit("agent_settled", { type: "agent_settled", aborted: false });
+
+	// Reloading after completion keeps lonewolf active on chain2 with 0 turns and awaiting_task
+	await env.emit("session_start", { reason: "reload" });
+	const restored = restoreState(env.branchEntries, DEFAULT_CONFIG)!;
+	assert.equal(restored.enabled, true);
+	assert.equal(restored.phase, "running");
+	assert.equal(restored.chainId, chain2);
+	assert.equal(restored.chainIndex, 1);
+	assert.equal(restored.turnCount, 0);
+	assert.equal(restored.enhancement?.phase, "awaiting_task");
+	assert.equal(restored.lastHandoffPath, undefined);
+	assert.equal(restored.config.maxTokens, 10_000);
+	assert.equal(restored.config.autoSwitch, false);
+
+	// Only explicit /lonewolf off returns to idle and releases chain2's lock
+	await env.runCommand("off");
+	assert.equal(getLonewolfHudState(env.sessionId), undefined);
+	assert.equal(readChainLock(root, chain2), undefined);
+});
+
+test("rejected 11th addCriteria during write_handoff persists blocker across segments and blocks premature completion", async (t) => {
+	const cwd = makeWorkspace(t);
+	const root = getHandoffRoot(cwd);
+	const env1 = createMockEnv(cwd, { sessionId: "sess-11th-1" });
+	t.after(() => clearLonewolfHudState(env1.sessionId));
+	registerLonewolf(env1.pi);
+	await env1.emit("session_start", { reason: "startup" });
+	await env1.runCommand("on eleventh-req --auto-switch on");
+	const chainId = getLonewolfHudState(env1.sessionId)!.chainId;
+
+	const { createChainGoal, applyGoalUpdates } = await import("../../src/lonewolf/goal.ts");
+	let goal = createChainGoal({
+		objective: "Complete 10 milestones",
+		acceptanceCriteria: Array.from({ length: 10 }, (_, i) => `Milestone ${i + 1}`),
+		constraints: [],
+		blockedCondition: "Ask if blocked",
+	})!;
+	goal = applyGoalUpdates(goal, {
+		updates: goal.criteria.map((c) => ({
+			id: c.id,
+			status: "verified" as const,
+			evidence: { kind: "command" as const, ref: "npm test", summary: `Verified ${c.id} with passing test output` },
+		})),
+	}).goal;
+	const snap = restoreState(env1.branchEntries, DEFAULT_CONFIG)!;
+	env1.pi.appendEntry(LONEWOLF_STATE_ENTRY_TYPE, { ...snap, enhancement: { phase: "executing" }, goal });
+	await env1.emit("session_start", { reason: "reload" });
+
+	await env1.runCommand("handoff");
+	const r1 = await env1.tools.get(WRITE_HANDOFF_TOOL_NAME).execute("wh-11-1", {
+		nextSessionFocus: "Finish task",
+		goalUpdates: { addCriteria: ["New 11th user requirement"] },
+		verifiedState: ["10 milestones verified"],
+		uncertaintiesAndBlockers: [],
+		rejectedAlternatives: [],
+		artifactRefs: ["README.md"],
+		nextActions: ["Check scope"],
+		isTaskComplete: true,
+	}, undefined, undefined, env1.ctx);
+	assert.equal(r1.details.isTaskComplete, false);
+
+	// Rejected requirement is durably recorded in both handoff.md and meta.json blocker
+	const handoffText = readFileSync(r1.details.handoffPath as string, "utf8");
+	assert.match(handoffText, /New 11th user requirement/);
+	const meta1 = readChainMeta(root, chainId)!;
+	assert.equal(meta1.status, "pending");
+	assert.equal(meta1.goal?.loopStatus, "blocked");
+	assert.match(meta1.goal?.blocker?.neededInput ?? "", /New 11th user requirement/);
+
+	// autoSwitch pauses because goal is blocked
+	env1.sentUserMessages.length = 0;
+	await env1.emit("agent_settled", { type: "agent_settled", aborted: false });
+	assert.equal(env1.sentUserMessages.length, 0, "autoSwitch must pause when unrecorded criteria blocked the goal");
+
+	// Even after manually switching to segment 2 without user resolution, completion is still refused
+	const env2 = createMockEnv(cwd, { sessionId: "sess-11th-2" });
+	t.after(() => clearLonewolfHudState(env2.sessionId));
+	registerLonewolf(env2.pi);
+	env1.newSessionBehavior = replaceSession(env1, env2);
+	await env1.runCommand("next");
+
+	assert.equal(env2.sentUserMessages.length, 0, "blocked segment must not auto-kickoff");
+	assert.equal((await env2.emit("tool_call", { type: "tool_call", toolName: UPDATE_GOAL_TOOL_NAME, input: { loopAction: "complete" } }))?.block, true);
+
+	await env2.runCommand("handoff");
+	const r2 = await env2.tools.get(WRITE_HANDOFF_TOOL_NAME).execute("wh-11-2", {
+		nextSessionFocus: "Try complete again",
+		verifiedState: ["10 milestones verified"],
+		uncertaintiesAndBlockers: [],
+		rejectedAlternatives: [],
+		artifactRefs: ["README.md"],
+		nextActions: [],
+		isTaskComplete: true,
+	}, undefined, undefined, env2.ctx);
+	assert.equal(r2.details.isTaskComplete, false);
+	assert.equal(readChainMeta(root, chainId)?.status, "pending");
+	await env2.runCommand("off");
+});
+
+test("all-dropped criteria pause the continuation loop instead of urging completion while mixed verified+dropped still completes", async (t) => {
+	// Case 1: all criteria dropped -> agent_before_settle pauses instead of continuing
+	{
+		const cwd = makeWorkspace(t);
+		const env = createMockEnv(cwd, { sessionId: "sess-all-dropped" });
+		t.after(() => clearLonewolfHudState(env.sessionId));
+		registerLonewolf(env.pi);
+		await env.emit("session_start", { reason: "startup" });
+		await env.runCommand("on all-dropped");
+
+		const { createChainGoal } = await import("../../src/lonewolf/goal.ts");
+		const goal = createChainGoal({
+			objective: "Single item task",
+			acceptanceCriteria: ["Deliver report"],
+			constraints: [],
+			blockedCondition: "Ask if unclear",
+		})!;
+		const snap = restoreState(env.branchEntries, DEFAULT_CONFIG)!;
+		env.pi.appendEntry(LONEWOLF_STATE_ENTRY_TYPE, { ...snap, enhancement: { phase: "executing" }, goal });
+		await env.emit("session_start", { reason: "reload" });
+
+		const dropRes = await env.tools.get(UPDATE_GOAL_TOOL_NAME).execute("ug-drop", {
+			updates: [{ id: "G1", status: "dropped", reason: "User cancelled report" }],
+		}, undefined, undefined, env.ctx);
+		assert.equal(dropRes.details.ok, true);
+		assert.match(dropRes.details.summary as string, /all criteria dropped/i);
+
+		const settleRes = await env.emit("agent_before_settle", {
+			type: "agent_before_settle",
+			outcome: "completed",
+			entries: [],
+			continue: false,
+			context: { canContinue: true, pendingMessages: [], contextEntries: [], contextMessages: [], llmMessages: [] },
+		});
+		assert.equal(settleRes, undefined, "all-dropped goal must not auto-continue");
+		const restored = restoreState(env.branchEntries, DEFAULT_CONFIG)!;
+		assert.equal(restored.goal?.loopStatus, "paused");
+		assert.equal(restored.goal?.pauseReason, "all_dropped");
+		assert.ok(env.notifications.some((n) => /all acceptance criteria were dropped/i.test(n.message)));
+		await env.runCommand("off");
+	}
+
+	// Case 2: 1 verified + 1 dropped still completes normally
+	{
+		const cwd = makeWorkspace(t);
+		const env = createMockEnv(cwd, { sessionId: "sess-mixed-dropped" });
+		t.after(() => clearLonewolfHudState(env.sessionId));
+		registerLonewolf(env.pi);
+		await env.emit("session_start", { reason: "startup" });
+		await env.runCommand("on mixed-dropped");
+
+		const { createChainGoal } = await import("../../src/lonewolf/goal.ts");
+		const goal = createChainGoal({
+			objective: "Two item task",
+			acceptanceCriteria: ["Keep item 1", "Drop item 2"],
+			constraints: [],
+			blockedCondition: "Ask if unclear",
+		})!;
+		const snap = restoreState(env.branchEntries, DEFAULT_CONFIG)!;
+		env.pi.appendEntry(LONEWOLF_STATE_ENTRY_TYPE, { ...snap, enhancement: { phase: "executing" }, goal });
+		await env.emit("session_start", { reason: "reload" });
+
+		const compRes = await env.tools.get(UPDATE_GOAL_TOOL_NAME).execute("ug-mix-complete", {
+			updates: [
+				{ id: "G1", status: "verified", evidence: { kind: "command", ref: "npm test", summary: "Item 1 verified passing" } },
+				{ id: "G2", status: "dropped", reason: "User narrowed scope" },
+			],
+			loopAction: "complete",
+		}, undefined, undefined, env.ctx);
+		assert.equal(compRes.details.complete, true);
+		await env.runCommand("off");
+	}
+});
+
+test("update_goal rejects storing a real blocker without loopAction='blocked' so complete cannot bypass an unresolved blocker", async (t) => {
+	const cwd = makeWorkspace(t);
+	const env = createMockEnv(cwd, { sessionId: "sess-blocker-guard" });
+	t.after(() => clearLonewolfHudState(env.sessionId));
+	registerLonewolf(env.pi);
+	await env.emit("session_start", { reason: "startup" });
+	await env.runCommand("on blocker-guard");
+
+	const { createChainGoal, applyGoalUpdates } = await import("../../src/lonewolf/goal.ts");
+	let goal = createChainGoal({
+		objective: "Deploy service",
+		acceptanceCriteria: ["Build passes"],
+		constraints: [],
+		blockedCondition: "Ask before deploying",
+	})!;
+	goal = applyGoalUpdates(goal, {
+		updates: [{ id: "G1", status: "verified", evidence: { kind: "command", ref: "npm run build", summary: "Build succeeded cleanly" } }],
+	}).goal;
+	const snap = restoreState(env.branchEntries, DEFAULT_CONFIG)!;
+	env.pi.appendEntry(LONEWOLF_STATE_ENTRY_TYPE, { ...snap, enhancement: { phase: "executing" }, goal });
+	await env.emit("session_start", { reason: "reload" });
+
+	// Omitting loopAction while passing a real blocker must be rejected
+	const rejected = await env.tools.get(UPDATE_GOAL_TOOL_NAME).execute("ug-bad-blocker", {
+		blocker: { reason: "Need deploy approval", tried: ["Built artifact"], neededInput: "Approve production deploy" },
+	}, undefined, undefined, env.ctx);
+	assert.equal(rejected.isError, true);
+	assert.match(rejected.content[0].text, /loopAction='blocked'/i);
+
+	// Explicitly marking loopAction='blocked' stores blocker and locks update_goal
+	const blocked = await env.tools.get(UPDATE_GOAL_TOOL_NAME).execute("ug-real-blocker", {
+		blocker: { reason: "Need deploy approval", tried: ["Built artifact"], neededInput: "Approve production deploy" },
+		loopAction: "blocked",
+	}, undefined, undefined, env.ctx);
+	assert.equal(blocked.details.blocked, true);
+	assert.equal((await env.emit("tool_call", { type: "tool_call", toolName: UPDATE_GOAL_TOOL_NAME, input: { loopAction: "complete" } }))?.block, true);
+	await env.runCommand("off");
+});
+
+test("goalCorrupt pauses autoSwitch and skips automatic kickoff on manual /lonewolf next", async (t) => {
+	const cwd = makeWorkspace(t);
+	const env1 = createMockEnv(cwd, { sessionId: "sess-corrupt-autoswitch-1" });
+	t.after(() => clearLonewolfHudState(env1.sessionId));
+	registerLonewolf(env1.pi);
+	await env1.emit("session_start", { reason: "startup" });
+	await env1.runCommand("on corrupt-autoswitch --auto-switch on");
+
+	const snap = restoreState(env1.branchEntries, DEFAULT_CONFIG)!;
+	env1.pi.appendEntry(LONEWOLF_STATE_ENTRY_TYPE, {
+		...snap,
+		enhancement: { phase: "executing" },
+		goal: { schemaVersion: 999, objective: "broken" },
+	});
+	await env1.emit("session_start", { reason: "reload" });
+
+	await env1.emit("session_before_compact", { reason: "overflow", branchEntries: [] });
+	env1.sentUserMessages.length = 0;
+	await env1.emit("agent_settled", { type: "agent_settled", aborted: false });
+	assert.equal(env1.sentUserMessages.length, 0, "autoSwitch must pause when goalCorrupt is true");
+	assert.ok(env1.notifications.some((n) => /auto-switch is paused.*corrupted/i.test(n.message)));
+
+	// Manual /lonewolf next switches without auto-starting kickoff prompt
+	const env2 = createMockEnv(cwd, { sessionId: "sess-corrupt-autoswitch-2" });
+	t.after(() => clearLonewolfHudState(env2.sessionId));
+	registerLonewolf(env2.pi);
+	env1.newSessionBehavior = replaceSession(env1, env2);
+	await env1.runCommand("next");
+
+	assert.equal(env2.sentUserMessages.length, 0, "corrupt chain must not auto-send kickoff on /lonewolf next");
+	assert.ok(env2.notifications.some((n) => /did not auto-start.*corrupted/i.test(n.message)));
+	await env2.runCommand("off");
 });

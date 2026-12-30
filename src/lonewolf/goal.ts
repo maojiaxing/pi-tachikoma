@@ -31,7 +31,7 @@ export const GOAL_LIMITS = {
 
 export type GoalCriterionStatus = "pending" | "in_progress" | "verified" | "blocked" | "dropped";
 export type GoalEvidenceKind = "command" | "file" | "git" | "observation";
-export type GoalPauseReason = "user_abort" | "stagnant" | "gateway_blocked";
+export type GoalPauseReason = "user_abort" | "stagnant" | "gateway_blocked" | "all_dropped";
 export type GoalLoopAction = "continue" | "blocked" | "complete";
 
 export interface GoalEvidence {
@@ -174,6 +174,8 @@ export interface GoalApplyResult {
 	readonly substantiveChanged: boolean;
 	readonly errors: readonly string[];
 	readonly warnings: readonly string[];
+	readonly rejectedAddCriteria?: readonly string[];
+	readonly byteLimitRejected?: boolean;
 }
 
 export interface GoalCompletionResult {
@@ -466,7 +468,10 @@ export function parseChainGoal(raw: unknown): ParseChainGoalResult {
 	}
 
 	const pauseReason =
-		raw.pauseReason === "user_abort" || raw.pauseReason === "stagnant" || raw.pauseReason === "gateway_blocked"
+		raw.pauseReason === "user_abort" ||
+		raw.pauseReason === "stagnant" ||
+		raw.pauseReason === "gateway_blocked" ||
+		raw.pauseReason === "all_dropped"
 			? raw.pauseReason
 			: undefined;
 	if (raw.pauseReason !== undefined && !pauseReason) {
@@ -603,9 +608,12 @@ export function applyGoalUpdates(
 		}
 	}
 
+	const addedInCall: string[] = [];
+	const rejectedAddCriteria: string[] = [];
 	if (input.addCriteria) {
 		let nextNum = nextCriterionNumber(next);
 		const existingTexts = new Set(next.criteria.map((c) => c.text.toLowerCase()));
+		let maxCriteriaReported = false;
 		for (const rawText of input.addCriteria) {
 			const text = sanitizeSingleLine(rawText, GOAL_LIMITS.criterionText);
 			if (!text) {
@@ -614,13 +622,19 @@ export function applyGoalUpdates(
 			}
 			if (existingTexts.has(text.toLowerCase())) continue;
 			if (next.criteria.length >= MAX_GOAL_CRITERIA) {
-				reportIssue(`Cannot add more than ${MAX_GOAL_CRITERIA} criteria to a chain goal.`);
-				break;
+				if (!maxCriteriaReported) {
+					reportIssue(`Cannot add more than ${MAX_GOAL_CRITERIA} criteria to a chain goal.`);
+					maxCriteriaReported = true;
+				}
+				rejectedAddCriteria.push(text);
+				existingTexts.add(text.toLowerCase());
+				continue;
 			}
 			const created: GoalCriterion = { id: `G${nextNum++}`, text, status: "pending" };
 			next.criteria.push(created);
 			byId.set(created.id, created);
 			existingTexts.add(text.toLowerCase());
+			addedInCall.push(text);
 		}
 	}
 
@@ -630,13 +644,18 @@ export function applyGoalUpdates(
 	}
 
 	if (input.loopAction === "continue" || input.loopAction === "complete") {
-		delete next.blocker;
+		// Ignore incoming blocker payloads (such as empty/dummy objects emitted by strict schemas)
+		// without clearing an existing unresolved blocker.
 	} else if (input.blocker !== undefined && !isEmptyOrPlaceholderBlocker(input.blocker, true)) {
-		const blocker = parseBlocker(input.blocker);
-		if (!blocker) {
-			reportIssue("Blocker must include non-empty reason and neededInput.");
+		if (strict && input.loopAction !== "blocked") {
+			reportIssue("Recording a blocker requires loopAction='blocked'.");
 		} else {
-			next.blocker = blocker;
+			const blocker = parseBlocker(input.blocker);
+			if (!blocker) {
+				reportIssue("Blocker must include non-empty reason and neededInput.");
+			} else {
+				next.blocker = blocker;
+			}
 		}
 	}
 
@@ -661,7 +680,15 @@ export function applyGoalUpdates(
 	}
 
 	if (strict && errors.length > 0) {
-		return { ok: false, goal: current, changed: false, substantiveChanged: false, errors, warnings };
+		return {
+			ok: false,
+			goal: current,
+			changed: false,
+			substantiveChanged: false,
+			errors,
+			warnings,
+			...(rejectedAddCriteria.length > 0 ? { rejectedAddCriteria } : {}),
+		};
 	}
 
 	if (!fitsGoalByteLimit(next)) {
@@ -669,9 +696,30 @@ export function applyGoalUpdates(
 		delete next.progressNote;
 		if (!fitsGoalByteLimit(next)) {
 			const msg = `Updated goal exceeds ${MAX_GOAL_BYTES}-byte limit; shorten summaries or notes.`;
-			if (strict) return { ok: false, goal: current, changed: false, substantiveChanged: false, errors: [msg], warnings };
+			const allRejected = [...addedInCall, ...rejectedAddCriteria];
+			if (strict) {
+				return {
+					ok: false,
+					goal: current,
+					changed: false,
+					substantiveChanged: false,
+					errors: [msg],
+					warnings,
+					...(allRejected.length > 0 ? { rejectedAddCriteria: allRejected } : {}),
+					byteLimitRejected: true,
+				};
+			}
 			warnings.push(msg);
-			return { ok: true, goal: current, changed: false, substantiveChanged: false, errors: [], warnings };
+			return {
+				ok: true,
+				goal: current,
+				changed: false,
+				substantiveChanged: false,
+				errors: [],
+				warnings,
+				...(allRejected.length > 0 ? { rejectedAddCriteria: allRejected } : {}),
+				byteLimitRejected: true,
+			};
 		}
 	}
 
@@ -686,7 +734,15 @@ export function applyGoalUpdates(
 		next.nudgesWithoutGoalDelta = 0;
 	}
 
-	return { ok: true, goal: next, changed, substantiveChanged, errors: [], warnings };
+	return {
+		ok: true,
+		goal: next,
+		changed,
+		substantiveChanged,
+		errors: [],
+		warnings,
+		...(rejectedAddCriteria.length > 0 ? { rejectedAddCriteria } : {}),
+	};
 }
 
 export function evaluateGoalCompletion(goal: ChainGoal): GoalCompletionResult {
@@ -705,6 +761,8 @@ export function evaluateGoalCompletion(goal: ChainGoal): GoalCompletionResult {
 	}
 	if (goal.blocker) {
 		gaps.push(`Unresolved blocker: ${goal.blocker.reason} (needs: ${goal.blocker.neededInput})`);
+	} else if (goal.loopStatus === "blocked") {
+		gaps.push("Chain Goal is currently blocked awaiting user confirmation.");
 	}
 	return { complete: gaps.length === 0, gaps };
 }
@@ -722,15 +780,79 @@ export function validateFocusCriteria(goal: ChainGoal, focusCriteria: readonly s
 	return valid.length > 0 ? valid : undefined;
 }
 
-export function downgradeGoalForOverflow(goal: ChainGoal): ChainGoal {
+export function applyBlockerWithinLimit(
+	goal: ChainGoal,
+	blocker: GoalBlocker,
+): { readonly goal: ChainGoal; readonly blockerStored: boolean } {
+	const parsed = parseBlocker(blocker);
+	const candidate = cloneChainGoal(goal);
+	candidate.loopStatus = "blocked";
+	delete candidate.pauseReason;
+	if (!parsed) {
+		return { goal: candidate, blockerStored: false };
+	}
+
+	candidate.blocker = parsed;
+	if (fitsGoalByteLimit(candidate)) {
+		return { goal: candidate, blockerStored: true };
+	}
+
+	delete candidate.progressNote;
+	if (fitsGoalByteLimit(candidate)) {
+		return { goal: candidate, blockerStored: true };
+	}
+
+	const compact = parseBlocker({
+		reason: "Unapplied goal update during handoff",
+		tried: [],
+		neededInput: "Inspect handoff blockers for unrecorded requirements",
+	});
+	if (compact) {
+		candidate.blocker = compact;
+		if (fitsGoalByteLimit(candidate)) {
+			return { goal: candidate, blockerStored: true };
+		}
+	}
+
+	const minimal = parseBlocker({
+		reason: "Unapplied update",
+		tried: [],
+		neededInput: "See handoff",
+	});
+	if (minimal) {
+		candidate.blocker = minimal;
+		if (fitsGoalByteLimit(candidate)) {
+			return { goal: candidate, blockerStored: true };
+		}
+	}
+
+	const fallback = cloneChainGoal(goal);
+	fallback.loopStatus = "blocked";
+	delete fallback.pauseReason;
+	return { goal: fallback, blockerStored: false };
+}
+
+export interface OverflowDowngradeResult {
+	readonly goal: ChainGoal;
+	readonly downgradedIds: readonly string[];
+	readonly usedPendingFallback: boolean;
+}
+
+export function downgradeGoalForOverflowWithInfo(goal: ChainGoal): OverflowDowngradeResult {
 	const next = cloneChainGoal(goal);
 	const downgraded: GoalCriterion[] = [];
+	const originalReasons = new Map<string, string | undefined>();
 	for (const criterion of next.criteria) {
 		if (criterion.status === "in_progress") {
+			originalReasons.set(criterion.id, criterion.reason);
 			criterion.status = "blocked";
 			criterion.reason = "Context overflow before verification; re-check workspace and Git diff.";
 			downgraded.push(criterion);
 		}
+	}
+	const downgradedIds = downgraded.map((c) => c.id);
+	if (downgraded.length === 0) {
+		return { goal: next, downgradedIds, usedPendingFallback: false };
 	}
 	if (!fitsGoalByteLimit(next)) {
 		delete next.progressNote;
@@ -745,7 +867,33 @@ export function downgradeGoalForOverflow(goal: ChainGoal): ChainGoal {
 			criterion.reason = "Overflow";
 		}
 	}
-	return next;
+	if (fitsGoalByteLimit(next)) {
+		return { goal: next, downgradedIds, usedPendingFallback: false };
+	}
+
+	// Fallback: "pending" (7 bytes, no required reason) is strictly shorter than "in_progress" (11 bytes),
+	// preserving all criteria and verified evidence without exceeding the 8 KiB serialized limit.
+	const pendingFallback = cloneChainGoal(goal);
+	for (const criterion of pendingFallback.criteria) {
+		if (criterion.status === "in_progress") {
+			criterion.status = "pending";
+			const prevReason = originalReasons.get(criterion.id);
+			if (prevReason !== undefined) criterion.reason = prevReason;
+			else delete criterion.reason;
+		}
+	}
+	if (fitsGoalByteLimit(pendingFallback)) {
+		return { goal: pendingFallback, downgradedIds, usedPendingFallback: true };
+	}
+	delete pendingFallback.progressNote;
+	if (fitsGoalByteLimit(pendingFallback)) {
+		return { goal: pendingFallback, downgradedIds, usedPendingFallback: true };
+	}
+	return { goal: cloneChainGoal(goal), downgradedIds, usedPendingFallback: true };
+}
+
+export function downgradeGoalForOverflow(goal: ChainGoal): ChainGoal {
+	return downgradeGoalForOverflowWithInfo(goal).goal;
 }
 
 export function criterionMark(status: GoalCriterionStatus): string {
@@ -784,6 +932,9 @@ export function summarizeGoalForHud(goal: ChainGoal): LonewolfGoalHud {
 
 export function summarizeGoalOneLine(goal: ChainGoal): string {
 	const hud = summarizeGoalForHud(goal);
+	if (hud.total === 0) {
+		return "0/0 verified (all criteria dropped; awaiting scope confirmation)";
+	}
 	const remaining = goal.criteria
 		.filter((c) => c.status === "pending" || c.status === "in_progress" || c.status === "blocked")
 		.map((c) => c.id);
