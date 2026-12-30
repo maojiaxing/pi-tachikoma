@@ -1,0 +1,285 @@
+/** Unit tests for ChainGoal schema, validation, redaction, shared merging, completion checks, and handoff indexing. */
+import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import {
+	applyGoalUpdates,
+	createChainGoal,
+	downgradeGoalForOverflow,
+	evaluateGoalCompletion,
+	GOAL_LIMITS,
+	MAX_GOAL_CRITERIA,
+	parseChainGoal,
+	renderGoalMarkdown,
+	renderGoalSection,
+	summarizeGoalForHud,
+	summarizeGoalOneLine,
+	validateFocusCriteria,
+} from "../../src/lonewolf/goal.ts";
+import {
+	buildPlanningHandoffContext,
+	indexHandoffSections,
+	resolveTrustedHandoffPath,
+} from "../../src/lonewolf/handoff.ts";
+import { getChainDir } from "../../src/lonewolf/lock.ts";
+
+function makeDraft() {
+	return {
+		objective: "Fix Chinese filename garbling in CSV export and add regression tests",
+		acceptanceCriteria: [
+			"Exported archive preserves UTF-8 Chinese filename",
+			"Regression test covers Chinese filename export and passes",
+		],
+		constraints: ["Do not commit or push"],
+		blockedCondition: "Stop if export fixture format cannot be determined from repo files",
+	};
+}
+
+test("createChainGoal redacts secrets, enforces limits, and assigns stable G1..Gn IDs", () => {
+	const goal = createChainGoal({
+		...makeDraft(),
+		objective: "Fix export using token sk-proj-1234567890abcdef12345678\nmultiline",
+		constraints: ["Do not push", "do not push", "password=super_secret_pw"],
+	});
+	assert.ok(goal);
+	assert.equal(goal.schemaVersion, 1);
+	assert.equal(goal.loopStatus, "active");
+	assert.equal(goal.stagnantCount, 0);
+	assert.equal(goal.nudgesWithoutGoalDelta, 0);
+	assert.deepEqual(goal.criteria.map((c) => c.id), ["G1", "G2"]);
+	assert.ok(goal.criteria.every((c) => c.status === "pending"));
+	assert.doesNotMatch(goal.objective, /sk-proj-1234/);
+	assert.match(goal.objective, /\[REDACTED_KEY\]/);
+	assert.doesNotMatch(goal.objective, /\n/);
+	assert.equal(goal.constraints.length, 2);
+	assert.match(goal.constraints[1], /password=\[REDACTED\]/);
+
+	assert.equal(createChainGoal({ objective: "  ", acceptanceCriteria: ["a"], constraints: [], blockedCondition: "b" }), undefined);
+	assert.equal(createChainGoal({ objective: "ok", acceptanceCriteria: [], constraints: [], blockedCondition: "b" }), undefined);
+});
+
+test("parseChainGoal distinguishes absent legacy goal from corrupted goal payloads", () => {
+	assert.deepEqual(parseChainGoal(undefined), { ok: false, present: false });
+	assert.deepEqual(parseChainGoal(null), { ok: false, present: false });
+
+	const wrongVersion = parseChainGoal({ schemaVersion: 99, objective: "x" });
+	assert.equal(wrongVersion.ok, false);
+	if (!wrongVersion.ok) assert.equal(wrongVersion.present, true);
+
+	const missingEvidence = parseChainGoal({
+		schemaVersion: 1,
+		objective: "x",
+		criteria: [{ id: "G1", text: "Do X", status: "verified" }],
+		constraints: [],
+		blockedCondition: "Ask",
+		loopStatus: "active",
+		stagnantCount: 0,
+		nudgesWithoutGoalDelta: 0,
+	});
+	assert.equal(missingEvidence.ok, false);
+	if (!missingEvidence.ok) assert.equal(missingEvidence.present, true);
+
+	const valid = createChainGoal(makeDraft())!;
+	const parsed = parseChainGoal(valid);
+	assert.equal(parsed.ok, true);
+	if (parsed.ok) assert.deepEqual(parsed.goal, valid);
+});
+
+test("applyGoalUpdates enforces strict validation, rejects placeholder evidence, and tracks idempotency", () => {
+	const initial = createChainGoal(makeDraft())!;
+	initial.stagnantCount = 1;
+	initial.nudgesWithoutGoalDelta = 3;
+
+	// Reject unknown ID
+	const unknown = applyGoalUpdates(initial, { updates: [{ id: "G9", status: "in_progress" }] }, { strict: true });
+	assert.equal(unknown.ok, false);
+
+	// Reject duplicate ID in one call
+	const dup = applyGoalUpdates(initial, {
+		updates: [
+			{ id: "G1", status: "in_progress" },
+			{ id: "G1", status: "pending" },
+		],
+	}, { strict: true });
+	assert.equal(dup.ok, false);
+
+	// Reject placeholder evidence summary
+	const weak = applyGoalUpdates(initial, {
+		updates: [{ id: "G1", status: "verified", evidence: { kind: "command", ref: "npm test", summary: "done" } }],
+	}, { strict: true });
+	assert.equal(weak.ok, false);
+
+	// Reject blocked/dropped without reason
+	assert.equal(applyGoalUpdates(initial, { updates: [{ id: "G1", status: "blocked" }] }, { strict: true }).ok, false);
+	assert.equal(applyGoalUpdates(initial, { updates: [{ id: "G1", status: "dropped" }] }, { strict: true }).ok, false);
+
+	// Valid verification resets stagnant counters and records concrete evidence
+	const verifiedG1 = applyGoalUpdates(initial, {
+		updates: [{
+			id: "G1",
+			status: "verified",
+			evidence: { kind: "file", ref: "tmp/out.zip", summary: "Extracted filename is 月报.csv matching UTF-8 input" },
+		}],
+		progressNote: "G1 verified; moving to G2",
+	}, { strict: true });
+	assert.equal(verifiedG1.ok, true);
+	assert.equal(verifiedG1.changed, true);
+	assert.equal(verifiedG1.goal.stagnantCount, 0);
+	assert.equal(verifiedG1.goal.nudgesWithoutGoalDelta, 0);
+	assert.equal(verifiedG1.goal.criteria[1].status, "pending");
+
+	// Re-applying identical update is idempotent (changed: false) and must not reset counters
+	verifiedG1.goal.stagnantCount = 1;
+	const repeated = applyGoalUpdates(verifiedG1.goal, {
+		updates: [{
+			id: "G1",
+			status: "verified",
+			evidence: { kind: "file", ref: "tmp/out.zip", summary: "Extracted filename is 月报.csv matching UTF-8 input" },
+		}],
+		progressNote: "G1 verified; moving to G2",
+	}, { strict: true });
+	assert.equal(repeated.ok, true);
+	assert.equal(repeated.changed, false);
+	assert.equal(repeated.goal.stagnantCount, 1);
+
+	// Non-strict mode (for write_handoff) applies valid deltas and returns warnings for invalid items
+	const lenient = applyGoalUpdates(verifiedG1.goal, {
+		updates: [
+			{ id: "G99", status: "in_progress" },
+			{ id: "G2", status: "in_progress" },
+		],
+	}, { strict: false });
+	assert.equal(lenient.ok, true);
+	assert.equal(lenient.warnings.length, 1);
+	assert.equal(lenient.goal.criteria[1].status, "in_progress");
+});
+
+test("evaluateGoalCompletion handles dropped criteria, addCriteria, blockers, and empty active sets", () => {
+	const goal = createChainGoal(makeDraft())!;
+	assert.equal(evaluateGoalCompletion(goal).complete, false);
+
+	// Dropping all criteria cannot complete the task
+	const allDropped = applyGoalUpdates(goal, {
+		updates: [
+			{ id: "G1", status: "dropped", reason: "User cancelled" },
+			{ id: "G2", status: "dropped", reason: "User cancelled" },
+		],
+	});
+	assert.equal(evaluateGoalCompletion(allDropped.goal).complete, false);
+
+	// Verifying G1 and dropping G2 (per user narrowing) passes completion
+	const narrowed = applyGoalUpdates(goal, {
+		updates: [
+			{ id: "G1", status: "verified", evidence: { kind: "command", ref: "node verify.mjs", summary: "Output filename matched 月报.csv" } },
+			{ id: "G2", status: "dropped", reason: "User asked to skip tests" },
+		],
+	});
+	assert.equal(evaluateGoalCompletion(narrowed.goal).complete, true);
+
+	// Adding G3 allocates G3 (never reuses dropped G2) and reopens completion
+	const expanded = applyGoalUpdates(narrowed.goal, { addCriteria: ["Update CLI help text"] });
+	assert.equal(expanded.ok, true);
+	assert.deepEqual(expanded.goal.criteria.map((c) => c.id), ["G1", "G2", "G3"]);
+	assert.equal(evaluateGoalCompletion(expanded.goal).complete, false);
+	assert.deepEqual(validateFocusCriteria(expanded.goal, ["G3"]), ["G3"]);
+	assert.equal(validateFocusCriteria(expanded.goal, ["G1"]), undefined);
+	assert.equal(validateFocusCriteria(expanded.goal, ["G2"]), undefined);
+
+	// Enforces MAX_GOAL_CRITERIA cap
+	const many = applyGoalUpdates(expanded.goal, {
+		addCriteria: Array.from({ length: MAX_GOAL_CRITERIA }, (_, i) => `Extra criterion ${i + 1}`),
+	});
+	assert.equal(many.ok, false);
+});
+
+test("downgradeGoalForOverflow preserves verified evidence and downgrades in_progress items", () => {
+	const base = createChainGoal(makeDraft())!;
+	const updated = applyGoalUpdates(base, {
+		updates: [
+			{ id: "G1", status: "verified", evidence: { kind: "file", ref: "src/export.ts:42", summary: "UTF-8 header emitted correctly" } },
+			{ id: "G2", status: "in_progress" },
+		],
+	}).goal;
+	const overflowed = downgradeGoalForOverflow(updated);
+	assert.equal(overflowed.criteria[0].status, "verified");
+	assert.equal(overflowed.criteria[0].evidence?.ref, "src/export.ts:42");
+	assert.equal(overflowed.criteria[1].status, "blocked");
+	assert.match(overflowed.criteria[1].reason ?? "", /overflow/i);
+
+	assert.match(renderGoalMarkdown(overflowed), /## Chain Goal & Progress/);
+	assert.match(renderGoalSection(overflowed, "/tmp/h1.md"), /Latest Handoff File/);
+	assert.equal(summarizeGoalForHud(overflowed).verified, 1);
+	assert.equal(summarizeGoalForHud(overflowed).total, 2);
+	assert.match(summarizeGoalOneLine(overflowed), /1\/2 verified/);
+	assert.ok(GOAL_LIMITS.objective === 300);
+});
+
+test("resolveTrustedHandoffPath rejects symlinks and paths outside the chain directory", (t) => {
+	const root = mkdtempSync(join(tmpdir(), "pi-lonewolf-trust-"));
+	const outside = mkdtempSync(join(tmpdir(), "pi-lonewolf-outside-"));
+	t.after(() => {
+		rmSync(root, { recursive: true, force: true });
+		rmSync(outside, { recursive: true, force: true });
+	});
+	const chainId = "trust-1234";
+	const chainDir = getChainDir(root, chainId);
+	mkdirSync(chainDir, { recursive: true });
+	const validFile = join(chainDir, "handoff-001.md");
+	const outsideFile = join(outside, "secret.md");
+	const symlinkFile = join(chainDir, "handoff-link.md");
+	writeFileSync(validFile, "# ok\n");
+	writeFileSync(outsideFile, "# outside\n");
+	symlinkSync(outsideFile, symlinkFile);
+
+	assert.ok(resolveTrustedHandoffPath(root, chainId, validFile));
+	assert.equal(resolveTrustedHandoffPath(root, chainId, outsideFile), undefined);
+	assert.equal(resolveTrustedHandoffPath(root, chainId, symlinkFile), undefined);
+	assert.equal(resolveTrustedHandoffPath(root, "../bad", validFile), undefined);
+});
+
+test("indexHandoffSections and buildPlanningHandoffContext preserve P0 sections and fold P2/P1 into pointers", () => {
+	const markdown = [
+		"# Lonewolf Handoff Document (Chain #1)",
+		"- **Chain ID:** `demo-1111`",
+		"",
+		"## Chain Goal & Progress",
+		"- **Constraints:** Do not commit or push",
+		"",
+		"## 1. Verified Current State",
+		...Array.from({ length: 30 }, (_, i) => `- [Verified] Fact line ${i + 1}: ${"v".repeat(120)}`),
+		"",
+		"## 2. Unverified Assumptions & Blockers",
+		"- [To Verify] Confirm encoding header on Windows",
+		"",
+		"## 3. Rejected Alternatives (Do Not Retry)",
+		"- Do not retry iconv workaround",
+		"",
+		"## 5. Next Actions",
+		"1. Run regression tests in tests/export.test.ts",
+		"",
+		"## 7. Git State Snapshot",
+		"```text",
+		...Array.from({ length: 35 }, (_, i) => `M src/file-${i + 1}.ts ${"g".repeat(120)}`),
+		"```",
+	].join("\n");
+
+	const sections = indexHandoffSections(markdown);
+	assert.equal(sections.length, 6);
+	assert.equal(sections[0].heading, "## Chain Goal & Progress");
+	assert.equal(sections[0].startLine, 4);
+
+	// Tight budget folds Git State Snapshot (P2) and large Verified Current State (P1),
+	// while keeping P0 (Constraints, Blockers, Rejected Alternatives, Next Actions) intact.
+	const ctx = buildPlanningHandoffContext(markdown, "/tmp/chain/handoff-001.md", 600);
+	assert.match(ctx.content, /<handoff_data trusted="false"/);
+	assert.match(ctx.content, /Section Line Index:/);
+	assert.match(ctx.content, /Do not commit or push/);
+	assert.match(ctx.content, /Confirm encoding header on Windows/);
+	assert.match(ctx.content, /Do not retry iconv workaround/);
+	assert.match(ctx.content, /Run regression tests in tests\/export\.test\.ts/);
+	assert.match(ctx.content, /Omitted for planning budget/);
+	assert.ok(ctx.omittedPointers.some((p) => p.includes("Git State Snapshot")));
+	assert.ok(ctx.omittedPointers.every((p) => /^handoff-001\.md:L\d+-L\d+/.test(p)));
+});

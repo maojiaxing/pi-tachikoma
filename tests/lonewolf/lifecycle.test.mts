@@ -173,6 +173,7 @@ function createMockEnv(cwd: string, options?: {
 		},
 		isIdle: () => env.idle,
 		hasPendingMessages: () => env.pendingMessages,
+		abort() {},
 		getContextUsage: () => ({ tokens: env.tokens, contextWindow: 200_000, percent: env.tokens === null ? null : (env.tokens / 200_000) * 100 }),
 		async waitForIdle() { env.idle = true; },
 		async newSession(opts?: any) {
@@ -350,17 +351,23 @@ test("turn_end ignores aborted/error outcomes and commits the handoff alongside 
 	await env.emit("session_shutdown", { type: "session_shutdown", reason: "quit" });
 });
 
-for (const [taskChecklist, complete] of [
-	[undefined, true], [["- [X] tested", "* [x] built"], true],
-	[["[x] built", "[ ] test"], false], [["- [~] testing"], false], [["* [!] verify"], false], [["verify"], false],
-] as const) test(`write_handoff checks completion against ${taskChecklist ?? "omitted checklist"}`, async t => {
+for (const [taskChecklist, verifiedState, complete] of [
+	[undefined, ["Checked output"], true],
+	[undefined, [], false],
+	[[], ["Checked output"], false],
+	[["- [X] tested", "* [x] built"], [], true],
+	[["[x] built", "[ ] test"], [], false],
+	[["- [~] testing"], [], false],
+	[["* [!] verify"], [], false],
+	[["verify"], [], false],
+] as const) test(`write_handoff checks completion against ${taskChecklist ? JSON.stringify(taskChecklist) : `omitted checklist (verified=${verifiedState.length})`}`, async t => {
 	const env = createMockEnv(makeWorkspace(t));
 	registerLonewolf(env.pi);
 	await env.emit("session_start", { reason: "startup" });
 	await env.runCommand("handoff");
 	const { details } = await env.tools.get(WRITE_HANDOFF_TOOL_NAME).execute("call", {
-		nextSessionFocus: "Verify", verifiedState: [], uncertaintiesAndBlockers: [], rejectedAlternatives: [],
-		artifactRefs: [], nextActions: [], taskChecklist, isTaskComplete: true,
+		nextSessionFocus: "Verify", verifiedState: [...verifiedState], uncertaintiesAndBlockers: [], rejectedAlternatives: [],
+		artifactRefs: [], nextActions: [], taskChecklist: taskChecklist ? [...taskChecklist] : undefined, isTaskComplete: true,
 	}, undefined, undefined, env.ctx);
 	const root = getHandoffRoot(env.cwd);
 	assert.equal(details.isTaskComplete, complete);
@@ -494,7 +501,7 @@ test("unfinished handoffs continue past segment 8 and stop when the task is comp
 		assert.equal(getLonewolfHudState(env.sessionId)?.chainIndex, segment);
 		await env.runCommand("handoff");
 		await env.tools.get(WRITE_HANDOFF_TOOL_NAME).execute("call", {
-			nextSessionFocus: "Verify", verifiedState: [], uncertaintiesAndBlockers: [], rejectedAlternatives: [],
+			nextSessionFocus: "Verify", verifiedState: segment === 9 ? ["All checks verified"] : [], uncertaintiesAndBlockers: [], rejectedAlternatives: [],
 			artifactRefs: [], nextActions: [], isTaskComplete: segment === 9,
 		}, undefined, undefined, env.ctx);
 		const sent = env.sentUserMessages.length;
@@ -1184,4 +1191,190 @@ for (const trigger of ["compaction", "turn_end"]) test(`Pi SDK: ${trigger} deliv
 	assert.deepEqual(readChainMeta(root, chainId), pending);
 	assert.deepEqual(listPendingChains(root).map(item => item.chainId), [chainId]);
 	assert.deepEqual(errors, []);
+});
+
+test("/lonewolf off writes stopped status, abort pauses active goal, and extension U1/U2 never overrides blocked/paused across handoff", async (t) => {
+	const cwd = makeWorkspace(t);
+	const root = getHandoffRoot(cwd);
+	const env1 = createMockEnv(cwd, { sessionId: "sess-goal-1" });
+	t.after(() => clearLonewolfHudState(env1.sessionId));
+	registerLonewolf(env1.pi);
+	await env1.emit("session_start", { reason: "startup" });
+	await env1.runCommand("on goal-lifecycle");
+	const chainId = getLonewolfHudState(env1.sessionId)!.chainId;
+
+	const { createChainGoal } = await import("../../src/lonewolf/goal.ts");
+	const goal = createChainGoal({
+		objective: "Ship export fix",
+		acceptanceCriteria: ["Fix encoding", "Run regression test"],
+		constraints: ["Do not push"],
+		blockedCondition: "Ask if env missing",
+	})!;
+	const current = restoreState(env1.branchEntries, DEFAULT_CONFIG)!;
+	env1.pi.appendEntry(LONEWOLF_STATE_ENTRY_TYPE, {
+		...current,
+		enhancement: { phase: "executing" },
+		goal,
+	});
+	await env1.emit("session_start", { reason: "reload" });
+	assert.equal(getLonewolfHudState(env1.sessionId)?.goal?.status, "active");
+
+	// Esc abort pauses active goal with user_abort
+	await env1.emit("agent_settled", { type: "agent_settled", aborted: true });
+	assert.equal(restoreState(env1.branchEntries, DEFAULT_CONFIG)?.goal?.loopStatus, "paused");
+	assert.equal(restoreState(env1.branchEntries, DEFAULT_CONFIG)?.goal?.pauseReason, "user_abort");
+	assert.equal(readChainMeta(root, chainId)?.goal?.loopStatus, "paused");
+
+	// Hand off while paused -> Chain #2 must preserve paused status even after extension-sent U1 kickoff!
+	await env1.runCommand("handoff Continue after pause");
+	await env1.tools.get(WRITE_HANDOFF_TOOL_NAME).execute("h-paused", {
+		nextSessionFocus: "Await user",
+		verifiedState: ["Paused cleanly"],
+		uncertaintiesAndBlockers: [],
+		rejectedAlternatives: [],
+		artifactRefs: ["README.md"],
+		nextActions: ["Wait for user"],
+		isTaskComplete: false,
+	}, undefined, undefined, env1.ctx);
+
+	const env2 = createMockEnv(cwd, { sessionId: "sess-goal-2" });
+	t.after(() => clearLonewolfHudState(env2.sessionId));
+	registerLonewolf(env2.pi);
+	env1.newSessionBehavior = async (opts) => {
+		await env1.emit("session_shutdown", { reason: "new" });
+		await opts.setup(env2.ctx.sessionManager);
+		await env2.emit("session_start", { reason: "new" });
+		await opts.withSession({
+			...env2.ctx,
+			async sendUserMessage(content: string) {
+				const transformed = await env2.emit("input", { source: "extension", text: content, images: [] });
+				await env2.emit("before_agent_start", {
+					type: "before_agent_start",
+					messageType: "user",
+					prompt: content,
+					images: transformed?.images ?? [],
+					systemPromptOptions: { sections: {}, selectedTools: ["read"] },
+				});
+				recordKickoff(env2, content);
+			},
+		});
+		return { cancelled: false };
+	};
+	await env1.runCommand("next");
+	assert.equal(getLonewolfHudState(env2.sessionId)?.goal?.status, "paused", "extension kickoff U1 must not resume paused goal");
+
+	// Genuine interactive user input restores paused -> active
+	await env2.emit("input", { source: "interactive", text: "Please resume now" });
+	await env2.emit("before_agent_start", {
+		type: "before_agent_start",
+		messageType: "user",
+		prompt: "Please resume now",
+		systemPromptOptions: { sections: {}, selectedTools: ["read"] },
+	});
+	assert.equal(getLonewolfHudState(env2.sessionId)?.goal?.status, "active");
+
+	// /lonewolf off writes status="stopped", never "completed"
+	await env2.runCommand("off");
+	assert.equal(readChainMeta(root, chainId)?.status, "stopped");
+	assert.match(env2.notifications.at(-1)!.message, /stopped/i);
+});
+
+test("corrupted goal metadata disables auto-continuation and blocks auto-completion", async (t) => {
+	const cwd = makeWorkspace(t);
+	const root = getHandoffRoot(cwd);
+	const env = createMockEnv(cwd, { sessionId: "sess-corrupt" });
+	t.after(() => clearLonewolfHudState(env.sessionId));
+	registerLonewolf(env.pi);
+	await env.emit("session_start", { reason: "startup" });
+	await env.runCommand("on corrupt-check");
+	const chainId = getLonewolfHudState(env.sessionId)!.chainId;
+
+	const snap = restoreState(env.branchEntries, DEFAULT_CONFIG)!;
+	env.pi.appendEntry(LONEWOLF_STATE_ENTRY_TYPE, {
+		...snap,
+		enhancement: { phase: "executing" },
+		goal: { schemaVersion: 999, objective: "broken" },
+	});
+	await env.emit("session_start", { reason: "reload" });
+	assert.ok(env.notifications.some((n) => n.type === "warning" && /corrupted goal/i.test(n.message)));
+
+	const settle = await env.emit("agent_before_settle", {
+		type: "agent_before_settle",
+		outcome: "completed",
+		entries: [],
+		continue: false,
+		context: { canContinue: true, pendingMessages: [], contextEntries: [], contextMessages: [], llmMessages: [] },
+	});
+	assert.equal(settle, undefined);
+
+	await env.runCommand("handoff");
+	const res = await env.tools.get(WRITE_HANDOFF_TOOL_NAME).execute("c1", {
+		nextSessionFocus: "Inspect",
+		verifiedState: ["Some fact"],
+		uncertaintiesAndBlockers: [],
+		rejectedAlternatives: [],
+		artifactRefs: [],
+		nextActions: [],
+		isTaskComplete: true,
+	}, undefined, undefined, env.ctx);
+	assert.equal(res.details.isTaskComplete, false);
+	assert.equal(readChainMeta(root, chainId)?.status, "pending");
+	await env.runCommand("off");
+});
+
+test("slow circuit breaker pauses after 5 consecutive agent_before_settle nudges without Chain Goal progress", async (t) => {
+	const cwd = makeWorkspace(t);
+	const env = createMockEnv(cwd, { sessionId: "sess-slow-fuse" });
+	t.after(() => clearLonewolfHudState(env.sessionId));
+	registerLonewolf(env.pi);
+	await env.emit("session_start", { reason: "startup" });
+	await env.runCommand("on slow-fuse");
+
+	const { createChainGoal } = await import("../../src/lonewolf/goal.ts");
+	const goal = createChainGoal({
+		objective: "Fix flaky test",
+		acceptanceCriteria: ["Test passes 5 times"],
+		constraints: [],
+		blockedCondition: "Ask if test env broken",
+	})!;
+	const snap = restoreState(env.branchEntries, DEFAULT_CONFIG)!;
+	env.pi.appendEntry(LONEWOLF_STATE_ENTRY_TYPE, {
+		...snap,
+		enhancement: { phase: "executing" },
+		goal,
+	});
+	await env.emit("session_start", { reason: "reload" });
+
+	for (let i = 1; i <= 5; i++) {
+		env.branchEntries.push({
+			type: "message",
+			id: `msg-${i}`,
+			parentId: env.branchEntries.at(-1)?.id ?? null,
+			timestamp: new Date().toISOString(),
+			message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: `try ${i}` }] } as any,
+		});
+		await env.emit("turn_end", {
+			type: "turn_end",
+			outcome: "completed",
+			messageEntryId: `msg-${i}`,
+			toolResults: [{ toolCallId: `tc-${i}`, isError: false, content: [{ type: "text", text: "ok" }] }],
+			context: { pendingMessages: [] },
+		});
+		const res = await env.emit("agent_before_settle", {
+			type: "agent_before_settle",
+			outcome: "completed",
+			entries: [],
+			continue: false,
+			context: { canContinue: true, pendingMessages: [], contextEntries: [], contextMessages: [], llmMessages: [] },
+		});
+		if (i < 5) {
+			assert.equal(res?.continue, true, `nudge ${i} should continue`);
+		} else {
+			assert.equal(res, undefined, "5th consecutive nudge without goal delta must trip slow fuse");
+		}
+	}
+	const paused = restoreState(env.branchEntries, DEFAULT_CONFIG)!;
+	assert.equal(paused.goal?.loopStatus, "paused");
+	assert.equal(paused.goal?.pauseReason, "stagnant");
+	await env.runCommand("off");
 });

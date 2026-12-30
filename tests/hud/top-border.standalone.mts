@@ -192,6 +192,45 @@ try {
 	assert.match(readyWide, /LONEWOLF READY #2 switching\.\.\. • deepseek-v4-pro \(high\) • 112k \(56%\)/);
 	assert.ok(styledCalls.some((c) => c.text.includes("LONEWOLF READY") && c.fg === "success"));
 
+	// 5. running with active / blocked / paused ChainGoal -> compact goal progress & warning color on blocked/paused
+	styledCalls.length = 0;
+	setLonewolfHudState("lw-session-1", {
+		phase: "running",
+		chainId: "fix-auth-a1b2",
+		chainIndex: 2,
+		turnCount: 12,
+		maxTurns: 70,
+		minHandoffTokens: 120000,
+		maxTokens: 150000,
+		waitingForMinTokens: false,
+		goal: { verified: 1, total: 3, focus: "G2", status: "active" },
+	}, eventsBus);
+	const goalActiveWide = editor.renderTopBorder(150, 0);
+	assert.match(goalActiveWide, /LONEWOLF \[fix-auth-a1b2\] #2 12\/70t · G2 \(1\/3\)/);
+	assert.ok(styledCalls.some((c) => c.text.includes("G2 (1/3)") && c.fg === "accent"));
+
+	const beforeGoalUpdate = renders;
+	styledCalls.length = 0;
+	setLonewolfHudState("lw-session-1", {
+		phase: "running",
+		chainId: "fix-auth-a1b2",
+		chainIndex: 2,
+		turnCount: 12,
+		maxTurns: 70,
+		minHandoffTokens: 120000,
+		maxTokens: 150000,
+		waitingForMinTokens: false,
+		goal: { verified: 1, total: 3, focus: "G2", status: "blocked" },
+	}, eventsBus);
+	assert.ok(renders > beforeGoalUpdate, "goal status change must trigger immediate HUD repaint");
+	const goalBlockedWide = editor.renderTopBorder(150, 0);
+	assert.match(goalBlockedWide, /LONEWOLF \[fix-auth-a1b2\] #2 BLOCKED \(1\/3\)/);
+	assert.ok(styledCalls.some((c) => c.text.includes("BLOCKED (1/3)") && c.fg === "warning"));
+	for (let width = 1; width <= 160; width++) {
+		assert.equal(visibleWidth(custom.renderTopBorder(width, 0)), width, `lonewolf goal blocked width ${width}`);
+		assert.equal(visibleWidth(editor.renderTopBorder(width, 0)), width, `lonewolf goal blocked plain width ${width}`);
+	}
+
 	// Verify exact rendered width across widths 1-160 for all 4 states and when usage is null.
 	const allStates = [
 		{ phase: "running" as const, waitingForMinTokens: false },

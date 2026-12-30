@@ -9,12 +9,13 @@ import { join, resolve } from "node:path";
 import { writeFileAtomic } from "../shared/atomic-file.ts";
 import { withFileLock } from "../shared/file-lock.ts";
 import type { LonewolfConfig, LonewolfState } from "./state.ts";
+import { cloneChainGoal, parseChainGoal, type ChainGoal } from "./goal.ts";
 
 export const CHAIN_ID_REGEX = /^[a-z0-9][a-z0-9-]{0,63}$/;
 export const ACTIVE_LOCK_FILENAME = "active.lock";
 export const META_FILENAME = "meta.json";
 
-export type ChainStatus = "active" | "pending" | "completed";
+export type ChainStatus = "active" | "pending" | "completed" | "stopped";
 
 export interface ChainLockPayload {
 	readonly pid: number;
@@ -25,6 +26,9 @@ export interface ChainLockPayload {
 
 export interface ChainMeta {
 	status: ChainStatus;
+	goal?: ChainGoal;
+	goalCorrupt?: boolean;
+	isEmergencyOverflow?: boolean;
 	activeSessionId?: string;
 	handoffPath?: string;
 	chainIndex: number;
@@ -213,7 +217,7 @@ export function claimRestoredChain(
 	// Legacy active metadata names the handoff that started the *next* segment.
 	const legacyHandoff = meta?.status === "active" && !meta.activeSessionId && meta.handoffPath;
 	if (
-		!meta || meta.status === "completed" || meta.chainIndex > chainIndex ||
+		!meta || meta.status === "completed" || meta.status === "stopped" || meta.chainIndex > chainIndex ||
 		(meta.activeSessionId && meta.activeSessionId !== sessionId) ||
 		(legacyHandoff && (lastHandoffPath !== legacyHandoff || chainIndex !== meta.chainIndex + 1)) ||
 		ready !== (meta.status === "pending") ||
@@ -290,13 +294,26 @@ export function readChainMeta(handoffRoot: string, chainId: string): ChainMeta |
 	try {
 		const raw = JSON.parse(readFileSync(metaPath, "utf8")) as Partial<ChainMeta>;
 		if (
-			(raw.status === "active" || raw.status === "pending" || raw.status === "completed") &&
+			(raw.status === "active" || raw.status === "pending" || raw.status === "completed" || raw.status === "stopped") &&
 			typeof raw.chainIndex === "number" &&
 			typeof raw.updatedAt === "string" &&
 			raw.config &&
 			typeof raw.config === "object"
 		) {
-			return raw as ChainMeta;
+			const parsedGoal = parseChainGoal(raw.goal);
+			const meta: ChainMeta = {
+				status: raw.status,
+				...(parsedGoal.ok ? { goal: cloneChainGoal(parsedGoal.goal) } : {}),
+				...(raw.goalCorrupt === true || (!parsedGoal.ok && parsedGoal.present) ? { goalCorrupt: true } : {}),
+				...(raw.isEmergencyOverflow === true ? { isEmergencyOverflow: true } : {}),
+				...(typeof raw.activeSessionId === "string" ? { activeSessionId: raw.activeSessionId } : {}),
+				...(typeof raw.handoffPath === "string" ? { handoffPath: raw.handoffPath } : {}),
+				chainIndex: raw.chainIndex,
+				...(typeof raw.nextSessionFocus === "string" ? { nextSessionFocus: raw.nextSessionFocus } : {}),
+				config: raw.config,
+				updatedAt: raw.updatedAt,
+			};
+			return meta;
 		}
 	} catch {
 		// Corrupt or unreadable meta file.

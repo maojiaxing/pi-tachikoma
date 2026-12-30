@@ -10,8 +10,9 @@ import { registerSessionAgent } from '../../src/agents/session-agent-suite.ts'
 import { PiAcpSession, type PromptTurn } from '../../src/acp/core/session.ts'
 import { enhancementText, validateEnhancedPrompt } from '../../src/lonewolf/enhancement.ts'
 import { getHandoffRoot } from '../../src/lonewolf/lock.ts'
-import { CONTINUATION_EXECUTION_GUARD, CONTINUATION_PLAN_FALLBACK, CONTINUATION_PLAN_PROMPT, ENHANCEMENT_PROMPT, EXECUTION_GUARD, renderContinuationPlanMarkdown, type ContinuationPlanInput } from '../../src/lonewolf/messages.ts'
-import { CONTINUATION_PLAN_TOOL_NAME, DEFAULT_CONFIG, ENHANCEMENT_TOOL_NAME, restoreState, WRITE_HANDOFF_TOOL_NAME } from '../../src/lonewolf/state.ts'
+import { CONTINUATION_EXECUTION_GUARD, CONTINUATION_PLAN_PROMPT, ENHANCEMENT_PROMPT, EXECUTION_GUARD, GOAL_CONTINUE_CUSTOM_TYPE, renderContinuationPlanMarkdown, type ContinuationPlanInput } from '../../src/lonewolf/messages.ts'
+import { CONTINUATION_PLAN_TOOL_NAME, DEFAULT_CONFIG, ENHANCEMENT_TOOL_NAME, restoreState, UPDATE_GOAL_TOOL_NAME, WRITE_HANDOFF_TOOL_NAME } from '../../src/lonewolf/state.ts'
+import { readChainMeta } from '../../src/lonewolf/lock.ts'
 import { getLonewolfHudState } from '../../src/shared/lonewolf-hud.ts'
 import { FakeAcpClient, FakePiRpcProcess } from '../acp/helpers/fakes.mts'
 import { createTestHarness } from '../support/harness.mts'
@@ -237,10 +238,10 @@ test('SDK: early request restrictions survive enhancement and execution', async 
 test('a third-party tool with a planning name stays outside the agent whitelist', () => {
   const policy = createSessionAgentPolicy({
     name: 'reviewer', body: '', description: '', hidden: false, source: 'cli', tools: ['read'],
-  }, undefined, () => [ENHANCEMENT_TOOL_NAME, CONTINUATION_PLAN_TOOL_NAME].map(name => ({
+  }, undefined, () => [ENHANCEMENT_TOOL_NAME, CONTINUATION_PLAN_TOOL_NAME, UPDATE_GOAL_TOOL_NAME].map(name => ({
     name, exposure: 'model-only', description: '', parameters: {}, sourceInfo: { path: '<other>', source: 'sdk', scope: 'temporary', origin: 'top-level' },
   })))
-  for (const name of [ENHANCEMENT_TOOL_NAME, CONTINUATION_PLAN_TOOL_NAME]) {
+  for (const name of [ENHANCEMENT_TOOL_NAME, CONTINUATION_PLAN_TOOL_NAME, UPDATE_GOAL_TOOL_NAME]) {
     assert.equal(policy.permitsTool(name), false)
     assert.match(policy.refusal(name, {})!, /outside/)
   }
@@ -630,16 +631,26 @@ test('SDK: handoff continuation runs dedicated plan_continuation tool on Chain #
     [[CONTINUATION_PLAN_PROMPT], [CONTINUATION_EXECUTION_GUARD]],
   )
   assert.match(users(chain2Calls[0])[0], /^\[LONEWOLF CONTINUATION — Chain #2/)
-  assert.match(users(chain2Calls[0])[0], /## Task Checklist \(Overall Progress\)/)
-  assert.match(users(chain2Calls[0])[0], /- \[x\] Map auth module layout/)
-  assert.match(users(chain2Calls[0])[0], /- \[ \] Add regression tests and verify build/)
+  assert.match(users(chain2Calls[0])[0], /Handoff: `.*handoff-001\.md`/)
+  assert.match(users(chain2Calls[0])[0], /Focus: Finish auth refactor and verify tests/)
+  assert.ok(Buffer.byteLength(users(chain2Calls[0])[0], 'utf8') < 600, 'U1 kickoff must be concise and pointer-first')
+  // Full handoff data is injected transiently as a user-role block during planning only (never in system role, never persisted).
+  assert.equal(users(chain2Calls[0]).length, 2)
+  assert.match(users(chain2Calls[0])[1], /^<handoff_data trusted="false"/)
+  assert.match(users(chain2Calls[0])[1], /Section Line Index:/)
+  assert.match(users(chain2Calls[0])[1], /## Task Checklist \(Overall Progress\)/)
+  assert.match(users(chain2Calls[0])[1], /- \[x\] Map auth module layout/)
+  assert.match(users(chain2Calls[0])[1], /- \[ \] Add regression tests and verify build/)
+  assert.equal(chain2Calls[0].some(m => m.role === 'system' && JSON.stringify(m).includes('<handoff_data')), false)
+  // Execution turn sees short U1 + concise pointer U2, with transient handoff_data stripped cleanly.
   assert.equal(users(chain2Calls[1]).length, 2)
   assert.match(users(chain2Calls[1])[0], /^\[LONEWOLF CONTINUATION — Chain #2/)
-  assert.equal(users(chain2Calls[1])[1], expectedPlan)
-  assert.match(expectedPlan, /\[LONEWOLF CONTINUATION ACTION PLAN\]/)
-  assert.match(expectedPlan, /## 1\. Task Checklist \(Overall Progress\)/)
-  assert.match(expectedPlan, /## 2\. Verify Before Editing/)
-  assert.match(expectedPlan, /## 5\. Ordered Execution Steps/)
+  assert.match(users(chain2Calls[1])[1], /^\[LONEWOLF CONTINUATION ACTION PLAN\]/)
+  assert.match(users(chain2Calls[1])[1], /Handoff: `.*handoff-001\.md`/)
+  assert.match(users(chain2Calls[1])[1], /Checklist:/)
+  assert.match(users(chain2Calls[1])[1], /Steps:/)
+  assert.ok(Buffer.byteLength(users(chain2Calls[1])[1], 'utf8') <= 4096)
+  assert.ok(expectedPlan.includes('[LONEWOLF CONTINUATION ACTION PLAN]'))
   assert.deepEqual(chain2Calls[1].filter(m => m.role !== 'system').map(m => m.role), ['user', 'user'])
 
   const chain2SessionId = runtime.session.sessionManager.getSessionId()
@@ -672,7 +683,397 @@ test('SDK: invalid continuation plan tool input falls back to concise directive 
   assert.equal(chain2Calls.length, 2)
   assert.deepEqual(ai.getCurrentTools(chain2Calls[0]).map(tool => tool.name), [CONTINUATION_PLAN_TOOL_NAME])
   assert.deepEqual(ai.getCurrentTools(chain2Calls[1]).map(tool => tool.name), ['read', 'bash', 'edit', 'write'])
-  assert.equal(users(chain2Calls[1])[1], CONTINUATION_PLAN_FALLBACK)
+  assert.match(users(chain2Calls[1])[1], /^Read `.*handoff-001\.md` first/)
+  assert.match(users(chain2Calls[1])[1], /Finish auth refactor and verify tests/)
   assert.equal(chain2Calls[1].some(m => m.role === 'assistant' || m.role === 'toolResult'), false)
   assert.equal(getLonewolfHudState(runtime.session.sessionManager.getSessionId())?.turnCount, 1)
+})
+
+test('SDK: pi-goal loop auto-continues on premature stop, verifies across handoff with plan_continuation, and completes on evidence', { timeout: 20000 }, async t => {
+  const harness = createTestHarness()
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR
+  const previousOffline = process.env.PI_OFFLINE
+  process.env.PI_CODING_AGENT_DIR = join(harness.directory, 'agent')
+  process.env.PI_OFFLINE = '1'
+  const sdk: typeof import('@earendil-works/pi-coding-agent') = await import(harness.moduleUrl('@earendil-works/pi-coding-agent'))
+  const ai: typeof import('@earendil-works/pi-ai') = await import(harness.moduleUrl('@earendil-works/pi-ai'))
+  const settings = {
+    compaction: { enabled: false }, retry: { enabled: false },
+    cacheWarming: 'off', defaultProjectTrust: 'never',
+  } as const
+  const lonewolfPath = fileURLToPath(harness.copyExtension('lonewolf.ts', 'lonewolf.ts'))
+  const calls: Message[][] = []
+  let execStep = 0
+  let chain2ExecStep = 0
+  let inChain2 = false
+
+  const createServices = () => sdk.createAgentSessionServices({
+    cwd: harness.directory, agentDir: process.env.PI_CODING_AGENT_DIR,
+    settingsManager: sdk.SettingsManager.inMemory(settings),
+    resourceLoaderOptions: {
+      additionalExtensionPaths: [lonewolfPath],
+      noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
+      extensionFactories: [api => api.registerProvider('lw-goal-e2e', {
+        apiKey: 'disposable', api: 'openai-completions', baseUrl: 'https://example.invalid',
+        models: [{
+          id: 'm', name: 'm', reasoning: false, input: ['text'],
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 20000, maxTokens: 512,
+        }],
+        streamSimple(model, context) {
+          calls.push(context.messages)
+          const toolNames = new Set(ai.getCurrentTools(context.messages).map(tool => tool.name))
+          let answer: string | ToolCall[] = 'done'
+
+          if (toolNames.has(ENHANCEMENT_TOOL_NAME)) {
+            answer = [{
+              type: 'toolCall', id: 'e1', name: ENHANCEMENT_TOOL_NAME,
+              arguments: {
+                prompt: 'Fix export encoding and verify regression tests without committing.',
+                goal: {
+                  objective: 'Fix CSV Chinese filename encoding and verify tests',
+                  acceptanceCriteria: [
+                    'Export preserves UTF-8 Chinese filename',
+                    'Regression test passes for Chinese filename',
+                  ],
+                  constraints: ['Do not commit or push'],
+                  blockedCondition: 'Stop if test runner is missing',
+                },
+              },
+            }]
+          } else if (toolNames.has(CONTINUATION_PLAN_TOOL_NAME)) {
+            inChain2 = true
+            answer = [{
+              type: 'toolCall', id: 'p1', name: CONTINUATION_PLAN_TOOL_NAME,
+              arguments: {
+                focusCriteria: ['G2'],
+                readRefs: ['handoff-001.md:L1-L40'],
+                verificationFirst: ['Run git status'],
+                guardrails: ['Do not commit or push'],
+                executionSteps: ['Read handoff and run regression test for G2', 'Call update_goal complete'],
+              },
+            }]
+          } else if (toolNames.has(WRITE_HANDOFF_TOOL_NAME)) {
+            // Try setting isTaskComplete=true with G2 still pending -> must save as pending with gaps, never fail!
+            answer = [{
+              type: 'toolCall', id: 'h1', name: WRITE_HANDOFF_TOOL_NAME,
+              arguments: {
+                nextSessionFocus: 'Finish and verify G2 regression test',
+                goalUpdates: { updates: [{ id: 'G2', status: 'in_progress' }] },
+                verifiedState: ['G1 verified on disk'],
+                uncertaintiesAndBlockers: ['Confirm test runner output for G2'],
+                rejectedAlternatives: ['Manual iconv transcoding'],
+                artifactRefs: ['src/export.ts:10-40'],
+                nextActions: ['Run export regression test'],
+                isTaskComplete: true,
+              },
+            }]
+          } else if (!inChain2) {
+            execStep++
+            if (execStep === 1) {
+              // Turn 1 of Chain #1: update_goal MUST already be active & pi_tachikoma_goal MUST already be present!
+              assert.ok(toolNames.has(UPDATE_GOAL_TOOL_NAME), 'update_goal must be active on Chain #1 U2 turn 1')
+              const goalSec = context.messages.flatMap(m => m.role === 'system' ? [m.sections?.pi_tachikoma_goal] : []).filter(Boolean)
+              assert.ok(goalSec.length > 0 && goalSec[0]!.includes('G1: Export preserves UTF-8 Chinese filename'))
+              answer = [{
+                type: 'toolCall', id: 'g1', name: UPDATE_GOAL_TOOL_NAME,
+                arguments: {
+                  updates: [{
+                    id: 'G1', status: 'verified',
+                    evidence: { kind: 'file', ref: 'tmp/export.zip', summary: 'Extracted filename is 月报.csv matching input' },
+                  }],
+                  progressNote: 'G1 verified',
+                },
+              }]
+            } else if (execStep === 2) {
+              // Model prematurely stops with text -> agent_before_settle MUST auto-continue with hidden custom_message!
+              answer = 'Finished G1, stopping for now.'
+            } else if (execStep === 3) {
+              // Model sees hidden GOAL_CONTINUE_CUSTOM_TYPE prompt, now verifies G2... wait: let's hit handoff threshold or finish in Chain #2!
+              answer = [{ type: 'toolCall', id: 'r1', name: 'ls', arguments: {} }]
+            } else {
+              answer = 'Continuing work on G2.'
+            }
+          } else {
+            chain2ExecStep++
+            if (chain2ExecStep === 1) {
+              // Chain #2 completes G2 with concrete evidence and calls loopAction=complete -> closes chain without handoff!
+              answer = [{
+                type: 'toolCall', id: 'g2', name: UPDATE_GOAL_TOOL_NAME,
+                arguments: {
+                  updates: [{
+                    id: 'G2', status: 'verified',
+                    evidence: { kind: 'command', ref: 'npm test -- export', summary: '2/2 Chinese filename export tests passed' },
+                  }],
+                  loopAction: 'complete',
+                },
+              }]
+            } else {
+              answer = 'All criteria verified and completed.'
+            }
+          }
+
+          const stream = ai.createAssistantMessageEventStream()
+          const reason = typeof answer === 'string' ? 'stop' : 'toolUse'
+          stream.push({
+            type: 'done', reason,
+            message: {
+              role: 'assistant', api: model.api, provider: model.provider, model: model.id,
+              content: typeof answer === 'string' ? [{ type: 'text', text: answer }] : answer,
+              stopReason: reason, timestamp: Date.now(),
+              usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+            },
+          })
+          return stream
+        },
+      })],
+    },
+  })
+
+  const runtime = await sdk.createAgentSessionRuntime(async options => {
+    const services = await createServices()
+    const result = await sdk.createAgentSessionFromServices({ ...options, services })
+    return { ...result, services, diagnostics: services.diagnostics }
+  }, { cwd: harness.directory, agentDir: process.env.PI_CODING_AGENT_DIR, sessionManager: sdk.SessionManager.inMemory(harness.directory) })
+  const errors: unknown[] = []
+  const acp = await bindRpc(runtime, harness.directory, errors)
+
+  t.after(() => {
+    acp.dispose()
+    runtime.dispose()
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir
+    if (previousOffline === undefined) delete process.env.PI_OFFLINE
+    else process.env.PI_OFFLINE = previousOffline
+    rmSync(getHandoffRoot(harness.directory), { recursive: true, force: true })
+    harness.dispose()
+    assert.deepEqual(errors, [])
+  })
+
+  // Force handoff at turn 4 so Chain #1 demonstrates auto-continuation first, then hands off automatically to Chain #2!
+  await runtime.session.prompt('/lonewolf on --max-turns 4 --min-handoff-tokens 1 --auto-switch off')
+  assert.equal(await acp.prompt('fix chinese export filenames and tests'), 'end_turn')
+  await runtime.session.waitForIdle()
+
+  // Verify hidden continuation custom_message fired when model stopped prematurely at execStep=2,
+  // and after hitting turn 4, write_handoff ran with isTaskComplete=true while G2 was in_progress -> saved as pending!
+  const branch1 = runtime.session.sessionManager.getBranch()
+  assert.ok(branch1.some(e => e.type === 'custom_message' && e.customType === GOAL_CONTINUE_CUSTOM_TYPE && e.display === false))
+  const hud1 = getLonewolfHudState(runtime.session.sessionId)!
+  assert.equal(hud1.phase, 'handoff_ready')
+  const meta1 = readChainMeta(getHandoffRoot(harness.directory), hud1.chainId)!
+  assert.equal(meta1.status, 'pending')
+  assert.equal(meta1.goal?.criteria[0].status, 'verified')
+  assert.equal(meta1.goal?.criteria[1].status, 'in_progress')
+
+  // Switch to Chain #2: plan_continuation picks focusCriteria=['G2'], then Chain #2 verifies G2 and completes!
+  assert.equal(await acp.prompt('/lonewolf next'), 'end_turn')
+  await runtime.session.waitForIdle()
+  assert.equal(getLonewolfHudState(runtime.session.sessionId), undefined, 'chain must return to idle upon verified completion')
+  assert.equal(readChainMeta(getHandoffRoot(harness.directory), hud1.chainId)?.status, 'completed')
+  assert.equal(readChainMeta(getHandoffRoot(harness.directory), hud1.chainId)?.goal?.loopStatus, 'completed')
+})
+
+test('SDK: cancelled enhance_prompt leaves no phantom goal on state or meta.json', { timeout: 15000 }, async t => {
+  const harness = createTestHarness()
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR
+  const previousOffline = process.env.PI_OFFLINE
+  process.env.PI_CODING_AGENT_DIR = join(harness.directory, 'agent')
+  process.env.PI_OFFLINE = '1'
+  const sdk: typeof import('@earendil-works/pi-coding-agent') = await import(harness.moduleUrl('@earendil-works/pi-coding-agent'))
+  const ai: typeof import('@earendil-works/pi-ai') = await import(harness.moduleUrl('@earendil-works/pi-ai'))
+  const settings = {
+    compaction: { enabled: false }, retry: { enabled: false },
+    cacheWarming: 'off', defaultProjectTrust: 'never',
+  } as const
+  const lonewolfPath = fileURLToPath(harness.copyExtension('lonewolf.ts', 'lonewolf.ts'))
+  let started!: () => void
+  let resume!: () => void
+  const ready = new Promise<void>(resolve => { started = resolve })
+  const paused = new Promise<void>(resolve => { resume = resolve })
+
+  const createServices = () => sdk.createAgentSessionServices({
+    cwd: harness.directory, agentDir: process.env.PI_CODING_AGENT_DIR,
+    settingsManager: sdk.SettingsManager.inMemory(settings),
+    resourceLoaderOptions: {
+      additionalExtensionPaths: [lonewolfPath],
+      noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
+      extensionFactories: [api => api.registerProvider('lw-cancel-goal', {
+        apiKey: 'disposable', api: 'openai-completions', baseUrl: 'https://example.invalid',
+        models: [{
+          id: 'm', name: 'm', reasoning: false, input: ['text'],
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 20000, maxTokens: 512,
+        }],
+        streamSimple(model, context) {
+          const toolNames = new Set(ai.getCurrentTools(context.messages).map(tool => tool.name))
+          const answer: string | ToolCall[] = toolNames.has(ENHANCEMENT_TOOL_NAME)
+            ? [{
+                type: 'toolCall', id: 'e-cancel', name: ENHANCEMENT_TOOL_NAME,
+                arguments: {
+                  prompt: 'Cancelled draft prompt.',
+                  goal: {
+                    objective: 'Update config and verify tests',
+                    acceptanceCriteria: ['Update config', 'Verify tests pass'],
+                    constraints: [],
+                    blockedCondition: 'Ask if config path is unclear',
+                  },
+                },
+              }]
+            : 'done'
+          const stream = ai.createAssistantMessageEventStream()
+          const reason = typeof answer === 'string' ? 'stop' : 'toolUse'
+          stream.push({
+            type: 'done', reason,
+            message: {
+              role: 'assistant', api: model.api, provider: model.provider, model: model.id,
+              content: typeof answer === 'string' ? [{ type: 'text', text: answer }] : answer,
+              stopReason: reason, timestamp: Date.now(),
+              usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+            },
+          })
+          return stream
+        },
+      }), api => {
+        api.on('input', async event => {
+          if (event.source === 'extension') {
+            started()
+            await paused
+          }
+        })
+      }],
+    },
+  })
+
+  const runtime = await sdk.createAgentSessionRuntime(async options => {
+    const services = await createServices()
+    const result = await sdk.createAgentSessionFromServices({ ...options, services })
+    return { ...result, services, diagnostics: services.diagnostics }
+  }, { cwd: harness.directory, agentDir: process.env.PI_CODING_AGENT_DIR, sessionManager: sdk.SessionManager.inMemory(harness.directory) })
+  const errors: unknown[] = []
+  const acp = await bindRpc(runtime, harness.directory, errors)
+
+  t.after(() => {
+    acp.dispose()
+    runtime.dispose()
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir
+    if (previousOffline === undefined) delete process.env.PI_OFFLINE
+    else process.env.PI_OFFLINE = previousOffline
+    rmSync(getHandoffRoot(harness.directory), { recursive: true, force: true })
+    harness.dispose()
+    assert.deepEqual(errors, [])
+  })
+
+  await runtime.session.prompt('/lonewolf on')
+  const chain1 = getLonewolfHudState(runtime.session.sessionId)!.chainId
+  const pending = acp.prompt('update config')
+  await ready
+  const cancelling = acp.cancel()
+  await new Promise(resolve => setImmediate(resolve))
+  resume()
+  await cancelling
+  assert.equal(await pending, 'cancelled')
+  await runtime.session.waitForIdle()
+  assert.equal(restoreState(runtime.session.sessionManager.getBranch(), DEFAULT_CONFIG)?.goal, undefined)
+  assert.equal(readChainMeta(getHandoffRoot(harness.directory), chain1)?.goal, undefined)
+})
+
+test('SDK: fast circuit breaker pauses after 2 stagnant stops and resumes on interactive user reply', { timeout: 15000 }, async t => {
+  const harness = createTestHarness()
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR
+  const previousOffline = process.env.PI_OFFLINE
+  process.env.PI_CODING_AGENT_DIR = join(harness.directory, 'agent')
+  process.env.PI_OFFLINE = '1'
+  const sdk: typeof import('@earendil-works/pi-coding-agent') = await import(harness.moduleUrl('@earendil-works/pi-coding-agent'))
+  const ai: typeof import('@earendil-works/pi-ai') = await import(harness.moduleUrl('@earendil-works/pi-ai'))
+  const settings = {
+    compaction: { enabled: false }, retry: { enabled: false },
+    cacheWarming: 'off', defaultProjectTrust: 'never',
+  } as const
+  const lonewolfPath = fileURLToPath(harness.copyExtension('lonewolf.ts', 'lonewolf.ts'))
+  let execCalls = 0
+
+  const createServices = () => sdk.createAgentSessionServices({
+    cwd: harness.directory, agentDir: process.env.PI_CODING_AGENT_DIR,
+    settingsManager: sdk.SettingsManager.inMemory(settings),
+    resourceLoaderOptions: {
+      additionalExtensionPaths: [lonewolfPath],
+      noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
+      extensionFactories: [api => api.registerProvider('lw-fuse-test', {
+        apiKey: 'disposable', api: 'openai-completions', baseUrl: 'https://example.invalid',
+        models: [{
+          id: 'm', name: 'm', reasoning: false, input: ['text'],
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 20000, maxTokens: 512,
+        }],
+        streamSimple(model, context) {
+          const toolNames = new Set(ai.getCurrentTools(context.messages).map(tool => tool.name))
+          let answer: string | ToolCall[] = 'Could you clarify which config file you want?'
+          if (toolNames.has(ENHANCEMENT_TOOL_NAME)) {
+            answer = [{
+              type: 'toolCall', id: 'e-goal', name: ENHANCEMENT_TOOL_NAME,
+              arguments: {
+                prompt: 'Update config and verify tests.',
+                goal: {
+                  objective: 'Update config and verify tests',
+                  acceptanceCriteria: ['Update config', 'Verify tests pass'],
+                  constraints: [],
+                  blockedCondition: 'Ask if config path is unclear',
+                },
+              },
+            }]
+          } else {
+            execCalls++
+          }
+          const stream = ai.createAssistantMessageEventStream()
+          const reason = typeof answer === 'string' ? 'stop' : 'toolUse'
+          stream.push({
+            type: 'done', reason,
+            message: {
+              role: 'assistant', api: model.api, provider: model.provider, model: model.id,
+              content: typeof answer === 'string' ? [{ type: 'text', text: answer }] : answer,
+              stopReason: reason, timestamp: Date.now(),
+              usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+            },
+          })
+          return stream
+        },
+      })],
+    },
+  })
+
+  const runtime = await sdk.createAgentSessionRuntime(async options => {
+    const services = await createServices()
+    const result = await sdk.createAgentSessionFromServices({ ...options, services })
+    return { ...result, services, diagnostics: services.diagnostics }
+  }, { cwd: harness.directory, agentDir: process.env.PI_CODING_AGENT_DIR, sessionManager: sdk.SessionManager.inMemory(harness.directory) })
+  const errors: unknown[] = []
+  const acp = await bindRpc(runtime, harness.directory, errors)
+
+  t.after(() => {
+    acp.dispose()
+    runtime.dispose()
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir
+    if (previousOffline === undefined) delete process.env.PI_OFFLINE
+    else process.env.PI_OFFLINE = previousOffline
+    rmSync(getHandoffRoot(harness.directory), { recursive: true, force: true })
+    harness.dispose()
+    assert.deepEqual(errors, [])
+  })
+
+  await runtime.session.prompt('/lonewolf on')
+  const chainId = getLonewolfHudState(runtime.session.sessionId)!.chainId
+  assert.equal(await acp.prompt('update config for prod'), 'end_turn')
+  await runtime.session.waitForIdle()
+  // Initial execution reply (1) + 1 continuation nudge reply (2) -> 2nd stop trips fast fuse (stagnantCount=2) and pauses!
+  assert.equal(execCalls, 2)
+  const pausedState = restoreState(runtime.session.sessionManager.getBranch(), DEFAULT_CONFIG)!
+  assert.equal(pausedState.goal?.loopStatus, 'paused')
+  assert.equal(pausedState.goal?.pauseReason, 'stagnant')
+  assert.equal(getLonewolfHudState(runtime.session.sessionId)?.goal?.status, 'paused')
+  assert.equal(readChainMeta(getHandoffRoot(harness.directory), chainId)?.goal?.loopStatus, 'paused')
+
+  // Interactive user reply automatically resumes paused goal to active (and resets stagnantCount)
+  assert.equal(await acp.prompt('Use config/prod.json'), 'end_turn')
+  await runtime.session.waitForIdle()
+  assert.equal(execCalls, 4)
 })

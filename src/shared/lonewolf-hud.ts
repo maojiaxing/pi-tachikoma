@@ -7,9 +7,18 @@
 export const LONEWOLF_HUD_EVENT = "pi-tachikoma:lonewolf-hud";
 
 export type EnhancementPhase = "awaiting_task" | "enhancing" | "submitting" | "executing" | "cancelled" | "submission_unconfirmed";
+export type GoalLoopStatus = "active" | "paused" | "blocked" | "completed";
+
+export interface LonewolfGoalHud {
+	readonly verified: number;
+	readonly total: number;
+	readonly focus?: string;
+	readonly status: GoalLoopStatus;
+}
 
 export interface LonewolfHudSnapshot {
 	readonly enhancement?: EnhancementPhase;
+	readonly goal?: LonewolfGoalHud;
 	readonly phase: "running" | "handoff_required" | "handoff_ready";
 	readonly chainId: string;
 	readonly chainIndex: number;

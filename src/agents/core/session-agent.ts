@@ -53,7 +53,7 @@ export function createSessionAgentPolicy(definition: AgentDefinition, access: Mc
 	const notDenied = toolPermission({ disallowedTools: definition.disallowedTools });
 	const chosen = (name: string) => {
 		if (selected(name)) return true;
-		if ((name !== "enhance_prompt" && name !== "plan_continuation") || !notDenied(name)) return false;
+		if ((name !== "enhance_prompt" && name !== "plan_continuation" && name !== "update_goal") || !notDenied(name)) return false;
 		const tool = tools().find(tool => tool.name === name);
 		return tool?.exposure === "model-only" && delegationPackageForSource(tool.sourceInfo) === "tachikoma";
 	};

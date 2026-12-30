@@ -3,6 +3,7 @@
  */
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { clearLonewolfHudState, setLonewolfHudState, type EnhancementPhase, type LonewolfHudSnapshot } from "../shared/lonewolf-hud.ts";
+import { cloneChainGoal, parseChainGoal, summarizeGoalForHud, type ChainGoal } from "./goal.ts";
 import { ENHANCEMENT_TEXT } from "./messages.ts";
 
 export const LONEWOLF_STATE_ENTRY_TYPE = "pi-tachikoma:lonewolf-state";
@@ -10,6 +11,7 @@ export const LONEWOLF_PAUSE_ENTRY_TYPE = "pi-tachikoma:lonewolf-pause";
 export const WRITE_HANDOFF_TOOL_NAME = "write_handoff";
 export const ENHANCEMENT_TOOL_NAME = "enhance_prompt";
 export const CONTINUATION_PLAN_TOOL_NAME = "plan_continuation";
+export const UPDATE_GOAL_TOOL_NAME = "update_goal";
 
 export const BUILTIN_MULTI_AGENT_TOOLS = [
 	"Agent",
@@ -96,6 +98,8 @@ export interface Enhancement {
 }
 
 export interface LonewolfState {
+	goal?: ChainGoal;
+	goalCorrupt?: boolean;
 	enhancement?: Enhancement;
 	enabled: boolean;
 	phase: Phase;
@@ -214,6 +218,8 @@ export function isNestedPiCommand(command: string): boolean {
 
 export function persistState(pi: Pick<ExtensionAPI, "appendEntry">, state: LonewolfState): void {
 	const snapshot: LonewolfState = {
+		...(state.goal ? { goal: cloneChainGoal(state.goal) } : {}),
+		...(state.goalCorrupt ? { goalCorrupt: true } : {}),
 		...(state.enhancement ? { enhancement: { ...state.enhancement } } : {}),
 		enabled: state.enabled,
 		phase: state.phase,
@@ -369,7 +375,11 @@ export function restoreState(
 			? data.withdrawnTools.filter((item): item is string => typeof item === "string" && item.length > 0)
 			: [];
 		const enhancement = restoreEnhancement(branchEntries, i, data);
+		const parsedGoal = parseChainGoal(data.goal);
+		const goalCorrupt = data.goalCorrupt === true || (!parsedGoal.ok && parsedGoal.present);
 		return {
+			...(parsedGoal.ok ? { goal: cloneChainGoal(parsedGoal.goal) } : {}),
+			...(goalCorrupt ? { goalCorrupt: true } : {}),
 			...(enhancement ? { enhancement } : {}),
 			...(countingPaused ? { countingPaused } : {}),
 			enabled: data.enabled,
@@ -408,6 +418,7 @@ export function syncToolPolicy(
 	pi: Pick<ExtensionAPI, "getActiveTools" | "getAllTools" | "setActiveTools">,
 	state: LonewolfState,
 	turnTool?: string,
+	hasPendingGoal = false,
 ): void {
 	let active: string[];
 	let allToolNames: Set<string>;
@@ -418,10 +429,16 @@ export function syncToolPolicy(
 		return;
 	}
 
+	const isLonewolfInternalTool = (tool: string): boolean =>
+		tool === WRITE_HANDOFF_TOOL_NAME ||
+		tool === ENHANCEMENT_TOOL_NAME ||
+		tool === CONTINUATION_PLAN_TOOL_NAME ||
+		tool === UPDATE_GOAL_TOOL_NAME;
+
 	const next: string[] = [];
 	if (!state.enabled || state.phase === "idle") {
 		for (const tool of active) {
-			if (tool !== WRITE_HANDOFF_TOOL_NAME && tool !== ENHANCEMENT_TOOL_NAME && tool !== CONTINUATION_PLAN_TOOL_NAME) next.push(tool);
+			if (!isLonewolfInternalTool(tool)) next.push(tool);
 		}
 		for (const restored of state.withdrawnTools ?? []) {
 			if (allToolNames.has(restored) && !next.includes(restored)) {
@@ -432,7 +449,7 @@ export function syncToolPolicy(
 	} else {
 		const withdrawn = new Set(state.withdrawnTools ?? []);
 		for (const tool of active) {
-			if (tool === WRITE_HANDOFF_TOOL_NAME || tool === ENHANCEMENT_TOOL_NAME || tool === CONTINUATION_PLAN_TOOL_NAME) continue;
+			if (isLonewolfInternalTool(tool)) continue;
 			if (state.config.disallowSubagents && isBlockedSubagentTool(tool, state.config)) {
 				withdrawn.add(tool);
 				continue;
@@ -443,6 +460,15 @@ export function syncToolPolicy(
 		if (turnTool && allToolNames.has(turnTool)) next.push(turnTool);
 		if ((turnTool || state.phase === "handoff_required") && allToolNames.has(WRITE_HANDOFF_TOOL_NAME)) {
 			next.push(WRITE_HANDOFF_TOOL_NAME);
+		}
+		if (
+			state.phase === "running" &&
+			!turnTool &&
+			!state.goalCorrupt &&
+			(state.goal || hasPendingGoal) &&
+			allToolNames.has(UPDATE_GOAL_TOOL_NAME)
+		) {
+			next.push(UPDATE_GOAL_TOOL_NAME);
 		}
 		state.withdrawnTools = [...withdrawn];
 	}
@@ -477,6 +503,14 @@ export function formatFooterStatus(state: LonewolfState, tokens: number | null):
 		const minLabel = formatCompactTokens(state.config.minHandoffTokens);
 		return `LONEWOLF [${state.chainId}] #${state.chainIndex} | ${state.turnCount}/${state.config.maxTurns}t (wait ${minLabel}) | ${tokLabel}/${maxLabel}`;
 	}
+	if (state.goal) {
+		const hudGoal = summarizeGoalForHud(state.goal);
+		if (hudGoal.status === "blocked" || hudGoal.status === "paused") {
+			return `LONEWOLF [${state.chainId}] #${state.chainIndex} | ${hudGoal.status.toUpperCase()} (${hudGoal.verified}/${hudGoal.total}) | ${tokLabel}/${maxLabel}`;
+		}
+		const focusPart = hudGoal.focus ? `${hudGoal.focus} ` : "";
+		return `LONEWOLF [${state.chainId}] #${state.chainIndex} | ${state.turnCount}/${state.config.maxTurns}t · ${focusPart}(${hudGoal.verified}/${hudGoal.total}) | ${tokLabel}/${maxLabel}`;
+	}
 	return `LONEWOLF [${state.chainId}] #${state.chainIndex} | ${state.turnCount}/${state.config.maxTurns}t | ${tokLabel}/${maxLabel}`;
 }
 
@@ -509,6 +543,7 @@ export function syncHudAndStatus(
 
 	const snapshot: LonewolfHudSnapshot = {
 		...(state.enhancement ? { enhancement: state.enhancement.phase } : {}),
+		...(state.goal ? { goal: summarizeGoalForHud(state.goal) } : {}),
 		phase: state.phase,
 		chainId: state.chainId,
 		chainIndex: state.chainIndex,

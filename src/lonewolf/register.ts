@@ -1,8 +1,7 @@
 /**
- * Lonewolf extension registration: Pi lifecycle hooks, write_handoff tool,
- * /lonewolf command routing & argument completions, and cross-session handoff switching.
+ * Lonewolf extension registration: Pi lifecycle hooks, update_goal & write_handoff tools,
+ * /lonewolf command routing & argument completions, pi-goal continuation loop, and cross-session handoff switching.
  */
-import { existsSync, readFileSync } from "node:fs";
 import type {
 	ExtensionAPI,
 	ExtensionCommandContext,
@@ -14,12 +13,23 @@ import { activeBackgroundWorkCount } from "../shared/background-activity.ts";
 import { pendingClears } from "../shared/clear-session.ts";
 import { clearLonewolfHudState } from "../shared/lonewolf-hud.ts";
 import {
+	applyGoalUpdates,
+	cloneChainGoal,
+	evaluateGoalCompletion,
+	GOAL_UPDATES_SCHEMA,
+	renderGoalSection,
+	renderGoalStatusDetails,
+	summarizeGoalOneLine,
+	UPDATE_GOAL_PARAMS_SCHEMA,
+} from "./goal.ts";
+import {
 	buildEmergencyOverflowHandoff,
 	cleanupAllUnlockedChains,
 	cleanupCompletedArchives,
 	cleanupExpiredChains,
 	collectGitSnapshot,
 	commitHandoff,
+	resolveTrustedHandoffPath,
 } from "./handoff.ts";
 import {
 	acquireChainLock,
@@ -38,16 +48,19 @@ import {
 	writeChainMeta,
 } from "./lock.ts";
 import {
+	buildGoalContinuePrompt,
 	buildHandoffUserPrompt,
 	buildKickoffPrompt,
 	COMMAND_TEXT,
 	ENHANCEMENT_TEXT,
+	GOAL_CONTINUE_CUSTOM_TYPE,
 	GUARD_TEXT,
 	HANDOFF_RETRY_PROMPT,
 	HANDOFF_TOOL_TEXT,
 	LIFECYCLE_TEXT,
 	normalizeChecklist,
 	renderHandoffMarkdown,
+	UPDATE_GOAL_TOOL_TEXT,
 } from "./messages.ts";
 import { registerEnhancement } from "./enhancement.ts";
 import { readLonewolfSettings } from "./settings.ts";
@@ -68,12 +81,15 @@ import {
 	restoreState,
 	syncHudAndStatus,
 	syncToolPolicy,
+	UPDATE_GOAL_TOOL_NAME,
 	WRITE_HANDOFF_TOOL_NAME,
 	type LonewolfConfig,
 	type LonewolfState,
 } from "./state.ts";
 
 const PENDING_HANDOFF_KEY = Symbol.for("pi-tachikoma:pending-lonewolf-handoffs");
+const FAST_STAGNANT_LIMIT = 2;
+const SLOW_NUDGE_LIMIT = 5;
 
 interface PendingHandoffSnapshot {
 	readonly chainId: string;
@@ -93,7 +109,7 @@ const pendingHandoffs = shared[PENDING_HANDOFF_KEY] ??= new WeakMap<ExtensionCon
 
 const SUBCOMMANDS = [
 	{ name: "on", description: "Enable lonewolf mode or update active thresholds" },
-	{ name: "off", description: "Disable lonewolf mode and complete active chain" },
+	{ name: "off", description: "Disable lonewolf mode and stop active chain" },
 	{ name: "status", description: "Show current lonewolf chain status" },
 	{ name: "handoff", description: "Trigger a manual handoff now" },
 	{ name: "next", description: "Switch to a fresh session using the latest handoff" },
@@ -184,8 +200,6 @@ export function parseOnArgs(rest: string): ParseOnArgsResult {
 		}
 	}
 
-	// Backward-compatible positional syntax: [name] [maxTokens] [maxTurns] [minHandoffTokens]
-	// If the first positional is a pure integer, treat it as maxTokens to avoid ambiguity.
 	if (positionals.length > 0) {
 		let idx = 0;
 		if (!/^\d+$/.test(positionals[0])) {
@@ -262,12 +276,53 @@ function safeContextTokens(ctx: ExtensionContext): number | null {
 	}
 }
 
+function isLonewolfBlockedToolResult(result: { isError?: boolean; content?: unknown }): boolean {
+	if (!result.isError) return false;
+	const text = typeof result.content === "string"
+		? result.content
+		: Array.isArray(result.content)
+			? result.content
+				.map((part) => (part && typeof part === "object" && (part as { type?: unknown }).type === "text" ? String((part as { text?: unknown }).text ?? "") : ""))
+				.join("")
+			: "";
+	return text.startsWith("Blocked by lonewolf") || text.startsWith("Lonewolf: tools are disabled");
+}
+
 export function registerLonewolf(pi: ExtensionAPI): void {
 	let state: LonewolfState = createIdleState(DEFAULT_CONFIG);
 	let pendingHandoffPrompt: string | undefined;
 	let pauseOnTurn = false;
 	let switchingChainId: string | undefined;
 	let lastCwd = "";
+	let pendingUserResume = false;
+	let hasToolActionSinceLastNudge = false;
+	let hasGoalDeltaSinceLastNudge = false;
+	const noOpGoalCallIds = new Set<string>();
+
+	const resetNudgeTracking = (): void => {
+		hasToolActionSinceLastNudge = false;
+		hasGoalDeltaSinceLastNudge = false;
+		noOpGoalCallIds.clear();
+	};
+
+	const syncGoalToMeta = (): void => {
+		if (!state.chainId || !state.handoffRoot) return;
+		updateChainMeta(state.handoffRoot, state.chainId, (current) => {
+			if (!current) return undefined;
+			const next = {
+				...current,
+				updatedAt: new Date().toISOString(),
+			};
+			if (state.goal && !state.goalCorrupt) {
+				next.goal = cloneChainGoal(state.goal);
+				delete next.goalCorrupt;
+			} else if (state.goalCorrupt) {
+				delete next.goal;
+				next.goalCorrupt = true;
+			}
+			return next;
+		});
+	};
 
 	const loadBaseConfig = (): LonewolfConfig => readLonewolfSettings(process.env, safeGetSettings(pi));
 
@@ -280,11 +335,12 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 	const enhancement = registerEnhancement(pi, () => state, safeNotify, (ctx, tokens, outcome) => {
 		const reason = thresholdReason(outcome, tokens);
 		enterHandoffRequired(ctx, reason);
-		return buildHandoffUserPrompt(reason);
+		return buildHandoffUserPrompt(reason, undefined, state.goal);
 	});
 
 	const enterHandoffRequired = (ctx: ExtensionContext, reason: string): void => {
 		enhancement.reset();
+		resetNudgeTracking();
 		state.phase = "handoff_required";
 		state.triggerReason = reason;
 		state.handoffRetryCount = 0;
@@ -294,13 +350,15 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 	};
 
 	const requestHandoff = (ctx: ExtensionContext, reason: string, focus?: string): void => {
-		const prompt = buildHandoffUserPrompt(reason, focus);
+		const prompt = buildHandoffUserPrompt(reason, focus, state.goal);
 		if (ctx.isIdle()) pi.sendUserMessage(prompt);
 		else pendingHandoffPrompt = prompt;
 	};
 
 	const resetToIdle = (ctx: ExtensionContext, baseConfig: LonewolfConfig, keepLastPath?: string): void => {
 		enhancement.reset();
+		resetNudgeTracking();
+		pendingUserResume = false;
 		const prevWithdrawn = state.withdrawnTools ? [...state.withdrawnTools] : [];
 		state = createIdleState(baseConfig);
 		if (keepLastPath) state.lastHandoffPath = keepLastPath;
@@ -311,7 +369,6 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 	};
 
 	const startFreshChain = (ctx: ExtensionContext, config: LonewolfConfig, name?: string, triggerReason?: string): void => {
-		// Warn if background agents/workflows are already running.
 		const sessionId = safeSessionId(ctx);
 		const bgCount = activeBackgroundWorkCount(sessionId);
 		if (bgCount > 0) {
@@ -335,6 +392,8 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 		const previous = state;
 		let checkpointed = false;
 		try {
+			resetNudgeTracking();
+			pendingUserResume = false;
 			state = {
 				...createIdleState(config),
 				enabled: true,
@@ -375,12 +434,14 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 		const baseConfig = loadBaseConfig();
 		const restored = restoreState(ctx.sessionManager.getBranch(), baseConfig);
 		pauseOnTurn = false;
+		resetNudgeTracking();
+		pendingUserResume = false;
 		if (reason === "tree" && state.enabled && state.chainId && state.handoffRoot &&
 			(!restored?.enabled || restored.chainId !== state.chainId || restored.handoffRoot !== state.handoffRoot)) {
 			releaseChainLock(state.handoffRoot, state.chainId);
 		}
 
-		// Forked sessions never share the parent's chainId or active.lock.
+		// Forked sessions never share the parent's chainId, goal, or active.lock.
 		if (reason === "fork" && restored?.enabled) {
 			const previousChainId = restored.chainId;
 			state = createIdleState(baseConfig);
@@ -399,7 +460,6 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 				state = createIdleState(baseConfig);
 				state.withdrawnTools = restored.withdrawnTools ? [...restored.withdrawnTools] : [];
 				syncToolPolicy(pi, state);
-				// Merely viewing a locked session must not write to it.
 				pauseOnTurn = restored.phase === "running" && !restored.countingPaused && !("stale" in lockResult);
 				syncHudAndStatus(pi, ctx, state);
 				safeNotify(ctx, "stale" in lockResult
@@ -407,9 +467,20 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 					: LIFECYCLE_TEXT.lockLostFallback(restored.chainId, lockResult.ownerPid), "warning");
 				return;
 			}
-			state = { ...restored, handoffRoot: root };
+			const diskMeta = readChainMeta(root, restored.chainId);
+			const goalCorrupt = restored.goalCorrupt === true || diskMeta?.goalCorrupt === true;
+			state = {
+				...restored,
+				handoffRoot: root,
+				...(goalCorrupt ? { goal: undefined, goalCorrupt: true } : {}),
+			};
+			if (goalCorrupt) {
+				safeNotify(ctx, LIFECYCLE_TEXT.goalCorruptWarning(restored.chainId), "warning");
+			} else if (state.goal) {
+				// Same-session restore treats the branch's LonewolfState as authoritative and syncs to meta.json.
+				syncGoalToMeta();
+			}
 			syncToolPolicy(pi, state);
-			// Close the pause before any new assistant message can need recovery.
 			if (restored.countingPaused || state.enhancement?.phase === "submission_unconfirmed") persistState(pi, state);
 			if (state.enhancement?.phase === "submission_unconfirmed") safeNotify(ctx, ENHANCEMENT_TEXT.unconfirmed, "warning");
 			if (state.enhancement?.reason === "unknown") safeNotify(ctx, ENHANCEMENT_TEXT.unknown, "warning");
@@ -449,24 +520,33 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 		let delivered = false;
 		switchingChainId = sameChain ? chainId : undefined;
 		try {
-			// Selection can be asynchronous. Recheck the pending handoff under its lock.
 			const meta = readChainMeta(handoffRoot, chainId);
 			if (meta?.status !== "pending" || !meta.handoffPath) {
 				safeNotify(ctx, COMMAND_TEXT.pendingChainNotFound(chainId), "warning");
 				return;
 			}
-			if (!existsSync(meta.handoffPath)) {
+			const trustedPath = resolveTrustedHandoffPath(handoffRoot, chainId, meta.handoffPath);
+			if (!trustedPath) {
 				safeNotify(ctx, COMMAND_TEXT.handoffFileMissing(meta.handoffPath), "error");
 				return;
 			}
 			const pending: PendingHandoffSnapshot = {
-				chainId, handoffRoot, handoffPath: meta.handoffPath,
+				chainId,
+				handoffRoot,
+				handoffPath: meta.handoffPath,
 				nextChainIndex: meta.chainIndex + 1,
 				config: normalizeConfig(meta.config, loadBaseConfig()),
 				model: ctx.model,
 				thinkingLevel: safeGetThinkingLevel(pi),
 			};
-			const kickoffPrompt = buildKickoffPrompt(chainId, pending.nextChainIndex, meta.handoffPath, readFileSync(meta.handoffPath, "utf8"));
+			const kickoffPrompt = buildKickoffPrompt({
+				chainId,
+				nextChainIndex: pending.nextChainIndex,
+				handoffPath: meta.handoffPath,
+				nextSessionFocus: meta.nextSessionFocus ?? "",
+				goalSummary: meta.goal && !meta.goalCorrupt ? summarizeGoalOneLine(meta.goal) : undefined,
+				isEmergencyOverflow: meta.isEmergencyOverflow,
+			});
 			snapshot = pending;
 			const result = await ctx.newSession({
 				parentSession: ctx.sessionManager.getSessionFile(),
@@ -475,17 +555,16 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 					pendingHandoffs.set(manager, pending);
 				},
 				withSession: async (replacementCtx) => {
-					// The replacement registers rollback only after claiming the chain.
 					if (!pending.rollback || target !== replacementCtx.sessionManager) return;
 					try {
 						const start = target.getBranch().length;
 						await replacementCtx.sendUserMessage(kickoffPrompt);
-						// An input hook can handle the prompt without submitting anything to Pi.
 						delivered = target.getBranch().slice(start).some((entry) => {
 							if (entry.type !== "message" || entry.message.role !== "user") return false;
 							const content = entry.message.content;
-							return typeof content === "string" ? content.includes(kickoffPrompt)
-								: content.some(part => part.type === "text" && part.text.includes(kickoffPrompt));
+							return typeof content === "string"
+								? content.includes(kickoffPrompt)
+								: content.some((part) => part.type === "text" && part.text.includes(kickoffPrompt));
 						});
 						if (!delivered) throw new Error(LIFECYCLE_TEXT.kickoffNotRecorded);
 					} catch (error) {
@@ -508,8 +587,17 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 
 	// --- Lifecycle Hooks ---
 
+	// Track genuine interactive user messages only (never extension-sent kickoff U1 or enhancement U2).
+	pi.on("input", (event) => {
+		if (event.source !== "extension" && event.text.trim() && !event.text.trimStart().startsWith("/")) {
+			pendingUserResume = true;
+		}
+	});
+
 	pi.on("session_start", async (event, ctx) => {
 		enhancement.reset();
+		resetNudgeTracking();
+		pendingUserResume = false;
 		lastCwd = ctx.cwd;
 		pendingHandoffPrompt = undefined;
 
@@ -561,6 +649,11 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 					resetToIdle(ctx, loadBaseConfig());
 				}
 			};
+			// Cross-session handoff treats meta.json as authoritative; preserve blocked/paused loopStatus across segments.
+			const restoredGoal = previous.goal && !previous.goalCorrupt ? cloneChainGoal(previous.goal) : undefined;
+			if (restoredGoal) {
+				delete restoredGoal.lastNudgeAnchorId;
+			}
 			state = {
 				...createIdleState(pending.config),
 				enabled: true,
@@ -568,15 +661,25 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 				chainId,
 				handoffRoot,
 				chainIndex: pending.nextChainIndex,
+				...(restoredGoal ? { goal: restoredGoal } : {}),
+				...(previous.goalCorrupt ? { goalCorrupt: true } : {}),
 				enhancement: { phase: pending.config.promptEnhancement ? "awaiting_task" : "executing" },
 				lastHandoffPath: pending.handoffPath,
 			};
+			if (previous.goalCorrupt) {
+				safeNotify(ctx, LIFECYCLE_TEXT.goalCorruptWarning(chainId), "warning");
+			}
 			try {
 				syncToolPolicy(pi, state);
 				persistState(pi, state);
 				writeChainMeta(handoffRoot, chainId, {
-					...previous, status: "active", chainIndex: state.chainIndex, config: state.config,
-					activeSessionId: sessionId, updatedAt: new Date().toISOString(),
+					...previous,
+					status: "active",
+					chainIndex: state.chainIndex,
+					config: state.config,
+					...(restoredGoal ? { goal: cloneChainGoal(restoredGoal) } : {}),
+					activeSessionId: sessionId,
+					updatedAt: new Date().toISOString(),
 				});
 				syncHudAndStatus(pi, ctx, state);
 				pending.rollback = rollback;
@@ -614,13 +717,35 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 
 	pi.on("session_tree", (_event, ctx) => {
 		enhancement.reset();
+		resetNudgeTracking();
+		pendingUserResume = false;
 		lastCwd = ctx.cwd;
 		pendingHandoffPrompt = undefined;
 		restoreFromBranch(ctx, "tree");
 	});
 
-	pi.on("before_agent_start", (event) => {
+	pi.on("before_agent_start", (event, ctx) => {
+		const interactiveUserStart = pendingUserResume && event.messageType === "user";
+		pendingUserResume = false;
+
 		if (!state.enabled) return;
+
+		// Natural resume on genuine interactive user input only (never on Chain #2 kickoff U1 or U2).
+		if (interactiveUserStart && state.phase === "running" && state.goal && !state.goalCorrupt) {
+			resetNudgeTracking();
+			if (state.goal.loopStatus === "paused" || state.goal.loopStatus === "blocked") {
+				state.goal.loopStatus = "active";
+				state.goal.stagnantCount = 0;
+				state.goal.nudgesWithoutGoalDelta = 0;
+				delete state.goal.pauseReason;
+				delete state.goal.blocker;
+				delete state.goal.lastNudgeAnchorId;
+				persistState(pi, state);
+				syncGoalToMeta();
+				syncHudAndStatus(pi, ctx, state);
+			}
+		}
+
 		const opts = event.systemPromptOptions;
 		if (!opts) return;
 
@@ -633,12 +758,33 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 			);
 		}
 
+		const effectiveGoal = !state.goalCorrupt ? (state.goal ?? enhancement.pendingGoalForStartedU2()) : undefined;
+		if (state.phase === "running" && effectiveGoal) {
+			opts.sections.pi_tachikoma_goal = renderGoalSection(effectiveGoal, state.lastHandoffPath);
+		} else if (state.phase === "running" && state.lastHandoffPath) {
+			opts.sections.pi_tachikoma_goal =
+				`Latest Lonewolf handoff file on disk: \`${state.lastHandoffPath}\`. ` +
+				"Read it with `read` before editing if details are needed; if unreadable or missing critical context, pause and report the gap.";
+		} else {
+			delete opts.sections.pi_tachikoma_goal;
+		}
+
 		if (state.phase === "handoff_required") {
 			if (!opts.selectedTools.includes(WRITE_HANDOFF_TOOL_NAME)) {
 				opts.selectedTools = [...opts.selectedTools, WRITE_HANDOFF_TOOL_NAME];
 			}
 		} else {
 			opts.selectedTools = opts.selectedTools.filter((name) => name !== WRITE_HANDOFF_TOOL_NAME);
+		}
+
+		const allowUpdateGoal =
+			state.phase === "running" && !enhancement.turnTool() && Boolean(effectiveGoal);
+		if (allowUpdateGoal) {
+			if (!opts.selectedTools.includes(UPDATE_GOAL_TOOL_NAME)) {
+				opts.selectedTools = [...opts.selectedTools, UPDATE_GOAL_TOOL_NAME];
+			}
+		} else {
+			opts.selectedTools = opts.selectedTools.filter((name) => name !== UPDATE_GOAL_TOOL_NAME);
 		}
 	});
 
@@ -647,10 +793,9 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 			pi.appendEntry(LONEWOLF_PAUSE_ENTRY_TYPE);
 			pauseOnTurn = false;
 		}
-		if (state.enabled) syncToolPolicy(pi, state, enhancement.turnTool());
+		if (state.enabled) syncToolPolicy(pi, state, enhancement.turnTool(), enhancement.hasPendingGoal());
 	});
 
-	// Compaction may run after Pi has already polled steering. Inject at the actual request instead.
 	pi.on("context", (event) => {
 		if (!pendingHandoffPrompt || state.phase !== "handoff_required") return;
 		event.messages.push({ role: "user", content: pendingHandoffPrompt, timestamp: Date.now() });
@@ -660,7 +805,6 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 	pi.on("tool_call", (event) => {
 		if (!state.enabled || state.phase === "idle") return;
 
-		// Priority 1: Multi-agent / subagent & nested Pi CLI blocking across all active lonewolf phases.
 		if (state.config.disallowSubagents) {
 			if (isBlockedSubagentTool(event.toolName, state.config)) {
 				return { block: true, reason: GUARD_TEXT.subagentBlocked(event.toolName) };
@@ -676,14 +820,12 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 			}
 		}
 
-		// Priority 2: handoff_required only allows write_handoff + read-only built-ins.
 		if (state.phase === "handoff_required") {
 			if (!HANDOFF_READONLY_WHITELIST.has(event.toolName)) {
 				return { block: true, reason: GUARD_TEXT.handoffRequiredBlocked(event.toolName) };
 			}
 		}
 
-		// Priority 3: handoff_ready blocks every tool while waiting to switch sessions.
 		if (state.phase === "handoff_ready") {
 			return { block: true, reason: GUARD_TEXT.handoffReadyBlocked(event.toolName) };
 		}
@@ -697,6 +839,12 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 			if (event.messageEntryId && event.messageEntryId === state.lastCountedEntryId) return;
 			state.lastCountedEntryId = event.messageEntryId;
 			state.turnCount += 1;
+			if (event.toolResults.length > 0) {
+				const hasRealTool = event.toolResults.some(
+					(result) => !noOpGoalCallIds.has(result.toolCallId) && !isLonewolfBlockedToolResult(result),
+				);
+				if (hasRealTool) hasToolActionSinceLastNudge = true;
+			}
 		}
 		const tokens = safeContextTokens(ctx);
 		const outcome = evaluateThresholds(state, tokens);
@@ -709,7 +857,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 				event.toolResults.length > 0 ||
 				(event.context?.pendingMessages?.length ?? 0) > 0 ||
 				ctx.hasPendingMessages();
-			const content = buildHandoffUserPrompt(reason);
+			const content = buildHandoffUserPrompt(reason, undefined, state.goal);
 			if (loopWillContinue) {
 				return {
 					entries: [{ type: "custom_message", customType: "pi-tachikoma:lonewolf-handoff", content, display: true }],
@@ -728,7 +876,8 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 					LIFECYCLE_TEXT.softTurnWarn(
 						state.turnCount,
 						state.config.maxTurns,
-						state.config.minHandoffTokens, HARD_TURN_LIMIT,
+						state.config.minHandoffTokens,
+						HARD_TURN_LIMIT,
 					),
 					"warning",
 				);
@@ -764,13 +913,14 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 			if (state.phase === "running") {
 				enterHandoffRequired(ctx, LIFECYCLE_TEXT.compactInterceptReason);
 				safeNotify(ctx, LIFECYCLE_TEXT.compactInterceptReason, "info");
-				pendingHandoffPrompt = buildHandoffUserPrompt(LIFECYCLE_TEXT.compactInterceptReason);
+				pendingHandoffPrompt = buildHandoffUserPrompt(LIFECYCLE_TEXT.compactInterceptReason, undefined, state.goal);
 			}
 			return { cancel: true };
 		}
 
 		if (event.reason === "overflow") {
 			enhancement.reset();
+			resetNudgeTracking();
 			if (!state.chainId) state.chainId = generateChainId();
 			const root = state.handoffRoot ?? getHandoffRoot(ctx.cwd);
 			state.handoffRoot = root;
@@ -782,6 +932,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 				event.branchEntries,
 				event.signal,
 			);
+			if (result.meta.goal) state.goal = cloneChainGoal(result.meta.goal);
 			state.phase = "handoff_ready";
 			state.lastHandoffPath = result.handoffPath;
 			state.triggerReason = LIFECYCLE_TEXT.overflowEmergencyReason;
@@ -794,12 +945,116 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 		}
 	});
 
+	// --- pi-goal autonomous continuation boundary ---
+
+	pi.on("agent_before_settle", (event, ctx) => {
+		// Gate 1: active running execution with valid active ChainGoal only.
+		if (
+			!state.enabled ||
+			state.phase !== "running" ||
+			state.enhancement?.phase !== "executing" ||
+			!state.goal ||
+			state.goalCorrupt ||
+			state.goal.loopStatus !== "active"
+		) {
+			return;
+		}
+		// Gate 2: normal completion with no other continuation or queued messages.
+		// Note: event.context.canContinue is false before we append our custom_message (because finalRole === "assistant");
+		// Pi re-evaluates finalContext.canContinue after our custom_message draft is appended.
+		if (
+			event.outcome !== "completed" ||
+			event.continue ||
+			event.context.pendingMessages.length > 0 ||
+			ctx.hasPendingMessages()
+		) {
+			return;
+		}
+		// Gate 3: chain lock ownership must still be valid.
+		if (!state.handoffRoot || !state.chainId) return;
+		const owner = readChainLock(state.handoffRoot, state.chainId);
+		if (!owner || owner.pid !== process.pid || owner.sessionId !== safeSessionId(ctx)) return;
+
+		// Gate 4: check remaining work vs blocked-only state.
+		const remaining = state.goal.criteria.filter((c) => c.status === "pending" || c.status === "in_progress");
+		const blockedItems = state.goal.criteria.filter((c) => c.status === "blocked");
+		if (remaining.length === 0 && blockedItems.length > 0) {
+			state.goal.loopStatus = "blocked";
+			resetNudgeTracking();
+			persistState(pi, state);
+			syncGoalToMeta();
+			syncHudAndStatus(pi, ctx, state);
+			const needed =
+				state.goal.blocker?.neededInput ??
+				blockedItems.map((b) => `${b.id}: ${b.reason ?? "blocked"}`).join("; ");
+			safeNotify(ctx, LIFECYCLE_TEXT.goalBlocked(state.chainId, needed), "warning");
+			return;
+		}
+
+		// Gate 5: fast & slow two-tier deterministic circuit breaker.
+		if (!hasToolActionSinceLastNudge && !hasGoalDeltaSinceLastNudge) {
+			state.goal.stagnantCount += 1;
+		} else {
+			state.goal.stagnantCount = 0;
+		}
+		if (!hasGoalDeltaSinceLastNudge) {
+			state.goal.nudgesWithoutGoalDelta += 1;
+		} else {
+			state.goal.nudgesWithoutGoalDelta = 0;
+		}
+
+		if (state.goal.stagnantCount >= FAST_STAGNANT_LIMIT || state.goal.nudgesWithoutGoalDelta >= SLOW_NUDGE_LIMIT) {
+			const reason =
+				state.goal.stagnantCount >= FAST_STAGNANT_LIMIT
+					? `${FAST_STAGNANT_LIMIT} consecutive stops without tool calls or goal progress`
+					: `${SLOW_NUDGE_LIMIT} consecutive continuations without Chain Goal progress`;
+			state.goal.loopStatus = "paused";
+			state.goal.pauseReason = "stagnant";
+			resetNudgeTracking();
+			persistState(pi, state);
+			syncGoalToMeta();
+			syncHudAndStatus(pi, ctx, state);
+			safeNotify(ctx, LIFECYCLE_TEXT.goalPausedStagnant(state.chainId, reason), "warning");
+			return;
+		}
+
+		// Gate 6: boundary deduplication & hidden continuation prompt injection.
+		const anchorId = ctx.sessionManager.getBranch().at(-1)?.id;
+		if (anchorId && anchorId === state.goal.lastNudgeAnchorId) return;
+		state.goal.lastNudgeAnchorId = anchorId;
+		resetNudgeTracking();
+		persistState(pi, state);
+		syncGoalToMeta();
+
+		return {
+			entries: [
+				...event.entries,
+				{
+					type: "custom_message",
+					customType: GOAL_CONTINUE_CUSTOM_TYPE,
+					content: buildGoalContinuePrompt(state.goal),
+					display: false,
+				},
+			],
+			continue: true,
+		};
+	});
+
 	pi.on("agent_settled", (event, ctx) => {
 		enhancement.settled(ctx, event.aborted);
 		if (!state.enabled || state.phase === "idle") return;
 
 		if (event.aborted) {
 			pendingHandoffPrompt = undefined;
+			resetNudgeTracking();
+			if (state.phase === "running" && state.goal && !state.goalCorrupt && state.goal.loopStatus === "active") {
+				state.goal.loopStatus = "paused";
+				state.goal.pauseReason = "user_abort";
+				persistState(pi, state);
+				syncGoalToMeta();
+				syncHudAndStatus(pi, ctx, state);
+				safeNotify(ctx, LIFECYCLE_TEXT.goalPausedAbort(state.chainId ?? ""), "warning");
+			}
 			if (state.phase === "handoff_required" || state.phase === "handoff_ready") {
 				safeNotify(ctx, LIFECYCLE_TEXT.abortedDuringHandoff(state.phase), "warning");
 			}
@@ -808,10 +1063,13 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 
 		const deferHandoff = (prompt: string, next = false) => {
 			pi.sendUserMessage(prompt, next ? { expandPromptTemplates: true } : undefined);
-			// RPC observes this settlement before Pi drains the deferred prompt.
-			if (ctx.mode === "rpc") pi.appendEntry("pi-tachikoma:lonewolf-deferred", {
-				sessionId: safeSessionId(ctx), chainId: state.chainId, chainIndex: state.chainIndex + (next ? 1 : 0),
-			});
+			if (ctx.mode === "rpc") {
+				pi.appendEntry("pi-tachikoma:lonewolf-deferred", {
+					sessionId: safeSessionId(ctx),
+					chainId: state.chainId,
+					chainIndex: state.chainIndex + (next ? 1 : 0),
+				});
+			}
 		};
 		if (state.phase === "handoff_required") {
 			if (pendingHandoffPrompt) {
@@ -853,6 +1111,8 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 
 	pi.on("session_shutdown", (event, ctx) => {
 		enhancement.reset();
+		resetNudgeTracking();
+		pendingUserResume = false;
 		const sessionId = safeSessionId(ctx);
 		const clear = pendingClears.get(ctx.sessionManager);
 		if (event.reason === "new" && clear && state.enabled && state.phase !== "idle") {
@@ -872,10 +1132,143 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 		switchingChainId = undefined;
 	});
 
+	// --- update_goal tool ---
+
+	pi.registerTool({
+		name: UPDATE_GOAL_TOOL_NAME,
+		label: UPDATE_GOAL_TOOL_TEXT.label,
+		description: UPDATE_GOAL_TOOL_TEXT.description,
+		parameters: UPDATE_GOAL_PARAMS_SCHEMA,
+		exposure: "model-only",
+		defaultActive: false,
+		executionMode: "sequential",
+		async execute(toolCallId, params, _signal, _onUpdate, ctx) {
+			if (state.goalCorrupt) {
+				noOpGoalCallIds.add(toolCallId);
+				return {
+					content: [{ type: "text", text: UPDATE_GOAL_TOOL_TEXT.corrupt }],
+					details: { ok: false, corrupt: true },
+					isError: true,
+				};
+			}
+			if (
+				!state.enabled ||
+				state.phase !== "running" ||
+				state.enhancement?.phase !== "executing" ||
+				!state.goal ||
+				!state.chainId ||
+				!state.handoffRoot
+			) {
+				noOpGoalCallIds.add(toolCallId);
+				return {
+					content: [{ type: "text", text: UPDATE_GOAL_TOOL_TEXT.notActive }],
+					details: { ok: false },
+					isError: true,
+				};
+			}
+			const owner = readChainLock(state.handoffRoot, state.chainId);
+			if (!owner || owner.pid !== process.pid || owner.sessionId !== safeSessionId(ctx)) {
+				noOpGoalCallIds.add(toolCallId);
+				return {
+					content: [{ type: "text", text: UPDATE_GOAL_TOOL_TEXT.notActive }],
+					details: { ok: false, ownershipLost: true },
+					isError: true,
+				};
+			}
+
+			const applied = applyGoalUpdates(state.goal, params, { strict: true });
+			if (!applied.ok) {
+				noOpGoalCallIds.add(toolCallId);
+				return {
+					content: [{ type: "text", text: `Goal update rejected:\n${applied.errors.map((e) => `- ${e}`).join("\n")}` }],
+					details: { ok: false, errors: applied.errors },
+					isError: true,
+				};
+			}
+
+			state.goal = applied.goal;
+			if (applied.changed) {
+				hasGoalDeltaSinceLastNudge = true;
+			} else {
+				noOpGoalCallIds.add(toolCallId);
+			}
+
+			if (params.loopAction === "complete") {
+				const completion = evaluateGoalCompletion(state.goal);
+				if (!completion.complete) {
+					if (applied.changed) {
+						persistState(pi, state);
+						syncGoalToMeta();
+						syncHudAndStatus(pi, ctx, state);
+					}
+					return {
+						content: [{ type: "text", text: UPDATE_GOAL_TOOL_TEXT.incomplete(completion.gaps) }],
+						details: { ok: true, complete: false, changed: applied.changed, gaps: completion.gaps },
+					};
+				}
+
+				const completedChainId = state.chainId;
+				const completedChainIndex = state.chainIndex;
+				const completedRoot = state.handoffRoot;
+				const keepPath = state.lastHandoffPath;
+				state.goal.loopStatus = "completed";
+				delete state.goal.blocker;
+				delete state.goal.pauseReason;
+				const finalGoal = cloneChainGoal(state.goal);
+
+				updateChainMeta(completedRoot, completedChainId, (curr) =>
+					curr
+						? { ...curr, status: "completed", goal: finalGoal, updatedAt: new Date().toISOString() }
+						: undefined,
+				);
+				releaseChainLock(completedRoot, completedChainId);
+				resetToIdle(ctx, loadBaseConfig(), keepPath);
+				safeNotify(ctx, LIFECYCLE_TEXT.taskCompleted(completedChainId, completedChainIndex), "info");
+
+				return {
+					content: [{ type: "text", text: UPDATE_GOAL_TOOL_TEXT.completed(completedChainId, completedChainIndex) }],
+					details: { ok: true, complete: true, chainId: completedChainId, chainIndex: completedChainIndex },
+				};
+			}
+
+			if (applied.changed) {
+				persistState(pi, state);
+				syncGoalToMeta();
+				syncHudAndStatus(pi, ctx, state);
+			}
+
+			if (params.loopAction === "blocked") {
+				const reason = state.goal.blocker?.reason ?? "Blocked on user input";
+				const needed =
+					state.goal.blocker?.neededInput ??
+					state.goal.criteria.filter((c) => c.status === "blocked").map((c) => `${c.id}: ${c.reason}`).join("; ");
+				safeNotify(ctx, LIFECYCLE_TEXT.goalBlocked(state.chainId, needed), "warning");
+				return {
+					content: [{ type: "text", text: UPDATE_GOAL_TOOL_TEXT.blocked(reason, needed) }],
+					details: { ok: true, blocked: true, changed: applied.changed },
+				};
+			}
+
+			const summary = summarizeGoalOneLine(state.goal);
+			return {
+				content: [
+					{
+						type: "text",
+						text: applied.changed
+							? `Goal updated (${summary}).`
+							: `No new goal changes recorded (${summary}).`,
+					},
+				],
+				details: { ok: true, changed: applied.changed, summary },
+			};
+		},
+	});
+
 	// --- write_handoff tool ---
 
 	const writeHandoffParameters = Type.Object({
 		nextSessionFocus: Type.String({ description: HANDOFF_TOOL_TEXT.params.nextSessionFocus }),
+		goalUpdates: Type.Optional(GOAL_UPDATES_SCHEMA),
 		taskChecklist: Type.Optional(
 			Type.Array(Type.String(), { description: HANDOFF_TOOL_TEXT.params.taskChecklist }),
 		),
@@ -912,6 +1305,46 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 			state.handoffRoot = handoffRoot;
 			state.chainIndex = chainIndex;
 
+			let goalWarnings: readonly string[] = [];
+			let completionGaps: readonly string[] = [];
+			let isTaskComplete = false;
+
+			if (state.goal && !state.goalCorrupt) {
+				if (params.goalUpdates) {
+					const applied = applyGoalUpdates(state.goal, params.goalUpdates, { strict: false });
+					state.goal = applied.goal;
+					goalWarnings = applied.warnings;
+				}
+				if (params.isTaskComplete === true) {
+					const completion = evaluateGoalCompletion(state.goal);
+					if (completion.complete) {
+						state.goal.loopStatus = "completed";
+						delete state.goal.blocker;
+						delete state.goal.pauseReason;
+						isTaskComplete = true;
+					} else {
+						completionGaps = completion.gaps;
+						isTaskComplete = false;
+					}
+				}
+			} else if (!state.goalCorrupt && params.isTaskComplete === true) {
+				if (params.taskChecklist !== undefined) {
+					const normalized = normalizeChecklist(params.taskChecklist);
+					isTaskComplete = normalized.length > 0 && normalized.every((item) => item.mark === "x");
+					if (!isTaskComplete) {
+						completionGaps = ["All milestone taskChecklist items must be non-empty and marked [x] to complete."];
+					}
+				} else {
+					isTaskComplete = params.verifiedState.some((item) => item.trim().length > 0);
+					if (!isTaskComplete) {
+						completionGaps = ["At least one verifiedState observation is required to complete without a checklist."];
+					}
+				}
+			} else if (state.goalCorrupt && params.isTaskComplete === true) {
+				completionGaps = ["Goal metadata is corrupted; refusing automatic completion."];
+				isTaskComplete = false;
+			}
+
 			const gitSnapshot = await collectGitSnapshot(pi, ctx.cwd, { signal });
 			const sourceSession = ctx.sessionManager.getSessionFile() ?? "(in-memory)";
 			const markdown = renderHandoffMarkdown({
@@ -921,7 +1354,8 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 				triggerReason: state.triggerReason ?? LIFECYCLE_TEXT.manualHandoffReason(),
 				sourceSession,
 				nextSessionFocus: params.nextSessionFocus,
-				taskChecklist: params.taskChecklist,
+				goal: !state.goalCorrupt ? state.goal : undefined,
+				taskChecklist: !state.goal ? params.taskChecklist : undefined,
 				verifiedState: params.verifiedState,
 				uncertaintiesAndBlockers: params.uncertaintiesAndBlockers,
 				rejectedAlternatives: params.rejectedAlternatives,
@@ -931,14 +1365,13 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 				gitSnapshot,
 			});
 
-			const isTaskComplete = params.isTaskComplete === true &&
-				normalizeChecklist(params.taskChecklist ?? []).every(item => item.mark === "x");
 			const committed = commitHandoff({
 				handoffRoot,
 				chainId,
 				chainIndex,
 				nextSessionFocus: params.nextSessionFocus,
 				markdown,
+				goal: !state.goalCorrupt ? state.goal : undefined,
 				config: state.config,
 				isTaskComplete,
 			});
@@ -974,7 +1407,13 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 				content: [
 					{
 						type: "text",
-						text: HANDOFF_TOOL_TEXT.writtenContinue(committed.handoffPath, chainId, chainIndex),
+						text: HANDOFF_TOOL_TEXT.writtenContinue(
+							committed.handoffPath,
+							chainId,
+							chainIndex,
+							completionGaps,
+							goalWarnings,
+						),
 					},
 				],
 				details: {
@@ -982,6 +1421,8 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 					chainIndex,
 					handoffPath: committed.handoffPath,
 					isTaskComplete: false,
+					...(completionGaps.length > 0 ? { gaps: completionGaps } : {}),
+					...(goalWarnings.length > 0 ? { warnings: goalWarnings } : {}),
 				},
 			};
 		},
@@ -1071,7 +1512,6 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 					}
 					const { name, maxTokens, maxTurns, minHandoffTokens, autoSwitch, hasConfigUpdate } = parsed.value;
 
-					// Already enabled: allow in-place threshold updates only in running phase.
 					if (state.enabled) {
 						if (state.phase !== "running") {
 							safeNotify(
@@ -1104,6 +1544,8 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 						if (state.chainId && state.handoffRoot) {
 							updateChainMeta(state.handoffRoot, state.chainId, (current) => ({
 								status: current?.status ?? "active",
+								...(state.goal && !state.goalCorrupt ? { goal: cloneChainGoal(state.goal) } : {}),
+								...(state.goalCorrupt ? { goalCorrupt: true } : {}),
 								...(current?.handoffPath ? { handoffPath: current.handoffPath } : {}),
 								chainIndex: state.chainIndex,
 								activeSessionId: safeSessionId(ctx),
@@ -1127,7 +1569,6 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 							"info",
 						);
 
-						// Immediately re-evaluate thresholds after updating config in place.
 						const outcome = evaluateThresholds(state, tokens);
 						if (outcome.kind === "handoff") {
 							const reason = thresholdReason(outcome, tokens);
@@ -1141,7 +1582,8 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 								LIFECYCLE_TEXT.softTurnWarn(
 									state.turnCount,
 									state.config.maxTurns,
-									state.config.minHandoffTokens, HARD_TURN_LIMIT,
+									state.config.minHandoffTokens,
+									HARD_TURN_LIMIT,
 								),
 								"warning",
 							);
@@ -1185,7 +1627,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 					const prevLastPath = state.lastHandoffPath;
 					if (prevChainId && prevRoot) {
 						updateChainMeta(prevRoot, prevChainId, (current) =>
-							current ? { ...current, status: "completed", updatedAt: new Date().toISOString() } : undefined,
+							current ? { ...current, status: "stopped", updatedAt: new Date().toISOString() } : undefined,
 						);
 						releaseChainLock(prevRoot, prevChainId);
 					}
@@ -1215,6 +1657,8 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 							maxTokens: config.maxTokens,
 							autoSwitch: config.autoSwitch,
 							lastHandoffPath: state.lastHandoffPath,
+							goalDetails: state.goal && !state.goalCorrupt ? renderGoalStatusDetails(state.goal) : undefined,
+							goalCorrupt: state.goalCorrupt,
 						}),
 						"info",
 					);

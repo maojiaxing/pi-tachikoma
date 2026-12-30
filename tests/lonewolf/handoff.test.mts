@@ -16,7 +16,7 @@ import {
 	truncateGitSection,
 } from "../../src/lonewolf/handoff.ts";
 import { acquireChainLock, getChainDir, readChainLock, readChainMeta, writeChainMeta } from "../../src/lonewolf/lock.ts";
-import { buildKickoffPrompt, MAX_KICKOFF_INLINE_BYTES, renderContinuationPlanMarkdown, renderHandoffMarkdown } from "../../src/lonewolf/messages.ts";
+import { buildKickoffPrompt, renderContinuationPlanMarkdown, renderHandoffMarkdown } from "../../src/lonewolf/messages.ts";
 import { createIdleState, DEFAULT_CONFIG } from "../../src/lonewolf/state.ts";
 
 function makeTempDir(t: { after: (fn: () => void) => void }): string {
@@ -72,15 +72,29 @@ test("truncateGitSection enforces 40 lines and 3KB caps", () => {
 	assert.ok(Buffer.byteLength(byBytes, "utf8") < 1100);
 });
 
-test("buildKickoffPrompt truncates inline handoff content at 24KB with read guidance", () => {
-	const small = buildKickoffPrompt("demo-1111", 2, "/tmp/h1.md", "Short handoff body");
-	assert.doesNotMatch(small, /truncated at 24KB/);
+test("buildKickoffPrompt produces a concise pointer-first kickoff with optional goal and overflow tag", () => {
+	const short = buildKickoffPrompt({
+		chainId: "demo-1111",
+		nextChainIndex: 2,
+		handoffPath: "/tmp/h1.md",
+		nextSessionFocus: "Verify G2 tests",
+		goalSummary: "1/2 verified (remaining: G2)",
+	});
+	assert.match(short, /^\[LONEWOLF CONTINUATION — Chain #2 \(demo-1111\)\]/);
+	assert.match(short, /Handoff: `\/tmp\/h1\.md`/);
+	assert.match(short, /Focus: Verify G2 tests/);
+	assert.match(short, /Goal: 1\/2 verified/);
+	assert.ok(Buffer.byteLength(short, "utf8") < 600);
 
-	const largeBody = "中".repeat(12_000); // 36KB UTF-8 multi-byte chars
-	const large = buildKickoffPrompt("demo-1111", 2, "/tmp/h2.md", largeBody);
-	assert.match(large, /truncated at 24KB inline limit/);
-	assert.match(large, /\/tmp\/h2\.md/);
-	assert.ok(Buffer.byteLength(large, "utf8") < MAX_KICKOFF_INLINE_BYTES + 1024);
+	const overflow = buildKickoffPrompt({
+		chainId: "demo-1111",
+		nextChainIndex: 3,
+		handoffPath: "/tmp/h2.md",
+		nextSessionFocus: "Recover state",
+		isEmergencyOverflow: true,
+	});
+	assert.match(overflow, /\[EMERGENCY OVERFLOW FALLBACK\]/);
+	assert.ok(Buffer.byteLength(overflow, "utf8") < 600);
 });
 
 test("commitHandoff implements Write-Before-Archive, rolling keepLast retention, and completion unlock", (t) => {
@@ -138,9 +152,11 @@ test("4-layer cleanup respects pending and live-locked chain protections", (t) =
 	const oldIso = new Date(now - 10 * 86_400_000).toISOString();
 	const oldDate = new Date(now - 10 * 86_400_000);
 
-	// 1. Expired completed chain (unlocked) -> removed by TTL
+	// 1. Expired completed & stopped chains (unlocked) -> removed by TTL
 	const expiredCompleted = "expired-done-1111";
 	writeChainMeta(root, expiredCompleted, { status: "completed", chainIndex: 1, config: DEFAULT_CONFIG, updatedAt: oldIso });
+	const expiredStopped = "expired-stop-1112";
+	writeChainMeta(root, expiredStopped, { status: "stopped", chainIndex: 1, config: DEFAULT_CONFIG, updatedAt: oldIso });
 
 	// 2. Expired pending chain (unlocked) -> MUST be preserved by TTL and default clean
 	const oldPending = "old-pending-2222";
@@ -177,8 +193,9 @@ test("4-layer cleanup respects pending and live-locked chain protections", (t) =
 	});
 
 	const ttl = cleanupExpiredChains(root, 7, now);
-	assert.equal(ttl.removedChains, 1);
+	assert.equal(ttl.removedChains, 2);
 	assert.equal(existsSync(getChainDir(root, expiredCompleted)), false);
+	assert.equal(existsSync(getChainDir(root, expiredStopped)), false);
 	assert.equal(existsSync(getChainDir(root, oldPending)), true);
 	assert.equal(existsSync(getChainDir(root, lockedChain)), true);
 	assert.equal(existsSync(getChainDir(root, recentCompleted)), true);
@@ -306,7 +323,7 @@ test("renderHandoffMarkdown and renderContinuationPlanMarkdown normalize milesto
 		emergencyRecovery: true,
 	});
 	assert.match(plan, /CONSERVATIVE OVERFLOW RECOVERY/);
-	assert.match(plan, /## 1\. Task Checklist \(Overall Progress\)/);
+	assert.match(plan, /Checklist:/);
 	assert.match(plan, /- \[x\] Phase 1/);
-	assert.match(plan, /## 5\. Ordered Execution Steps/);
+	assert.match(plan, /Steps:/);
 });

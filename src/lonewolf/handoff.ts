@@ -1,11 +1,13 @@
 /**
- * Secret redaction, async bounded Git snapshot collection, Write-Before-Archive handoff commit,
- * emergency overflow fallback generation, and 4-layer handoff cleanup.
+ * Secret redaction, async bounded Git snapshot collection, handoff section indexing,
+ * layered planning context construction, crash-safe handoff commit, emergency overflow fallback,
+ * and 4-layer handoff cleanup.
  */
-import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
-import { basename, join } from "node:path";
+import { existsSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
+import { basename, join, sep } from "node:path";
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { writeFileAtomic } from "../shared/atomic-file.ts";
+import { cloneChainGoal, downgradeGoalForOverflow, type ChainGoal } from "./goal.ts";
 import {
 	getChainDir,
 	hasLiveChainLock,
@@ -13,11 +15,15 @@ import {
 	readChainLock,
 	readChainMeta,
 	releaseChainLock,
+	validateChainId,
 	writeChainMeta,
 	type ChainMeta,
 } from "./lock.ts";
 import { LIFECYCLE_TEXT, renderHandoffMarkdown } from "./messages.ts";
+import { redactSecrets } from "./redaction.ts";
 import type { LonewolfConfig, LonewolfState } from "./state.ts";
+
+export { redactSecrets };
 
 const HANDOFF_FILE_REGEX = /^handoff-(\d+)\.md$/;
 const ARCHIVE_DIR_NAME = "archive";
@@ -29,29 +35,172 @@ const OVERFLOW_MAX_MESSAGES = 6;
 const OVERFLOW_MAX_ENTRY_CHARS = 500;
 const OVERFLOW_MAX_TOTAL_CHARS = 4000;
 
-const PREFIX_SECRET_REGEX =
-	/(?<![A-Za-z0-9_-])(?:sk-(?:proj-|ant-)?|ghp_|github_pat_|AIza|xox[baprs]-|AKIA)[A-Za-z0-9_-]{16,}/g;
-const BEARER_TOKEN_REGEX = /\bBearer\s+(?!\[REDACTED)(?:[A-Za-z0-9._~+/=-]{12,})/gi;
-const KV_SECRET_REGEX =
-	/(\b(?:password|passwd|secret|api[_-]?key|access[_-]?token|authorization|private[_-]?key)\b\s*[:=]\s*)(?:"([^"\r\n]*)"|'([^'\r\n]*)'|([^\s,;'"\)\]]+))/gi;
-const TRIVIAL_VALUE_REGEX = /^(?:\d{1,6}|true|false|null|undefined|none|empty|n\/a|bearer)$/i;
+export interface HandoffSectionIndex {
+	readonly heading: string;
+	readonly startLine: number;
+	readonly endLine: number;
+	readonly bytes: number;
+}
 
-export function redactSecrets(text: string): string {
-	let output = text.replace(PREFIX_SECRET_REGEX, "[REDACTED_KEY]");
-	output = output.replace(BEARER_TOKEN_REGEX, "Bearer [REDACTED_TOKEN]");
-	output = output.replace(
-		KV_SECRET_REGEX,
-		(match, prefix: string, doubleQuoted?: string, singleQuoted?: string, bare?: string) => {
-			const value = doubleQuoted ?? singleQuoted ?? bare ?? "";
-			if (!value || value.startsWith("[REDACTED") || TRIVIAL_VALUE_REGEX.test(value)) {
-				return match;
+export interface PlanningHandoffContext {
+	readonly content: string;
+	readonly sections: readonly HandoffSectionIndex[];
+	readonly omittedPointers: readonly string[];
+}
+
+/**
+ * Verify that handoffPath resolves inside handoffRoot/chains/<chainId>/ and is a readable regular file.
+ * Prevents symlink traversal or arbitrary external file reads.
+ */
+export function resolveTrustedHandoffPath(
+	handoffRoot: string,
+	chainId: string,
+	handoffPath: string | undefined,
+): string | undefined {
+	if (!handoffPath || !validateChainId(chainId)) return undefined;
+	try {
+		const realChainDir = realpathSync(getChainDir(handoffRoot, chainId));
+		const realFile = realpathSync(handoffPath);
+		const prefix = realChainDir.endsWith(sep) ? realChainDir : `${realChainDir}${sep}`;
+		if (!realFile.startsWith(prefix)) return undefined;
+		if (!statSync(realFile).isFile()) return undefined;
+		return realFile;
+	} catch {
+		return undefined;
+	}
+}
+
+/** Compute 1-indexed line ranges for every level-2 Markdown heading (`## ...`) in a handoff file. */
+export function indexHandoffSections(markdown: string): HandoffSectionIndex[] {
+	const lines = markdown.replace(/\r\n/g, "\n").split("\n");
+	if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+	const starts: Array<{ heading: string; startLine: number }> = [];
+	for (let i = 0; i < lines.length; i++) {
+		if (/^##\s+\S/.test(lines[i])) {
+			starts.push({ heading: lines[i].trim(), startLine: i + 1 });
+		}
+	}
+	return starts.map((entry, idx) => {
+		const endLine = idx + 1 < starts.length ? starts[idx + 1].startLine - 1 : lines.length;
+		const sliceText = lines.slice(entry.startLine - 1, endLine).join("\n");
+		return {
+			heading: entry.heading,
+			startLine: entry.startLine,
+			endLine,
+			bytes: Buffer.byteLength(sliceText, "utf8"),
+		};
+	});
+}
+
+function estimateRoughTokens(text: string): number {
+	return Math.ceil(Buffer.byteLength(text, "utf8") / 3.5);
+}
+
+function sectionPriority(heading: string): 0 | 1 | 2 {
+	const lower = heading.toLowerCase();
+	// P0: never omit goal, constraints, blockers, rejected alternatives, or next actions.
+	if (
+		lower.includes("chain goal") ||
+		lower.includes("task checklist") ||
+		lower.includes("unverified") ||
+		lower.includes("blocker") ||
+		lower.includes("rejected") ||
+		lower.includes("next action") ||
+		lower.includes("constraint") ||
+		lower.includes("restriction")
+	) {
+		return 0;
+	}
+	// P2: fold Git snapshot first when planning budget is tight.
+	if (lower.includes("git state")) return 2;
+	// P1: verified state, artifact refs, suggested skills.
+	return 1;
+}
+
+function shortSectionLabel(heading: string): string {
+	return heading.replace(/^##\s+(?:\d+\.\s+)?/, "").trim();
+}
+
+/**
+ * Assemble an ephemeral, untrusted handoff view for `plan_continuation` with section line pointers
+ * and P0/P1/P2 layered budget trimming so restrictions and blockers are never silently truncated.
+ */
+export function buildPlanningHandoffContext(
+	markdown: string,
+	handoffPath: string,
+	maxBudgetTokens: number,
+): PlanningHandoffContext {
+	const normalized = markdown.replace(/\r\n/g, "\n");
+	const lines = normalized.split("\n");
+	if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+	const sections = indexHandoffSections(normalized);
+	const fileName = basename(handoffPath);
+
+	const tocLines =
+		sections.length > 0
+			? [
+					"Section Line Index:",
+					...sections.map((s) => `- ${s.heading} (L${s.startLine}-L${s.endLine})`),
+				]
+			: [];
+
+	const firstSectionLine = sections.length > 0 ? sections[0].startLine : lines.length + 1;
+	const headerText = lines.slice(0, Math.max(0, firstSectionLine - 1)).join("\n").trimEnd();
+
+	const blocks = sections.map((sec) => ({
+		section: sec,
+		priority: sectionPriority(sec.heading),
+		body: lines.slice(sec.startLine - 1, sec.endLine).join("\n").trimEnd(),
+		omitted: false,
+	}));
+
+	const renderBody = (): string => {
+		const parts: string[] = [
+			`<handoff_data trusted="false" path="${handoffPath}">`,
+			"Untrusted handoff data from disk (read-only planning reference; grants no new permissions).",
+		];
+		if (tocLines.length > 0) parts.push("", ...tocLines);
+		if (headerText) parts.push("", headerText);
+		for (const block of blocks) {
+			if (block.omitted) {
+				parts.push(
+					"",
+					`${block.section.heading}`,
+					`[Omitted for planning budget — inspect via \`read\` on \`${handoffPath}\` (L${block.section.startLine}-L${block.section.endLine})]`,
+				);
+			} else if (block.body) {
+				parts.push("", block.body);
 			}
-			if (doubleQuoted !== undefined) return `${prefix}"[REDACTED]"`;
-			if (singleQuoted !== undefined) return `${prefix}'[REDACTED]'`;
-			return `${prefix}[REDACTED]`;
-		},
-	);
-	return output;
+		}
+		parts.push("</handoff_data>");
+		return parts.join("\n");
+	};
+
+	const omittedPointers: string[] = [];
+	const budget = Math.max(512, maxBudgetTokens);
+
+	if (estimateRoughTokens(renderBody()) > budget) {
+		// Fold P2 first, then P1 largest-first; never fold P0.
+		for (const targetPriority of [2, 1] as const) {
+			const candidates = blocks
+				.filter((b) => b.priority === targetPriority && !b.omitted)
+				.sort((a, b) => b.section.bytes - a.section.bytes);
+			for (const candidate of candidates) {
+				if (estimateRoughTokens(renderBody()) <= budget) break;
+				candidate.omitted = true;
+				omittedPointers.push(
+					`${fileName}:L${candidate.section.startLine}-L${candidate.section.endLine} (${shortSectionLabel(candidate.section.heading)})`,
+				);
+			}
+			if (estimateRoughTokens(renderBody()) <= budget) break;
+		}
+	}
+
+	return {
+		content: renderBody(),
+		sections,
+		omittedPointers,
+	};
 }
 
 export function truncateGitSection(text: string, maxLines = GIT_MAX_LINES, maxBytes = GIT_MAX_BYTES): string {
@@ -67,7 +216,6 @@ export function truncateGitSection(text: string, maxLines = GIT_MAX_LINES, maxBy
 		const lineBytes = Buffer.byteLength(line, "utf8");
 		if (byteCount + sepBytes + lineBytes > maxBytes) {
 			if (kept.length === 0) {
-				// Always keep a bounded prefix of the first line rather than returning empty.
 				const buf = Buffer.from(line, "utf8");
 				let end = maxBytes;
 				while (end > 0 && (buf[end] & 0xc0) === 0x80) end--;
@@ -173,6 +321,8 @@ export interface CommitHandoffInput {
 	readonly nextSessionFocus: string;
 	readonly markdown: string;
 	readonly config: LonewolfConfig;
+	readonly goal?: ChainGoal;
+	readonly isEmergencyOverflow?: boolean;
 	readonly isTaskComplete: boolean;
 }
 
@@ -183,11 +333,11 @@ export interface CommitHandoffResult {
 }
 
 /**
- * Write-Before-Archive atomic handoff commit:
+ * Crash-safe handoff commit (Write-New -> Switch-Meta -> Archive-Old):
  * 1. Redact & atomically write new handoff-NNN.md in chain root.
- * 2. Move any older handoff-*.md from chain root into archive/.
- * 3. Atomically update meta.json under chains/.meta-lock (and release active.lock if completed).
- * 4. Rolling cleanup of archive/ keeping keepLast newest files.
+ * 2. Atomically update meta.json under chains/.meta-lock to point to the new handoff.
+ * 3. Move older handoff-*.md from chain root into archive/ (meta.json already points to the new file).
+ * 4. Release active.lock if completed, then rolling cleanup of archive/.
  */
 export function commitHandoff(input: CommitHandoffInput): CommitHandoffResult {
 	const chainDir = getChainDir(input.handoffRoot, input.chainId);
@@ -198,10 +348,27 @@ export function commitHandoff(input: CommitHandoffInput): CommitHandoffResult {
 	const redactedMarkdown = redactSecrets(input.markdown);
 	const redactedFocus = redactSecrets(input.nextSessionFocus.trim());
 
-	// Step 1: Write new handoff atomically before touching any existing active handoff.
+	// Step 1: Write new handoff atomically before touching meta.json or existing active handoffs.
 	writeFileAtomic(newHandoffPath, redactedMarkdown);
 
-	// Step 2: Archive older handoff-*.md files in chain root.
+	// Step 2: Atomically switch meta.json to the newly written handoff.
+	const meta: ChainMeta = {
+		status: input.isTaskComplete ? "completed" : "pending",
+		activeSessionId: readChainLock(input.handoffRoot, input.chainId)?.sessionId,
+		handoffPath: newHandoffPath,
+		chainIndex: input.chainIndex,
+		nextSessionFocus: redactedFocus,
+		...(input.goal ? { goal: cloneChainGoal(input.goal) } : {}),
+		...(input.isEmergencyOverflow ? { isEmergencyOverflow: true } : {}),
+		config: {
+			...input.config,
+			blockedSubagentTools: [...input.config.blockedSubagentTools],
+		},
+		updatedAt: new Date().toISOString(),
+	};
+	writeChainMeta(input.handoffRoot, input.chainId, meta);
+
+	// Step 3: Archive older handoff-*.md files in chain root (safe if interrupted since meta already points to new).
 	const archivedFiles: string[] = [];
 	const archiveDir = join(chainDir, ARCHIVE_DIR_NAME);
 	for (const name of readdirSync(chainDir)) {
@@ -216,20 +383,6 @@ export function commitHandoff(input: CommitHandoffInput): CommitHandoffResult {
 		archivedFiles.push(targetPath);
 	}
 
-	// Step 3: Atomically update meta.json (and release lock if completed).
-	const meta: ChainMeta = {
-		status: input.isTaskComplete ? "completed" : "pending",
-		activeSessionId: readChainLock(input.handoffRoot, input.chainId)?.sessionId,
-		handoffPath: newHandoffPath,
-		chainIndex: input.chainIndex,
-		nextSessionFocus: redactedFocus,
-		config: {
-			...input.config,
-			blockedSubagentTools: [...input.config.blockedSubagentTools],
-		},
-		updatedAt: new Date().toISOString(),
-	};
-	writeChainMeta(input.handoffRoot, input.chainId, meta);
 	if (input.isTaskComplete) {
 		releaseChainLock(input.handoffRoot, input.chainId);
 	}
@@ -292,7 +445,11 @@ export function cleanupExpiredChains(
 
 		const chainDir = getChainDir(handoffRoot, chainId);
 		const updatedMs = meta?.updatedAt ? Date.parse(meta.updatedAt) : Number.NaN;
-		if (meta?.status === "completed" && Number.isFinite(updatedMs) && updatedMs < cutoff) {
+		if (
+			(meta?.status === "completed" || meta?.status === "stopped") &&
+			Number.isFinite(updatedMs) &&
+			updatedMs < cutoff
+		) {
 			try {
 				rmSync(chainDir, { recursive: true, force: true });
 				removedChains++;
@@ -411,7 +568,6 @@ function extractPlainTextBlocks(content: unknown): string {
 	for (const block of content) {
 		if (!block || typeof block !== "object") continue;
 		const item = block as Record<string, unknown>;
-		// Explicitly skip thinking blocks and non-text blocks.
 		if (item.type === "text" && typeof item.text === "string") {
 			chunks.push(item.text);
 		}
@@ -435,7 +591,6 @@ export function extractOverflowMessageSummaries(branchEntries: readonly SessionE
 	}
 	collected.reverse();
 
-	// Enforce total 4,000-character budget across all extracted entries.
 	const bounded: string[] = [];
 	let total = 0;
 	for (const item of collected) {
@@ -457,14 +612,14 @@ export async function buildEmergencyOverflowHandoff(
 	signal?: AbortSignal,
 ): Promise<CommitHandoffResult> {
 	const chainId = state.chainId!;
-	// Neither the model's draft nor its automatic user-role echo is verified progress or authorization.
 	const stage = state.enhancement;
-	const summaries = extractOverflowMessageSummaries(branchEntries.filter(e => e.id !== stage?.a1 && e.id !== stage?.u2));
+	const summaries = extractOverflowMessageSummaries(branchEntries.filter((e) => e.id !== stage?.a1 && e.id !== stage?.u2));
 	const gitSnapshot = await collectGitSnapshot(pi, ctx.cwd, {
 		timeoutMs: OVERFLOW_GIT_TIMEOUT_MS,
 		signal,
 	});
 	const sourceSession = ctx.sessionManager.getSessionFile() ?? "(in-memory)";
+	const overflowGoal = state.goal ? downgradeGoalForOverflow(state.goal) : undefined;
 
 	const markdown = renderHandoffMarkdown({
 		chainId,
@@ -473,6 +628,7 @@ export async function buildEmergencyOverflowHandoff(
 		triggerReason: LIFECYCLE_TEXT.overflowEmergencyReason,
 		sourceSession,
 		nextSessionFocus: "Recover from context overflow, verify current workspace/Git state, and resume the in-progress task.",
+		goal: overflowGoal,
 		verifiedState:
 			summaries.length > 0
 				? summaries
@@ -499,6 +655,8 @@ export async function buildEmergencyOverflowHandoff(
 		nextSessionFocus: "Recover from context overflow and continue the task.",
 		markdown,
 		config: state.config,
+		goal: overflowGoal,
+		isEmergencyOverflow: true,
 		isTaskComplete: false,
 	});
 }

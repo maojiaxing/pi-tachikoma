@@ -87,7 +87,15 @@ function dimText(theme: Theme, text: string): string {
 
 function lonewolfColor(snapshot: LonewolfHudSnapshot): "accent" | "warning" | "success" {
 	if (snapshot.phase === "handoff_ready") return "success";
-	if (snapshot.phase === "handoff_required" || snapshot.enhancement === "submission_unconfirmed" || snapshot.waitingForMinTokens) return "warning";
+	if (
+		snapshot.phase === "handoff_required" ||
+		snapshot.enhancement === "submission_unconfirmed" ||
+		snapshot.waitingForMinTokens ||
+		snapshot.goal?.status === "blocked" ||
+		snapshot.goal?.status === "paused"
+	) {
+		return "warning";
+	}
 	return "accent";
 }
 
@@ -97,7 +105,7 @@ function styleLonewolfText(theme: Theme, text: string, color: "accent" | "warnin
 }
 
 function lonewolfPrefixLevels(snapshot: LonewolfHudSnapshot): readonly [string, string, string, string] {
-	const { phase, chainId, chainIndex, turnCount, maxTurns, minHandoffTokens, waitingForMinTokens } = snapshot;
+	const { phase, chainId, chainIndex, turnCount, maxTurns, minHandoffTokens, waitingForMinTokens, goal } = snapshot;
 	if (phase === "handoff_ready") {
 		return [
 			`LONEWOLF READY #${chainIndex} switching...`,
@@ -129,6 +137,25 @@ function lonewolfPrefixLevels(snapshot: LonewolfHudSnapshot): readonly [string, 
 			`LONEWOLF [${chainId}] #${chainIndex} ${turnCount}/${maxTurns}t (wait ${minLabel})`,
 			`LONEWOLF #${chainIndex} ${turnCount}/${maxTurns}t (wait ${minLabel})`,
 			`LONEWOLF #${chainIndex} (wait ${minLabel})`,
+			`LONEWOLF #${chainIndex}`,
+		];
+	}
+	if (goal) {
+		const progress = `(${goal.verified}/${goal.total})`;
+		if (goal.status === "blocked" || goal.status === "paused") {
+			const label = goal.status.toUpperCase();
+			return [
+				`LONEWOLF [${chainId}] #${chainIndex} ${label} ${progress}`,
+				`LONEWOLF #${chainIndex} ${label} ${progress}`,
+				`LONEWOLF #${chainIndex} ${label}`,
+				`LONEWOLF ${label}`,
+			];
+		}
+		const focusPart = goal.focus ? `${goal.focus} ` : "";
+		return [
+			`LONEWOLF [${chainId}] #${chainIndex} ${turnCount}/${maxTurns}t · ${focusPart}${progress}`,
+			`LONEWOLF #${chainIndex} ${turnCount}/${maxTurns}t · ${focusPart}${progress}`,
+			`LONEWOLF #${chainIndex} ${progress}`,
 			`LONEWOLF #${chainIndex}`,
 		];
 	}
@@ -329,8 +356,11 @@ function stateKey(
 ): string {
 	const usagePart = usage ? `${usage.tokens ?? "?"}|${usage.contextWindow}|${usage.percent ?? "?"}` : "none";
 	const modelPart = model ? `${model.id}|${model.reasoning ? "1" : "0"}|${thinkingLevel ?? ""}` : "none";
+	const goalPart = lonewolf?.goal
+		? `${lonewolf.goal.status}|${lonewolf.goal.verified}/${lonewolf.goal.total}|${lonewolf.goal.focus ?? ""}`
+		: "";
 	const lonewolfPart = lonewolf
-		? `${lonewolf.phase}|${lonewolf.enhancement ?? ""}|${lonewolf.chainId}|${lonewolf.chainIndex}|${lonewolf.turnCount}|${lonewolf.maxTurns}|${lonewolf.minHandoffTokens}|${lonewolf.maxTokens}|${lonewolf.waitingForMinTokens ? "1" : "0"}`
+		? `${lonewolf.phase}|${lonewolf.enhancement ?? ""}|${goalPart}|${lonewolf.chainId}|${lonewolf.chainIndex}|${lonewolf.turnCount}|${lonewolf.maxTurns}|${lonewolf.minHandoffTokens}|${lonewolf.maxTokens}|${lonewolf.waitingForMinTokens ? "1" : "0"}`
 		: "none";
 	return `${usagePart}#${modelPart}#${lonewolfPart}`;
 }
