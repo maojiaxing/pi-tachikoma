@@ -4,7 +4,7 @@ import {
 } from '@agentclientprotocol/sdk/experimental/v2/unstable'
 import { PiAcpAgent } from '../../core/agent.ts'
 import type { AcpClient } from '../../core/contracts.ts'
-import { SessionMcp } from '../mcp-over-acp.ts'
+import { SessionMcp } from '../acp.ts'
 import { wireRequest } from '../request.ts'
 import {
   capabilities, clientCapabilities, configRequest, elicitationResponse, permissionRequest,

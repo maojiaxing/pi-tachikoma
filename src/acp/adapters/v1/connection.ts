@@ -5,7 +5,7 @@ import {
 import { PiAcpAgent } from '../../core/agent.ts'
 import type { AcpClient } from '../../core/contracts.ts'
 import { getAuthMethods } from '../../core/auth.ts'
-import { SessionMcp } from '../mcp-over-acp.ts'
+import { SessionMcp } from '../acp.ts'
 import { wireRequest } from '../request.ts'
 import { configOption, promptResponse, sessionResponse, translateUpdate } from './wire.ts'
 

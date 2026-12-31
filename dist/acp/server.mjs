@@ -23537,7 +23537,7 @@ var PiAcpAgent = class {
   }
 };
 
-// src/acp/adapters/mcp-over-acp.ts
+// src/acp/adapters/acp.ts
 import { randomUUID as randomUUID9 } from "node:crypto";
 
 // node_modules/@agentclientprotocol/sdk/dist/mcp/http.js
@@ -24325,7 +24325,7 @@ function positiveInteger(name, value) {
   return value;
 }
 
-// src/acp/adapters/mcp-over-acp.ts
+// src/acp/adapters/acp.ts
 var SessionMcp = class extends McpOverAcpCaller {
   bridge = new McpOverAcpHttpBridge(this);
   routes = /* @__PURE__ */ new Map();

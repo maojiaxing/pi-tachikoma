@@ -1,5 +1,5 @@
 import { agentProtocolRouter, type Stream } from '@agentclientprotocol/sdk/experimental/v2/unstable'
-import type { SessionMcp } from './adapters/mcp-over-acp.ts'
+import type { SessionMcp } from './adapters/acp.ts'
 import { buildV1App } from './adapters/v1/connection.ts'
 import { buildV2App } from './adapters/v2/connection.ts'
 import type { PiAcpAgent } from './core/agent.ts'
