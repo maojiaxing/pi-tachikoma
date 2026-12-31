@@ -4,6 +4,7 @@ import {
 } from '@agentclientprotocol/sdk/experimental/v2/unstable'
 import { PiAcpAgent } from '../../core/agent.ts'
 import type { AcpClient } from '../../core/contracts.ts'
+import { SessionMcp } from '../mcp-over-acp.ts'
 import { wireRequest } from '../request.ts'
 import {
   capabilities, clientCapabilities, configRequest, elicitationResponse, permissionRequest,
@@ -24,31 +25,34 @@ function createV2AcpClient(client: AgentContext, signal: AbortSignal): AcpClient
   }
 }
 
-export function buildV2App(onAgent: (agent: PiAcpAgent) => void): AgentApp {
+export function buildV2App(onAgent: (agent: PiAcpAgent, mcp: SessionMcp) => void): AgentApp {
   let agent: PiAcpAgent
+  let mcp: SessionMcp
   return agentApp()
-    .onConnect(({ client, signal }) => {
-      agent = new PiAcpAgent(createV2AcpClient(client, signal))
-      onAgent(agent)
+    .onConnect(context => {
+      agent = new PiAcpAgent(createV2AcpClient(context.client, context.signal))
+      mcp = new SessionMcp(context)
+      onAgent(agent, mcp)
     })
+    .onNotification(methods.agent.mcp.message, ctx => mcp.handleNotification(ctx))
     .onRequest(methods.agent.initialize, async ctx => ({
       protocolVersion: PROTOCOL_VERSION,
       info: await wireRequest(agent.initialize(clientCapabilities(ctx.params.capabilities))),
       capabilities: capabilities()
     }))
     .onRequest(methods.agent.session.new, async (ctx): Promise<NewSessionResponse> => {
-      const { sessionId, configOptions } = await wireRequest(agent.newSession(sessionRequest(ctx.params)))
+      const { sessionId, configOptions } = await wireRequest(agent.newSession({ ...sessionRequest(ctx.params), bindMcp: mcp.binder(ctx) }))
       return { sessionId, configOptions }
     })
     .onRequest(methods.agent.session.list, ctx => wireRequest(agent.listSessions(ctx.params)))
     .onRequest(methods.agent.session.delete, ctx => wireRequest(agent.deleteSession(ctx.params)))
     .onRequest(methods.agent.session.fork, async ctx => {
       if (ctx.params.cursorId != null) throw RequestError.invalidParams('Fork cursors are not supported')
-      const { sessionId, configOptions } = await wireRequest(agent.forkSession({ ...sessionRequest(ctx.params), sessionId: ctx.params.sessionId }))
+      const { sessionId, configOptions } = await wireRequest(agent.forkSession({ ...sessionRequest(ctx.params), bindMcp: mcp.binder(ctx), sessionId: ctx.params.sessionId }))
       return { sessionId, configOptions }
     })
     .onRequest(methods.agent.session.resume, async (ctx): Promise<ResumeSessionResponse> => {
-      const { configOptions } = await wireRequest(agent.resumeSession({ ...sessionRequest(ctx.params), sessionId: ctx.params.sessionId, replayFrom: ctx.params.replayFrom }))
+      const { configOptions } = await wireRequest(agent.resumeSession({ ...sessionRequest(ctx.params), bindMcp: mcp.binder(ctx), sessionId: ctx.params.sessionId, replayFrom: ctx.params.replayFrom }))
       return { configOptions }
     })
     .onRequest(methods.agent.session.close, ctx => wireRequest(agent.closeSession(ctx.params)))

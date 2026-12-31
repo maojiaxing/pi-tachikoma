@@ -55,9 +55,20 @@ export type McpServerHttp = {
   _meta?: Meta
 }
 
+export type McpServerAcp = { type: 'acp'; name: string; serverId: string }
+
+export type McpBinding = {
+  endpoints: Map<string, Pick<McpServerHttp, 'url' | 'headers'>>
+  signal: AbortSignal
+  revoke(): void
+}
+
+export type BindMcp = (servers: McpServerAcp[]) => Promise<McpBinding>
+
 export type McpServer =
   | McpServerStdio
   | McpServerHttp
+  | McpServerAcp
   | ({ type: string; name: string } & Record<string, unknown>)
 
 export type PromptResponse = {

@@ -210,6 +210,7 @@ export class PiRpcProcess implements PiRpc {
     // NDJSON. Split on \n explicitly (with utf8 decoding across chunk boundaries).
     const onLine = (line: string) => {
       if (!line.trim()) return
+      line = mcpInjection?.redact?.(line) ?? line
       if (this.terminalError) return
       let msg: unknown
       try {
@@ -262,14 +263,10 @@ export class PiRpcProcess implements PiRpc {
     })
 
     child.on('exit', (code, signal) => {
-      this.mcpInjection?.cleanup()
       this.fail(new Error(`pi process exited (code=${code}, signal=${signal})`))
     })
 
-    child.on('error', err => {
-      this.mcpInjection?.cleanup()
-      this.fail(err)
-    })
+    child.on('error', err => this.fail(err))
   }
 
   static async spawn(params: SpawnParams): Promise<PiRpcProcess> {
@@ -327,6 +324,7 @@ export class PiRpcProcess implements PiRpc {
       mcpInjection?.cleanup()
       throw new PiRpcSpawnError('ACP service is shutting down')
     }
+    mcpInjection?.signal?.throwIfAborted()
     const child = start(command, [...(launcher?.args ?? []), ...args], {
       cwd: params.cwd,
       stdio: 'pipe',
@@ -383,11 +381,15 @@ export class PiRpcProcess implements PiRpc {
       const lines = text.split('\n')
       stderrRest = lines.pop() ?? ''
       for (const line of lines) {
-        if (line.trim()) process.stderr.write(`[pi] ${line}\n`)
+        if (line.trim()) process.stderr.write(`[pi] ${mcpInjection?.redact?.(line) ?? line}\n`)
       }
     })
 
     const proc = new PiRpcProcess(child, mcpInjection)
+    const stop = () => { if (!proc.terminalError) proc.dispose() }
+    const signal = mcpInjection?.signal
+    if (signal?.aborted) stop()
+    else signal?.addEventListener('abort', stop, { once: true })
 
     // Best-effort handshake.
     // Important: pi may emit a get_state response pointing at a sessionFile in a directory
@@ -438,7 +440,6 @@ export class PiRpcProcess implements PiRpc {
   }
 
   dispose(signal: NodeJS.Signals | number = 'SIGTERM'): void {
-    this.mcpInjection?.cleanup()
     this.fail(new Error('pi process disposed'))
     if (this.child.killed) return
     try {
@@ -661,6 +662,7 @@ export class PiRpcProcess implements PiRpc {
     for (const [, pending] of this.pending) pending.reject(this.terminalError)
     this.pending.clear()
     if (firstFailure) {
+      this.mcpInjection?.cleanup()
       for (const handler of this.eventHandlers)
         handler({ type: 'pi_acp_process_error', message: this.terminalError.message })
     }

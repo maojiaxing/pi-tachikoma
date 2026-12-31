@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { PiAcpSession } from '../../src/acp/core/session.ts'
 import { buildMcpStartupSection } from '../../src/acp/core/startup-info.ts'
 import type { McpInjectionPlanner } from '../../src/pi-rpc/mcp-injection.ts'
-import { PiRpcSpawnError } from '../../src/pi-rpc/process.ts'
+import { PiRpcProcess, PiRpcSpawnError } from '../../src/pi-rpc/process.ts'
 import { probeMcpInjectionSupport } from '../../src/pi-rpc/version.ts'
 import { FakeAcpClient, FakePiRpcProcess } from './helpers/fakes.mts'
 
@@ -39,6 +39,35 @@ function makePi(root: string, name: string, body: string): string {
   chmodSync(launcher, 0o755)
   return launcher
 }
+
+test('MCP injection requires Pi with explicit stateless protocol support', async t => {
+  const root = fixture(t)
+  await assert.rejects(probeMcpInjectionSupport(makePi(root, 'old', "console.log('1.6.1')"), root), /pi >= 1.8.0/)
+  assert.equal((await probeMcpInjectionSupport(makePi(root, 'min', "console.log('1.8.0')"), root)).injectable, true)
+})
+
+test('a real RPC child exit revokes its binding and removes the descriptor', { timeout: 8000 }, async t => {
+  const root = fixture(t)
+  const cmd = makePi(root, 'rpc-exit', `
+if (process.argv.includes('--version')) console.log('1.12.0')
+else require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+  const cmd = JSON.parse(line)
+  if (cmd.type === 'abort') process.exit(0)
+  console.log(JSON.stringify({ type: 'response', command: cmd.type, id: cmd.id, success: true, data: {} }))
+})`)
+  const signal = new AbortController()
+  const path = join(root, 'descriptor.json')
+  writeFileSync(path, '{}')
+  const proc = await PiRpcProcess.spawn({ cwd: root, piCommand: cmd, mcpInjection: {
+    descriptorPath: path, serverNames: [], warnings: [], signal: signal.signal,
+    cleanup() { rmSync(path, { force: true }); signal.abort() }
+  } })
+  t.after(() => proc.dispose())
+  assert.equal(signal.signal.aborted, false)
+  const stopped = new Promise(resolve => signal.signal.addEventListener('abort', resolve, { once: true }))
+  await Promise.all([stopped, assert.rejects(proc.abort(), /process exited/)])
+  assert.equal(existsSync(path), false)
+})
 
 test('version probe tolerates slow cold starts beyond two seconds', { timeout: 8000 }, async t => {
   const root = fixture(t)

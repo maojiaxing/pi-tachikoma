@@ -7498,6 +7498,9 @@ function registerAppNotification(builder, spec, context, handler) {
 
 // node_modules/@agentclientprotocol/sdk/dist/core/connection-access.js
 var connectionContextOf = Symbol("connectionContextOf");
+function connectionOf(context) {
+  return context[connectionContextOf]();
+}
 
 // node_modules/@agentclientprotocol/sdk/dist/v1/bindings.js
 var initializedConnections = /* @__PURE__ */ new WeakSet();
@@ -8542,6 +8545,181 @@ var methods = {
 function ndJsonStream2(output2, input2, options) {
   return ndJsonStream(output2, input2, options);
 }
+
+// node_modules/@agentclientprotocol/sdk/dist/mcp/core.js
+var MCP_MESSAGE_METHOD = "mcp/message";
+var MCP_PROTOCOL_VERSION = "2026-07-28";
+var MCP_META_PROTOCOL_VERSION = "io.modelcontextprotocol/protocolVersion";
+var MCP_META_CLIENT_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities";
+var MCP_META_CLIENT_INFO = "io.modelcontextprotocol/clientInfo";
+var McpBindingErrorCode = {
+  /**
+   * Malformed envelope, a duplicate active `(serverId, requestId)`, or a
+   * `sessionId` the provider rejects or needs and did not get.
+   */
+  invalidParams: -32602,
+  /** The ACP operation was cancelled. */
+  requestCancelled: -32800,
+  /**
+   * The receiver has reached a capacity limit, such as its number of active
+   * requests. A later attempt can succeed.
+   */
+  overloaded: -32004,
+  /** No registration is available for the requested server ID. */
+  resourceNotFound: -32002,
+  /** The backend or transport failed without a valid MCP outcome. */
+  internalError: -32603
+};
+function isMcpServerAcp(server2) {
+  return isJsonObject(server2) && server2.type === "acp" && typeof server2.name === "string" && typeof server2.serverId === "string";
+}
+function generateId(prefix) {
+  return `${prefix}:${globalThis.crypto.randomUUID()}`;
+}
+function routeKey(serverId, requestId) {
+  return JSON.stringify([serverId, requestId]);
+}
+function isJsonObject(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function optionalObject(value) {
+  if (value === void 0 || value === null)
+    return void 0;
+  return isJsonObject(value) ? value : false;
+}
+function envelopeOf(params) {
+  return {
+    serverId: params.serverId,
+    requestId: params.requestId,
+    method: params.method,
+    params: params.params ?? void 0,
+    sessionId: params.sessionId ?? void 0,
+    toolCallId: params.toolCallId ?? void 0,
+    meta: params._meta ?? void 0
+  };
+}
+function isMcpErrorObject(value) {
+  return isJsonObject(value) && Number.isInteger(value.code) && typeof value.message === "string";
+}
+function parseMcpOutcome(value) {
+  if (!isJsonObject(value))
+    return void 0;
+  const meta = optionalObject(value._meta);
+  const carrierMeta = meta === false || meta === void 0 ? {} : { _meta: meta };
+  if (Object.hasOwn(value, "result")) {
+    return { result: value.result, ...carrierMeta };
+  }
+  if (isMcpErrorObject(value.error)) {
+    return { error: value.error, ...carrierMeta };
+  }
+  return void 0;
+}
+function withMcpRequestMeta(params, options = {}) {
+  const base = params ?? {};
+  const existing = optionalObject(base._meta);
+  const meta = { ...existing || {} };
+  if (!Object.hasOwn(meta, MCP_META_PROTOCOL_VERSION)) {
+    meta[MCP_META_PROTOCOL_VERSION] = MCP_PROTOCOL_VERSION;
+  }
+  if (!Object.hasOwn(meta, MCP_META_CLIENT_CAPABILITIES)) {
+    meta[MCP_META_CLIENT_CAPABILITIES] = options.clientCapabilities ?? {};
+  }
+  if (options.clientInfo && !Object.hasOwn(meta, MCP_META_CLIENT_INFO)) {
+    meta[MCP_META_CLIENT_INFO] = options.clientInfo;
+  }
+  return { ...base, _meta: meta };
+}
+var ConnectionState = class {
+  create;
+  states = /* @__PURE__ */ new WeakMap();
+  constructor(create) {
+    this.create = create;
+  }
+  get(cx) {
+    let state = this.states.get(cx);
+    if (!state) {
+      state = this.create();
+      this.states.set(cx, state);
+    }
+    return state;
+  }
+  peek(cx) {
+    return this.states.get(cx);
+  }
+};
+var McpOverAcpCaller = class {
+  options;
+  connections = new ConnectionState(() => /* @__PURE__ */ new Map());
+  constructor(options = {}) {
+    this.options = options;
+  }
+  /**
+   * Sends one MCP request to a declared server over the connection behind
+   * `context`, and returns its inner outcome.
+   *
+   * Required MCP 2026-07-28 metadata is added to `params._meta` unless already
+   * present. Outer ACP failures, including cancellation and binding errors,
+   * reject with a `RequestError`; inner MCP errors resolve as `{ error }`.
+   *
+   * `options.sessionId` and `options.toolCallId` name the ACP session and tool
+   * call the request is sent for. A `toolCallId` without a `sessionId` rejects
+   * before anything is sent.
+   */
+  async request(context, serverId, method, params, options = {}) {
+    const cx = connectionOf(context);
+    const routes = this.connections.get(cx);
+    const { sessionId, toolCallId } = options;
+    if (toolCallId != null && sessionId == null) {
+      throw new Error(`MCP request for tool call ${toolCallId} has no sessionId. Pass the sessionId of the session that reports this tool call, or leave toolCallId out`);
+    }
+    const requestId = options.requestId ?? generateId("mcp-request");
+    const key = routeKey(serverId, requestId);
+    if (routes.has(key)) {
+      throw new Error(`MCP request ${requestId} is already active for server ${serverId}`);
+    }
+    routes.set(key, options.onNotification ?? (() => {
+    }));
+    try {
+      const response = await cx.sendRequest(MCP_MESSAGE_METHOD, {
+        serverId,
+        requestId,
+        method,
+        params: withMcpRequestMeta(params, this.options),
+        ...sessionId != null ? { sessionId } : {},
+        ...toolCallId != null ? { toolCallId } : {},
+        ...options._meta ? { _meta: options._meta } : {}
+      }, void 0, options.signal ? { cancellationSignal: options.signal } : void 0);
+      const outcome = parseMcpOutcome(response);
+      if (!outcome) {
+        throw new RequestError(McpBindingErrorCode.internalError, "Invalid MCP-over-ACP response carrier", { response });
+      }
+      return outcome;
+    } finally {
+      routes.delete(key);
+    }
+  }
+  /**
+   * Handles an incoming `mcp/message` notification. Register it with
+   * `onNotification(methods.agent.mcp.message, caller.handleNotification)`.
+   *
+   * Notifications for unknown or already completed requests are dropped.
+   */
+  handleNotification = (context) => {
+    const envelope = envelopeOf(context.params);
+    const listener = this.connections.peek(connectionOf(context.client))?.get(routeKey(envelope.serverId, envelope.requestId));
+    if (!listener)
+      return;
+    try {
+      listener({
+        method: envelope.method,
+        ...envelope.params === void 0 ? {} : { params: envelope.params },
+        ...envelope.meta === void 0 ? {} : { _meta: envelope.meta }
+      });
+    } catch (error2) {
+      console.error("MCP-over-ACP notification listener failed", error2);
+    }
+  };
+};
 
 // node_modules/@agentclientprotocol/sdk/dist/v2/unstable/schema/index.js
 var AGENT_METHODS2 = {
@@ -12690,7 +12868,7 @@ var AgentProtocolRouter = class {
         }
       };
     }
-    if (!isJsonObject(message.params)) {
+    if (!isJsonObject2(message.params)) {
       return { reject: { id: message.id, error: invalidProtocolVersion() } };
     }
     const requested = message.params["protocolVersion"];
@@ -13027,7 +13205,7 @@ function canonicalJsonObject(value) {
       }
       continue;
     }
-    result[key] = isJsonObject(member) ? canonicalJsonObject(member) : member;
+    result[key] = isJsonObject2(member) ? canonicalJsonObject(member) : member;
   }
   return result;
 }
@@ -13035,9 +13213,9 @@ function canonicalJsonValue(value) {
   if (Array.isArray(value)) {
     return value.map(canonicalJsonValue);
   }
-  return isJsonObject(value) ? canonicalJsonObject(value) : value;
+  return isJsonObject2(value) ? canonicalJsonObject(value) : value;
 }
-function isJsonObject(value) {
+function isJsonObject2(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
@@ -17190,7 +17368,7 @@ function getPiChildEnv() {
 
 // src/pi-rpc/version.ts
 var import_cross_spawn = __toESM(require_cross_spawn(), 1);
-var MIN_PI_VERSION_FOR_MCP_INJECTION = "1.0.0";
+var MIN_PI_VERSION_FOR_MCP_INJECTION = "1.8.0";
 var PI_VERSION_DEFAULT_TIMEOUT_MS = 15e3;
 var PI_VERSION_KILL_TIMEOUT_MS = 2e3;
 var PI_VERSION_MAX_OUTPUT_BYTES = 64 * 1024;
@@ -17429,6 +17607,7 @@ var PiRpcProcess = class _PiRpcProcess {
     });
     const onLine = (line) => {
       if (!line.trim()) return;
+      line = mcpInjection?.redact?.(line) ?? line;
       if (this.terminalError) return;
       let msg;
       try {
@@ -17473,13 +17652,9 @@ var PiRpcProcess = class _PiRpcProcess {
       }
     });
     child.on("exit", (code, signal) => {
-      this.mcpInjection?.cleanup();
       this.fail(new Error(`pi process exited (code=${code}, signal=${signal})`));
     });
-    child.on("error", (err) => {
-      this.mcpInjection?.cleanup();
-      this.fail(err);
-    });
+    child.on("error", (err) => this.fail(err));
   }
   static async spawn(params) {
     const cmd = getPiCommand(params.piCommand);
@@ -17525,6 +17700,7 @@ var PiRpcProcess = class _PiRpcProcess {
       mcpInjection?.cleanup();
       throw new PiRpcSpawnError("ACP service is shutting down");
     }
+    mcpInjection?.signal?.throwIfAborted();
     const child = start(command, [...launcher?.args ?? [], ...args], {
       cwd: params.cwd,
       stdio: "pipe",
@@ -17570,11 +17746,17 @@ var PiRpcProcess = class _PiRpcProcess {
       const lines = text3.split("\n");
       stderrRest = lines.pop() ?? "";
       for (const line of lines) {
-        if (line.trim()) process.stderr.write(`[pi] ${line}
+        if (line.trim()) process.stderr.write(`[pi] ${mcpInjection?.redact?.(line) ?? line}
 `);
       }
     });
     const proc = new _PiRpcProcess(child, mcpInjection);
+    const stop = () => {
+      if (!proc.terminalError) proc.dispose();
+    };
+    const signal = mcpInjection?.signal;
+    if (signal?.aborted) stop();
+    else signal?.addEventListener("abort", stop, { once: true });
     try {
       const state = await proc.getState(3e4);
       const sessionFile = typeof state?.sessionFile === "string" ? state.sessionFile : null;
@@ -17615,7 +17797,6 @@ var PiRpcProcess = class _PiRpcProcess {
     };
   }
   dispose(signal = "SIGTERM") {
-    this.mcpInjection?.cleanup();
     this.fail(new Error("pi process disposed"));
     if (this.child.killed) return;
     try {
@@ -17790,11 +17971,43 @@ var PiRpcProcess = class _PiRpcProcess {
     for (const [, pending] of this.pending) pending.reject(this.terminalError);
     this.pending.clear();
     if (firstFailure) {
+      this.mcpInjection?.cleanup();
       for (const handler of this.eventHandlers)
         handler({ type: "pi_acp_process_error", message: this.terminalError.message });
     }
   }
 };
+
+// src/pi-rpc/views.ts
+function record2(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value : {};
+}
+function piStateSessionId(state) {
+  const v = record2(state).sessionId;
+  return typeof v === "string" ? v : null;
+}
+function piStateSessionFile(state) {
+  const v = record2(state).sessionFile;
+  return typeof v === "string" ? v : null;
+}
+function piStateMessageCount(state) {
+  const v = record2(state).messageCount;
+  return typeof v === "number" ? v : 0;
+}
+function piStateAutoCompactionEnabled(state) {
+  return Boolean(record2(state).autoCompactionEnabled);
+}
+function piStateDeliveryMode(state, key) {
+  return String(record2(state)[key] ?? "");
+}
+function piMessagesList(data) {
+  const messages = record2(data).messages;
+  return Array.isArray(messages) ? messages : [];
+}
+function piModelsList(data) {
+  const models = record2(data).models;
+  return Array.isArray(models) ? models : [];
+}
 
 // src/acp/core/mcp-descriptor.ts
 import { randomUUID } from "node:crypto";
@@ -17815,7 +18028,7 @@ function pairsToMap(pairs) {
   }
   return map;
 }
-function buildMcpDescriptor(servers) {
+function buildMcpDescriptor(servers, binding) {
   const entries = {};
   const warnings = [];
   for (const server2 of servers ?? []) {
@@ -17837,6 +18050,11 @@ function buildMcpDescriptor(servers) {
         entries[name] = { url: server2.url, headers: pairsToMap(server2.headers) };
         continue;
       }
+      const endpoint = server2.type === "acp" && binding?.endpoints.get(name);
+      if (endpoint) {
+        entries[name] = { url: endpoint.url, headers: pairsToMap(endpoint.headers), protocol: "2026-07-28" };
+        continue;
+      }
       warnings.push(`skipped MCP server "${name}": transport "${String(server2.type)}" is not supported`);
       continue;
     }
@@ -17854,17 +18072,47 @@ function buildMcpDescriptor(servers) {
   const descriptor = Object.keys(entries).length ? { mcpServers: entries } : null;
   return { descriptor, warnings };
 }
-function prepareMcpInjection(servers) {
-  const { descriptor, warnings } = buildMcpDescriptor(servers ?? []);
+function validateMcpServers(servers = []) {
+  const acp = [];
+  const names = /* @__PURE__ */ new Map();
+  for (const { name } of servers) names.set(name, (names.get(name) ?? 0) + 1);
+  for (const server2 of servers) {
+    if (!("type" in server2) || server2.type !== "acp") continue;
+    const { name, serverId } = server2;
+    if (typeof name !== "string" || !/^[A-Za-z0-9_-]+$/.test(name) || name in Object.prototype || names.get(name) !== 1 || typeof serverId !== "string" || !serverId.trim()) {
+      throw AgentError.invalidParams("ACP MCP servers require a unique Pi server name and nonempty serverId");
+    }
+    acp.push({ type: "acp", name, serverId });
+  }
+  return acp;
+}
+async function prepareSessionMcp(servers, bind) {
+  const acp = validateMcpServers(servers);
+  if (!acp.length) return prepareMcpInjection(servers);
+  if (!bind) throw AgentError.invalidParams("No ACP MCP connection");
+  const binding = await bind(acp);
+  try {
+    binding.signal.throwIfAborted();
+    return prepareMcpInjection(servers, binding);
+  } catch (error2) {
+    binding.revoke();
+    throw error2;
+  }
+}
+function prepareMcpInjection(servers, binding) {
+  const { descriptor, warnings } = buildMcpDescriptor(servers ?? [], binding);
   const serverNames = Object.keys(descriptor?.mcpServers ?? {});
   for (const warning of warnings) console.warn(`[pi-acp] MCP injection: ${warning}`);
   if (!descriptor) {
+    binding?.revoke();
     return { descriptorPath: null, serverNames: [], warnings, cleanup: () => {
     } };
   }
   const descriptorPath = join(tmpdir(), `pi-acp-mcp-${randomUUID()}.json`);
   let created = false;
   const cleanup = () => {
+    binding?.signal.removeEventListener("abort", cleanup);
+    binding?.revoke();
     if (!created) return;
     try {
       unlinkSync(descriptorPath);
@@ -17894,7 +18142,11 @@ function prepareMcpInjection(servers) {
     console.warn(`[pi-acp] MCP injection: ${warning}`);
     return { descriptorPath: null, serverNames: [], warnings, cleanup };
   }
-  return { descriptorPath, serverNames, warnings, cleanup };
+  if (!binding) return { descriptorPath, serverNames, warnings, cleanup };
+  binding.signal.addEventListener("abort", cleanup, { once: true });
+  const sensitive = [...binding.endpoints.values()].flatMap(({ url: url2, headers }) => [url2, ...headers.map((header) => header.value.replace(/^Bearer /, ""))]);
+  const redact = (line) => sensitive.reduce((text3, value) => text3.replaceAll(value, "[redacted]"), line);
+  return { descriptorPath, serverNames, warnings, cleanup, signal: binding.signal, redact };
 }
 
 // src/acp/core/session-store.ts
@@ -18360,11 +18612,11 @@ function formatCustomText(label, text3) {
 >
 ${quoted}`;
 }
-function record2(value) {
+function record3(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? value : void 0;
 }
 function customMessageUpdates(message) {
-  const msg = record2(message);
+  const msg = record3(message);
   if (!msg || msg.role !== "custom" || msg.display === false) return [];
   const customType = typeof msg.customType === "string" && msg.customType ? msg.customType : "extension";
   const { channel, label } = customPresentation(customType);
@@ -18379,7 +18631,7 @@ function customMessageUpdates(message) {
     pushText(msg.content);
   } else if (Array.isArray(msg.content)) {
     for (const item of msg.content) {
-      const block = record2(item);
+      const block = record3(item);
       if (block?.type === "text" && typeof block.text === "string") pushText(block.text);
       else if (block?.type === "image" && typeof block.data === "string" && typeof block.mimeType === "string") {
         blocks.push({ type: "image", data: block.data, mimeType: block.mimeType, _meta: { customType } });
@@ -20380,7 +20632,7 @@ var SubagentBridge = class {
 };
 
 // src/acp/core/session.ts
-function record3(value) {
+function record4(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? value : void 0;
 }
 function toUsageUpdate(stats) {
@@ -20571,6 +20823,7 @@ var PiAcpSession = class {
       for (const item of queued) item.resolve(reason);
     });
     this.proc.dispose();
+    this.mcpInjection?.cleanup();
   }
   setStartupInfo(text3) {
     this.startupInfo = text3;
@@ -20787,7 +21040,7 @@ var PiAcpSession = class {
   handleLonewolfCheckpoint(entry) {
     const turn = this.pendingTurn;
     if (!turn || turn.completing || entry?.type !== "custom") return;
-    const data = record3(entry.data);
+    const data = record4(entry.data);
     const chainIndex = data?.chainIndex;
     const chainId = data?.chainId;
     if (typeof chainIndex !== "number" || !Number.isInteger(chainIndex) || chainIndex < 1 || typeof chainId !== "string" || !/^[a-z0-9-]+$/.test(chainId)) return;
@@ -20798,7 +21051,7 @@ var PiAcpSession = class {
       turn.deferred = { chainId, chainIndex };
       return;
     }
-    const stage = record3(data?.enhancement);
+    const stage = record4(data?.enhancement);
     if (entry.customType !== "pi-tachikoma:lonewolf-state" || !data?.enabled || !stage) return;
     const { phase, u1, sessionId } = stage;
     const gate = turn.lonewolf;
@@ -20812,7 +21065,7 @@ var PiAcpSession = class {
           turn.checkingSession = void 0;
           if (this.pendingTurn !== turn) return;
           if (!state) return this.dispose("error");
-          if (record3(state)?.sessionId !== sessionId) return;
+          if (record4(state)?.sessionId !== sessionId) return;
           this.piSessionId = sessionId;
           this.handleLonewolfCheckpoint(entry);
         });
@@ -21259,6 +21512,17 @@ function formatAutoRetryMessage(ev) {
 }
 
 // src/acp/core/session-manager.ts
+async function spawnSessionProcess(params, setup) {
+  const mcpInjection = setup?.mcpServers?.length ? await prepareSessionMcp(setup.mcpServers, setup.bindMcp) : null;
+  try {
+    const proc = await PiRpcProcess.spawn({ ...params, ...mcpInjection ? { mcpInjection } : {} });
+    return { proc, mcpInjection };
+  } catch (error2) {
+    mcpInjection?.cleanup();
+    if (error2 instanceof PiRpcSpawnError) throw AgentError.internalError({ code: error2.code }, error2.message);
+    throw error2;
+  }
+}
 var SessionManager = class {
   sessions = /* @__PURE__ */ new Map();
   store = new SessionStore();
@@ -21298,115 +21562,35 @@ var SessionManager = class {
     this.sessions.delete(sessionId);
   }
   async create(params) {
-    const mcpInjection = params.mcpServers.length ? prepareMcpInjection(params.mcpServers) : null;
-    let proc;
-    try {
-      proc = await PiRpcProcess.spawn({
-        cwd: params.cwd,
-        piCommand: params.piCommand,
-        ...mcpInjection ? { mcpInjection } : {}
-      });
-    } catch (e) {
-      mcpInjection?.cleanup();
-      if (e instanceof PiRpcSpawnError) {
-        throw AgentError.internalError({ code: e.code }, e.message);
-      }
-      throw e;
-    }
-    try {
-      let state = null;
-      try {
-        state = await proc.getState();
-      } catch {
-        state = null;
-      }
-      const sessionId = typeof state?.sessionId === "string" ? state.sessionId : crypto.randomUUID();
-      const sessionFile = typeof state?.sessionFile === "string" ? state.sessionFile : null;
-      if (sessionFile) {
-        this.store.upsert({ sessionId, cwd: params.cwd, sessionFile });
-      }
-      const session = new PiAcpSession({
-        sessionId,
-        cwd: params.cwd,
-        mcpServers: params.mcpServers,
-        proc,
-        conn: params.conn,
-        fileCommands: params.fileCommands ?? [],
-        autoTitle: true,
-        mcpInjection,
-        clientCapabilities: params.clientCapabilities,
-        sessionFile
-      });
-      this.sessions.set(sessionId, session);
-      if (mcpInjection?.degraded) {
-        session.emitMcpInjectionDegraded();
-      }
-      return session;
-    } catch (error2) {
-      proc.dispose();
-      mcpInjection?.cleanup();
-      throw error2;
-    }
+    const runtime = await spawnSessionProcess({ cwd: params.cwd, piCommand: params.piCommand }, params);
+    const state = await runtime.proc.getState().catch(() => null);
+    const sessionId = piStateSessionId(state) ?? crypto.randomUUID();
+    return this.getOrCreate(sessionId, { ...params, ...runtime, sessionFile: piStateSessionFile(state) }, true);
   }
   get(sessionId) {
     const s = this.maybeGet(sessionId);
     if (!s) throw AgentError.invalidParams(`Unknown sessionId: ${sessionId}`);
     return s;
   }
-  /**
-   * Used by session/load: create a session object bound to an existing sessionId/proc
-   * if it isn't already registered.
-   */
-  getOrCreate(sessionId, params) {
+  getOrCreate(sessionId, params, isNew = false) {
     const existing = this.maybeGet(sessionId);
-    if (existing) return existing;
-    const session = new PiAcpSession({
-      sessionId,
-      cwd: params.cwd,
-      mcpServers: params.mcpServers,
-      proc: params.proc,
-      conn: params.conn,
-      fileCommands: params.fileCommands ?? [],
-      autoTitle: false,
-      mcpInjection: params.mcpInjection,
-      clientCapabilities: params.clientCapabilities,
-      sessionFile: params.sessionFile
-    });
-    this.sessions.set(sessionId, session);
-    return session;
+    if (existing?.proc === params.proc) return existing;
+    try {
+      if (existing) throw AgentError.internalError("Pi returned an already active sessionId");
+      params.conn.signal.throwIfAborted();
+      if (!params.mcpInjection?.degraded) params.mcpInjection?.signal?.throwIfAborted();
+      if (isNew && params.sessionFile) this.store.upsert({ sessionId, cwd: params.cwd, sessionFile: params.sessionFile });
+      const session = new PiAcpSession({ ...params, sessionId, autoTitle: isNew });
+      this.sessions.set(sessionId, session);
+      if (params.mcpInjection?.degraded) session.emitMcpInjectionDegraded();
+      return session;
+    } catch (error2) {
+      params.mcpInjection?.cleanup();
+      params.proc.dispose();
+      throw error2;
+    }
   }
 };
-
-// src/pi-rpc/views.ts
-function record4(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value) ? value : {};
-}
-function piStateSessionId(state) {
-  const v = record4(state).sessionId;
-  return typeof v === "string" ? v : null;
-}
-function piStateSessionFile(state) {
-  const v = record4(state).sessionFile;
-  return typeof v === "string" ? v : null;
-}
-function piStateMessageCount(state) {
-  const v = record4(state).messageCount;
-  return typeof v === "number" ? v : 0;
-}
-function piStateAutoCompactionEnabled(state) {
-  return Boolean(record4(state).autoCompactionEnabled);
-}
-function piStateDeliveryMode(state, key) {
-  return String(record4(state)[key] ?? "");
-}
-function piMessagesList(data) {
-  const messages = record4(data).messages;
-  return Array.isArray(messages) ? messages : [];
-}
-function piModelsList(data) {
-  const models = record4(data).models;
-  return Array.isArray(models) ? models : [];
-}
 
 // src/acp/core/pi-sessions.ts
 import { randomUUID as randomUUID7 } from "node:crypto";
@@ -22653,6 +22837,7 @@ async function runBuiltinCommand(cmd, ctx, onMatch) {
 
 // src/acp/core/agent.ts
 function checkInitialConfig(params) {
+  validateMcpServers(params.mcpServers);
   if (params.configOptions === void 0) return;
   if (!Array.isArray(params.configOptions)) throw AgentError.invalidParams("configOptions must be an array");
   const ids = /* @__PURE__ */ new Set();
@@ -22791,34 +22976,21 @@ var PiAcpAgent = class {
       }
       const cwd = opts?.cwd ?? stored.cwd;
       this.respawnGuard.tryAcquire(sessionId);
-      const mcpInjection = opts?.mcpServers?.length ? prepareMcpInjection(opts.mcpServers) : null;
-      let proc;
-      try {
-        proc = await PiRpcProcess.spawn({
-          cwd,
-          sessionPath: stored.sessionFile,
-          piCommand: process.env.PI_ACP_PI_COMMAND,
-          ...mcpInjection ? { mcpInjection } : {}
-        });
-      } catch (e) {
-        mcpInjection?.cleanup();
-        if (e?.name === "PiRpcSpawnError") {
-          throw AgentError.internalError({ code: e?.code }, String(e?.message ?? e));
-        }
-        throw e;
-      }
       const fileCommands = loadSlashCommands(cwd);
+      const runtime = await spawnSessionProcess({
+        cwd,
+        sessionPath: stored.sessionFile,
+        piCommand: process.env.PI_ACP_PI_COMMAND
+      }, opts);
       const session = this.sessions.getOrCreate(sessionId, {
         cwd,
         mcpServers: opts?.mcpServers ?? [],
         conn: this.conn,
-        proc,
+        ...runtime,
         fileCommands,
-        mcpInjection,
         clientCapabilities: this.clientCapabilities,
         sessionFile: stored.sessionFile
       });
-      if (mcpInjection?.degraded) session.emitMcpInjectionDegraded();
       try {
         this.lastSessionCwd = cwd;
         this.store.upsert({ sessionId, cwd, sessionFile: stored.sessionFile });
@@ -22857,6 +23029,7 @@ var PiAcpAgent = class {
     const enableSkillCommands = getEnableSkillCommands(params.cwd);
     const session = await this.sessions.create({
       cwd: params.cwd,
+      bindMcp: params.bindMcp,
       mcpServers: params.mcpServers ?? [],
       conn: this.conn,
       fileCommands,
@@ -23070,6 +23243,7 @@ var PiAcpAgent = class {
     }
     this.rejectIfKnownSubagent(params.sessionId, "session/load");
     warnAdditionalDirectories("session/load", params.additionalDirectories);
+    if (this.restoringSessions.has(params.sessionId)) throw AgentError.invalidParams("Session restoration already in progress");
     this.sessions.close(params.sessionId);
     this.lastSessionCwd = params.cwd;
     const stored = this.findStoredSession(params.sessionId);
@@ -23079,39 +23253,22 @@ var PiAcpAgent = class {
     const enableSkillCommands = getEnableSkillCommands(params.cwd);
     const session = await this.restoreSession(params.sessionId, {
       cwd: params.cwd,
-      mcpServers: params.mcpServers
+      mcpServers: params.mcpServers,
+      bindMcp: params.bindMcp
     });
-    const proc = session.proc;
-    let configuration;
     try {
-      configuration = await getSessionConfiguration(proc);
+      const { configOptions, models, modes } = await getSessionConfiguration(session.proc);
+      if (models) recordExactThinking(params.cwd, models.currentModelId, modes.availableModes.map((mode) => mode.id));
+      const fileCommands = loadSlashCommands(params.cwd);
+      this.store.upsert({ sessionId: params.sessionId, cwd: params.cwd, sessionFile: stored.sessionFile });
+      const messages = piMessagesList(await session.proc.getMessages());
+      await restoreMessagesWithSubagents(session, messages, (update) => this.conn.sessionUpdate({ sessionId: session.sessionId, update }));
+      this.advertiseCommandsAfter(session, { enableSkillCommands, fileCommands });
+      return { configOptions, models, modes, _meta: { piAcp: { startupInfo: null } } };
     } catch (err) {
-      this.sessions.close(session.sessionId);
+      if (this.sessions.maybeGet(session.sessionId) === session) this.sessions.close(session.sessionId);
       throw err;
     }
-    const { configOptions, models, modes } = configuration;
-    if (models) recordExactThinking(params.cwd, models.currentModelId, modes.availableModes.map((mode) => mode.id));
-    const fileCommands = loadSlashCommands(params.cwd);
-    this.store.upsert({
-      sessionId: params.sessionId,
-      cwd: params.cwd,
-      sessionFile: stored.sessionFile
-    });
-    const data = await proc.getMessages();
-    const messages = piMessagesList(data);
-    await restoreMessagesWithSubagents(session, messages, (update) => this.conn.sessionUpdate({ sessionId: session.sessionId, update }));
-    const response = {
-      configOptions,
-      models,
-      modes,
-      _meta: {
-        piAcp: {
-          startupInfo: null
-        }
-      }
-    };
-    this.advertiseCommandsAfter(session, { enableSkillCommands, fileCommands });
-    return response;
   }
   /** Advertise slash commands after a response so the client knows the session
    * exists (clients ignore notifications for unknown session ids), preferring
@@ -23119,6 +23276,7 @@ var PiAcpAgent = class {
   advertiseCommandsAfter(session, opts) {
     setTimeout(() => {
       void (async () => {
+        if (session.isDisposed() || this.conn.signal.aborted) return;
         await session.publishContextUsage();
         try {
           const pi = await session.proc.getCommands();
@@ -23143,7 +23301,8 @@ var PiAcpAgent = class {
             availableCommands: mergeCommands(toAvailableCommands(opts.fileCommands), builtinAvailableCommands())
           }
         });
-      })();
+      })().catch(() => {
+      });
     }, 0);
   }
   async forkSession(params) {
@@ -23157,31 +23316,15 @@ var PiAcpAgent = class {
     if (!stored) {
       throw AgentError.invalidParams(`Unknown sessionId: ${params.sessionId}`);
     }
-    const mcpInjection = params.mcpServers?.length ? prepareMcpInjection(params.mcpServers) : null;
-    let proc;
-    try {
-      proc = await PiRpcProcess.spawn({
-        cwd: params.cwd,
-        forkSessionPath: stored.sessionFile,
-        piCommand: process.env.PI_ACP_PI_COMMAND,
-        ...mcpInjection ? { mcpInjection } : {}
-      });
-    } catch (e) {
-      mcpInjection?.cleanup();
-      if (e?.name === "PiRpcSpawnError") {
-        throw AgentError.internalError({ code: e?.code }, String(e?.message ?? e));
-      }
-      throw e;
-    }
-    let state = null;
-    try {
-      state = await proc.getState();
-    } catch {
-      state = null;
-    }
+    const fileCommands = loadSlashCommands(params.cwd);
+    const { proc, mcpInjection } = await spawnSessionProcess({
+      cwd: params.cwd,
+      forkSessionPath: stored.sessionFile,
+      piCommand: process.env.PI_ACP_PI_COMMAND
+    }, params);
+    const state = await proc.getState().catch(() => null);
     const sessionId = piStateSessionId(state) ?? crypto.randomUUID();
     const sessionFile = piStateSessionFile(state);
-    const fileCommands = loadSlashCommands(params.cwd);
     const session = this.sessions.getOrCreate(sessionId, {
       cwd: params.cwd,
       mcpServers: params.mcpServers ?? [],
@@ -23192,7 +23335,6 @@ var PiAcpAgent = class {
       clientCapabilities: this.clientCapabilities,
       sessionFile
     });
-    if (mcpInjection?.degraded) session.emitMcpInjectionDegraded();
     try {
       this.lastSessionCwd = params.cwd;
       if (sessionFile) this.store.upsert({ sessionId, cwd: params.cwd, sessionFile });
@@ -23217,7 +23359,8 @@ var PiAcpAgent = class {
     const existing = this.sessions.maybeGet(params.sessionId);
     const session = await this.restoreSession(params.sessionId, {
       cwd: params.cwd,
-      mcpServers: params.mcpServers ?? []
+      mcpServers: params.mcpServers ?? [],
+      bindMcp: params.bindMcp
     });
     if (session.cwd !== params.cwd || !isDeepStrictEqual(session.mcpServers, params.mcpServers ?? [])) {
       throw AgentError.invalidParams("Close the session before resuming with a different cwd or MCP servers");
@@ -23394,6 +23537,881 @@ var PiAcpAgent = class {
   }
 };
 
+// src/acp/adapters/mcp-over-acp.ts
+import { randomUUID as randomUUID9 } from "node:crypto";
+
+// node_modules/@agentclientprotocol/sdk/dist/mcp/http.js
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createServer } from "node:http";
+
+// node_modules/@agentclientprotocol/sdk/dist/mcp/header-annotations.js
+var SCHEMA_MAPS = [
+  "properties",
+  "patternProperties",
+  "$defs",
+  "definitions",
+  "dependentSchemas",
+  "dependencies"
+];
+var SCHEMA_VALUES = [
+  "additionalItems",
+  "additionalProperties",
+  "unevaluatedItems",
+  "unevaluatedProperties",
+  "contains",
+  "contentSchema",
+  "not",
+  "if",
+  "then",
+  "else",
+  "propertyNames"
+];
+var SCHEMA_ARRAYS = ["allOf", "anyOf", "oneOf", "prefixItems"];
+function stripHeaderAnnotations(result) {
+  if (!isJsonObject(result) || !Array.isArray(result.tools))
+    return result;
+  return {
+    ...result,
+    tools: result.tools.map((tool) => isJsonObject(tool) && tool.inputSchema !== void 0 ? { ...tool, inputSchema: stripSchemaAnnotation(tool.inputSchema) } : tool)
+  };
+}
+function stripSchemaAnnotation(schema) {
+  if (!isJsonObject(schema))
+    return schema;
+  const out = { ...schema };
+  delete out["x-mcp-header"];
+  for (const key of SCHEMA_MAPS) {
+    const children = out[key];
+    if (isJsonObject(children)) {
+      out[key] = Object.fromEntries(Object.entries(children).map(([name, child]) => [
+        name,
+        stripSchemaAnnotation(child)
+      ]));
+    }
+  }
+  if (out.items !== void 0) {
+    out.items = Array.isArray(out.items) ? out.items.map(stripSchemaAnnotation) : stripSchemaAnnotation(out.items);
+  }
+  for (const key of SCHEMA_VALUES) {
+    if (out[key] !== void 0)
+      out[key] = stripSchemaAnnotation(out[key]);
+  }
+  for (const key of SCHEMA_ARRAYS) {
+    const children = out[key];
+    if (Array.isArray(children)) {
+      out[key] = children.map(stripSchemaAnnotation);
+    }
+  }
+  return out;
+}
+
+// node_modules/@agentclientprotocol/sdk/dist/transports/node-body.js
+function drainRejectedRequest(req) {
+  watchRejectedRequest(req, true);
+}
+function watchRejectedRequest(req, drain = false) {
+  if (req.destroyed || req.readableEnded) {
+    return;
+  }
+  const cleanup = () => {
+    req.off("error", onError);
+    req.off("end", cleanup);
+    req.off("close", cleanup);
+    req.off("aborted", cleanup);
+  };
+  const onError = () => {
+    cleanup();
+  };
+  req.once("error", onError);
+  req.once("end", cleanup);
+  req.once("close", cleanup);
+  req.once("aborted", cleanup);
+  if (drain) {
+    req.resume();
+  }
+}
+async function readRequestBody(req, maxRequestBodyBytes) {
+  const contentLength = requestContentLength(req);
+  if (contentLength !== void 0 && contentLength > maxRequestBodyBytes) {
+    watchRejectedRequest(req);
+    throw new RequestBodyTooLargeError(maxRequestBodyBytes);
+  }
+  const decoder = new TextDecoder();
+  return new Promise((resolve7, reject) => {
+    let body = "";
+    let receivedBytes = 0;
+    let settled = false;
+    const cleanup = () => {
+      req.off("data", onData);
+      req.off("end", onEnd);
+      req.off("error", onError);
+      req.off("aborted", onAborted);
+      req.off("close", onClose);
+    };
+    const settleRejected = (error2, cleanupNow = true) => {
+      if (settled) {
+        if (cleanupNow) {
+          cleanup();
+        }
+        return;
+      }
+      settled = true;
+      if (cleanupNow) {
+        cleanup();
+      }
+      reject(error2);
+    };
+    const onData = (chunk) => {
+      if (settled) {
+        return;
+      }
+      receivedBytes += requestBodyChunkByteLength(chunk);
+      if (receivedBytes > maxRequestBodyBytes) {
+        req.pause();
+        settleRejected(new RequestBodyTooLargeError(maxRequestBodyBytes), false);
+        return;
+      }
+      if (typeof chunk === "string") {
+        body += chunk.length === 0 ? decoder.decode(new Uint8Array(), { stream: true }) : decoder.decode();
+        body += chunk;
+        return;
+      }
+      body += decoder.decode(requestBodyChunkBytes(chunk), { stream: true });
+    };
+    const onEnd = () => {
+      cleanup();
+      if (settled) {
+        return;
+      }
+      settled = true;
+      resolve7(body + decoder.decode());
+    };
+    const onError = (error2) => {
+      settleRejected(error2);
+    };
+    const onAborted = () => {
+      settleRejected(new Error("Request aborted"));
+    };
+    const onClose = () => {
+      settleRejected(new Error("Request closed"));
+    };
+    req.once("end", onEnd);
+    req.once("error", onError);
+    req.once("aborted", onAborted);
+    req.once("close", onClose);
+    req.on("data", onData);
+  });
+}
+function requestContentLength(req) {
+  const header = req.headers["content-length"];
+  const value = Array.isArray(header) ? header[0] : header;
+  if (value === void 0) {
+    return void 0;
+  }
+  const normalized = value.trim();
+  if (!/^\d+$/.test(normalized)) {
+    return void 0;
+  }
+  const contentLength = Number(normalized);
+  return Number.isSafeInteger(contentLength) ? contentLength : Number.POSITIVE_INFINITY;
+}
+function requestBodyChunkByteLength(chunk) {
+  if (typeof chunk === "string") {
+    return Buffer.byteLength(chunk);
+  }
+  if (chunk instanceof Uint8Array) {
+    return chunk.byteLength;
+  }
+  return Buffer.byteLength(String(chunk));
+}
+function requestBodyChunkBytes(chunk) {
+  if (chunk instanceof Uint8Array) {
+    return chunk;
+  }
+  return Buffer.from(String(chunk));
+}
+var RequestBodyTooLargeError = class extends Error {
+  constructor(maxRequestBodyBytes) {
+    super(`Request body exceeds ${maxRequestBodyBytes} bytes`);
+  }
+};
+
+// node_modules/@agentclientprotocol/sdk/dist/mcp/http.js
+var MCP_META_SUBSCRIPTION_ID = "io.modelcontextprotocol/subscriptionId";
+var HMAC_CONTEXT = "mcp-over-acp-http-adapter/server/v1\0";
+var SSE_KEEPALIVE_MS = 15e3;
+var BridgeErrorCode = {
+  /** The bridge or the provider has reached a limit. */
+  resourceLimitExceeded: -33e3,
+  /** The provider has no registration for the server ID. */
+  serverUnavailable: -33001,
+  /** The request failed for any other reason. */
+  requestFailed: -33002
+};
+var McpOverAcpHttpBridge = class {
+  caller;
+  listeners = /* @__PURE__ */ new WeakMap();
+  /** The one object this bridge uses to stand for each connection. */
+  connections = /* @__PURE__ */ new WeakMap();
+  maxActiveRequests;
+  maxRequestBodyBytes;
+  maxBufferedResponseBytes;
+  attribution;
+  constructor(caller, options = {}) {
+    this.caller = caller;
+    this.maxActiveRequests = positiveInteger("maxActiveRequests", options.maxActiveRequests ?? 64);
+    this.maxRequestBodyBytes = positiveInteger("maxRequestBodyBytes", options.maxRequestBodyBytes ?? 1024 * 1024);
+    this.maxBufferedResponseBytes = positiveInteger("maxBufferedResponseBytes", options.maxBufferedResponseBytes ?? 1024 * 1024);
+    this.attribution = options.attribution;
+  }
+  /**
+   * Returns the object that stands for the ACP connection behind `context`
+   * in this bridge: the `connection` that
+   * {@link McpOverAcpHttpBridgeOptions.attribution} gets for an HTTP request
+   * forwarded on it.
+   *
+   * Every context of one connection gives the same object, including the
+   * `client` of each request handler, which is a new object per request. Use
+   * it to key what the host knows about a connection, then look that up by
+   * `request.connection`. It holds no request state, and SDK helpers that
+   * take a context accept it.
+   */
+  connection(context) {
+    return this.connectionFor(connectionOf(context));
+  }
+  connectionFor(cx) {
+    let connection = this.connections.get(cx);
+    if (!connection) {
+      connection = Object.freeze({ [connectionContextOf]: () => cx });
+      this.connections.set(cx, connection);
+    }
+    return connection;
+  }
+  /**
+   * Returns an HTTP declaration that serves `server` over the connection
+   * behind `context`, preserving its name and metadata.
+   */
+  async toHttp(context, server2) {
+    const listener = await this.listener(connectionOf(context));
+    const token = mac(listener.secret, server2.serverId).toString("base64url");
+    return {
+      type: "http",
+      name: server2.name,
+      url: `http://127.0.0.1:${listener.port}/${serverRoute(server2.serverId)}`,
+      headers: [{ name: "Authorization", value: `Bearer ${token}` }],
+      ...server2._meta === void 0 ? {} : { _meta: server2._meta }
+    };
+  }
+  /**
+   * Replaces every `"type": "acp"` entry of a session's `mcpServers` with an
+   * HTTP declaration, leaving other entries unchanged.
+   */
+  async adaptServers(context, servers) {
+    return Promise.all(servers.map((server2) => isMcpServerAcp(server2) ? this.toHttp(context, server2) : server2));
+  }
+  listener(cx) {
+    if (cx.signal.aborted) {
+      return Promise.reject(new Error("ACP connection is closed"));
+    }
+    let listener = this.listeners.get(cx);
+    if (!listener) {
+      listener = this.startListener(cx);
+      this.listeners.set(cx, listener);
+      listener.catch(() => this.listeners.delete(cx));
+    }
+    return listener;
+  }
+  async startListener(cx) {
+    const context = this.connectionFor(cx);
+    const state = {
+      server: createServer(),
+      port: 0,
+      secret: randomBytes(32),
+      active: 0
+    };
+    state.server.on("request", (req, res) => {
+      void this.handle(state, context, req, res).catch((error2) => {
+        console.error("MCP-over-ACP HTTP bridge failed", error2);
+        if (!res.headersSent) {
+          sendJsonRpcError(res, 500, null, BridgeErrorCode.requestFailed, "MCP bridge failure");
+        } else {
+          res.destroy();
+        }
+      });
+    });
+    await new Promise((resolve7, reject) => {
+      state.server.once("error", reject);
+      state.server.listen(0, "127.0.0.1", () => {
+        state.server.off("error", reject);
+        resolve7();
+      });
+    });
+    state.server.on("error", (error2) => {
+      console.error("MCP-over-ACP HTTP listener error", error2);
+    });
+    state.port = state.server.address().port;
+    const close = () => {
+      this.listeners.delete(cx);
+      state.server.close();
+      state.server.closeAllConnections();
+    };
+    if (cx.signal.aborted)
+      close();
+    else
+      cx.signal.addEventListener("abort", close, { once: true });
+    return state;
+  }
+  async handle(listener, context, req, res) {
+    const checked = this.checkTransport(listener, req);
+    if (!checked.ok) {
+      drainRejectedRequest(req);
+      sendJsonRpcError(res, checked.status, null, checked.code, checked.message, checked.headers);
+      return;
+    }
+    const { serverId } = checked;
+    if (listener.active >= this.maxActiveRequests) {
+      drainRejectedRequest(req);
+      sendJsonRpcError(res, 429, null, BridgeErrorCode.resourceLimitExceeded, "Too many outstanding MCP responses");
+      return;
+    }
+    listener.active += 1;
+    res.once("close", () => {
+      listener.active -= 1;
+    });
+    let body;
+    try {
+      body = await readRequestBody(req, this.maxRequestBodyBytes);
+    } catch (error2) {
+      if (error2 instanceof RequestBodyTooLargeError) {
+        sendJsonRpcError(res, 413, null, BridgeErrorCode.resourceLimitExceeded, "Request body too large");
+        drainRejectedRequest(req);
+      } else {
+        res.destroy();
+      }
+      return;
+    }
+    const request = parseRequest(body, req);
+    if ("status" in request) {
+      sendJsonRpcError(res, request.status, request.id, request.code, request.message, void 0, request.data);
+      return;
+    }
+    await this.forward(context, serverId, request, res);
+  }
+  /** Checks everything that must precede reading the body. */
+  checkTransport(listener, req) {
+    for (const name of [
+      "origin",
+      "authorization",
+      "mcp-protocol-version",
+      "mcp-method",
+      "mcp-name"
+    ]) {
+      if (headerCount(req, name) > 1) {
+        return {
+          ok: false,
+          status: 400,
+          code: -32020,
+          message: "HeaderMismatch: duplicate routing or authentication header"
+        };
+      }
+    }
+    if (!validOrigin(req)) {
+      return {
+        ok: false,
+        status: 403,
+        code: -32600,
+        message: "Invalid Origin"
+      };
+    }
+    const route = new URL(req.url ?? "/", "http://127.0.0.1").pathname.slice(1);
+    const serverId = parseServerRoute(route);
+    if (serverId === void 0) {
+      return {
+        ok: false,
+        status: 404,
+        code: -32601,
+        message: "Unknown MCP route"
+      };
+    }
+    if (!authorized(req.headers.authorization, listener.secret, serverId)) {
+      return {
+        ok: false,
+        status: 401,
+        code: -32600,
+        message: "Unauthorized",
+        headers: { "www-authenticate": "Bearer" }
+      };
+    }
+    if (req.method !== "POST") {
+      return {
+        ok: false,
+        status: 405,
+        code: -32600,
+        message: "Only POST is supported",
+        headers: { allow: "POST" }
+      };
+    }
+    if (!acceptsJsonAndSse(req.headers.accept)) {
+      return {
+        ok: false,
+        status: 406,
+        code: -32600,
+        message: "Accept must include application/json and text/event-stream"
+      };
+    }
+    const mediaType = req.headers["content-type"]?.split(";")[0]?.trim();
+    if (mediaType?.toLowerCase() !== "application/json") {
+      return {
+        ok: false,
+        status: 415,
+        code: -32600,
+        message: "Expected application/json"
+      };
+    }
+    return { ok: true, serverId };
+  }
+  /**
+   * Asks the host which session and tool call `request` belongs to. Without a
+   * resolver, or for a request it does not match, the result is empty and the
+   * request is forwarded without attribution.
+   *
+   * Returns `undefined` when `signal` aborted before the resolver settled:
+   * the request was abandoned, and must not be forwarded.
+   */
+  async resolveAttribution(connection, serverId, request, signal) {
+    const resolver = this.attribution;
+    if (!resolver)
+      return {};
+    let stopWaiting;
+    const abandoned = new Promise((resolve7) => {
+      stopWaiting = () => resolve7(void 0);
+      signal.addEventListener("abort", stopWaiting, { once: true });
+    });
+    let attribution;
+    try {
+      attribution = await Promise.race([
+        // `async` so that a resolver that throws synchronously rejects here.
+        // The race also handles a rejection that comes after the abort.
+        (async () => resolver({
+          connection,
+          serverId,
+          method: request.method,
+          params: request.params,
+          signal
+        }))(),
+        abandoned
+      ]);
+    } catch (error2) {
+      if (signal.aborted)
+        return void 0;
+      throw error2;
+    } finally {
+      signal.removeEventListener("abort", stopWaiting);
+    }
+    if (signal.aborted)
+      return void 0;
+    if (attribution === void 0)
+      return {};
+    const { sessionId, toolCallId } = attribution;
+    if (typeof sessionId !== "string" || toolCallId !== void 0 && typeof toolCallId !== "string") {
+      throw new TypeError("The attribution resolver must return undefined or an object with a string sessionId and an optional string toolCallId");
+    }
+    return toolCallId === void 0 ? { sessionId } : { sessionId, toolCallId };
+  }
+  async forward(context, serverId, request, res) {
+    const requestId = generateId("mcp-http");
+    const abandon = new AbortController();
+    res.once("close", () => {
+      if (!res.writableFinished)
+        abandon.abort();
+    });
+    let stream2;
+    const overflow = () => {
+      abandon.abort();
+      stream2?.end(jsonRpcError(request.id, BridgeErrorCode.resourceLimitExceeded, "MCP notification buffer overflow"));
+    };
+    const onNotification = (notification) => {
+      if (abandon.signal.aborted)
+        return;
+      stream2 ??= new SseStream(res);
+      const params = notification.params ? rewriteSubscriptionId(notification.params, requestId, request.id) : notification.params;
+      stream2.write({
+        jsonrpc: "2.0",
+        method: notification.method,
+        ...params === void 0 ? {} : { params }
+      });
+      if (res.writableLength > this.maxBufferedResponseBytes)
+        overflow();
+    };
+    const attribution = await this.resolveAttribution(context, serverId, request, abandon.signal);
+    if (!attribution)
+      return;
+    let terminal;
+    try {
+      const outcome = await this.caller.request(context, serverId, request.method, request.params, { requestId, signal: abandon.signal, onNotification, ...attribution });
+      terminal = projectOutcome(outcome, request, requestId);
+    } catch (error2) {
+      terminal = projectBindingError(error2, request.id);
+    }
+    if (abandon.signal.aborted)
+      return;
+    if (stream2) {
+      stream2.end(terminal);
+    } else {
+      const body = JSON.stringify(terminal);
+      res.writeHead(terminalStatus(terminal), {
+        "content-type": "application/json",
+        "content-length": Buffer.byteLength(body)
+      });
+      res.end(body);
+    }
+  }
+};
+function parseRequest(body, req) {
+  let value;
+  try {
+    value = JSON.parse(body);
+  } catch {
+    return { status: 400, id: null, code: -32700, message: "Parse error" };
+  }
+  const object2 = isJsonObject(value) ? value : void 0;
+  const rawId = object2?.id;
+  const id = validRequestId(rawId) ? rawId : null;
+  const reject = (code, message, status = 400, data) => ({ status, id, code, message, data });
+  if (!object2 || object2.jsonrpc !== "2.0" || Object.hasOwn(object2, "result") || Object.hasOwn(object2, "error") || id === null) {
+    return reject(-32600, "Expected one JSON-RPC request; batches, notifications and client responses are unsupported");
+  }
+  const method = object2.method;
+  if (typeof method !== "string")
+    return reject(-32600, "Missing method");
+  if (object2.params !== void 0 && !isJsonObject(object2.params)) {
+    return reject(-32602, "Parameters must be an object");
+  }
+  const params = object2.params;
+  const meta = isJsonObject(params?._meta) ? params._meta : void 0;
+  const metadataVersion = meta?.[MCP_META_PROTOCOL_VERSION];
+  if (typeof metadataVersion !== "string") {
+    return reject(-32602, `params._meta must contain ${MCP_META_PROTOCOL_VERSION} as a string`);
+  }
+  const version2 = singleHeader(req, "mcp-protocol-version");
+  if (version2 !== metadataVersion) {
+    return reject(-32020, "HeaderMismatch: MCP-Protocol-Version does not match params._meta");
+  }
+  if (version2 !== MCP_PROTOCOL_VERSION) {
+    return reject(-32022, "Unsupported protocol version", 400, {
+      supported: [MCP_PROTOCOL_VERSION],
+      requested: version2
+    });
+  }
+  if (!isJsonObject(meta?.[MCP_META_CLIENT_CAPABILITIES])) {
+    return reject(-32602, `params._meta must contain ${MCP_META_CLIENT_CAPABILITIES} as an object`);
+  }
+  if (singleHeader(req, "mcp-method") !== method) {
+    return reject(-32020, "HeaderMismatch: Mcp-Method does not match method");
+  }
+  if (method === "tools/call" || method === "prompts/get" || method === "resources/read") {
+    const name = method === "resources/read" ? params?.uri : params?.name;
+    if (typeof name !== "string") {
+      return reject(-32602, "Missing params.name or params.uri");
+    }
+    if (!matchesMirror(singleHeader(req, "mcp-name"), name)) {
+      return reject(-32020, "HeaderMismatch: Mcp-Name does not match request");
+    }
+  }
+  if (Object.keys(req.headers).some((key) => key.startsWith("mcp-param-"))) {
+    return reject(-32020, "HeaderMismatch: Mcp-Param headers are not supported by this adapter");
+  }
+  if (method === "initialize" || method.startsWith("notifications/")) {
+    return reject(-32601, "Method not found", 404);
+  }
+  return { id, method, params };
+}
+function projectOutcome(outcome, request, requestId) {
+  if ("error" in outcome) {
+    return { jsonrpc: "2.0", id: request.id, error: outcome.error };
+  }
+  let result = outcome.result;
+  if (request.method === "tools/list")
+    result = stripHeaderAnnotations(result);
+  if (isJsonObject(result)) {
+    result = rewriteSubscriptionId(result, requestId, request.id);
+  }
+  return { jsonrpc: "2.0", id: request.id, result };
+}
+function projectBindingError(error2, id) {
+  if (error2 instanceof RequestError && error2.code === McpBindingErrorCode.invalidParams) {
+    const reason = refusalReason(error2);
+    return jsonRpcError(id, BridgeErrorCode.requestFailed, "The MCP server refused this request before running it. " + (reason === "" ? "" : `Reason: ${reason}. `) + "Changing the tool arguments will not help.");
+  }
+  if (!(error2 instanceof RequestError)) {
+    return jsonRpcError(id, BridgeErrorCode.requestFailed, "MCP binding failure");
+  }
+  let code;
+  switch (error2.code) {
+    case McpBindingErrorCode.overloaded:
+      code = BridgeErrorCode.resourceLimitExceeded;
+      break;
+    case McpBindingErrorCode.resourceNotFound:
+      code = BridgeErrorCode.serverUnavailable;
+      break;
+    case McpBindingErrorCode.requestCancelled:
+      code = McpBindingErrorCode.requestCancelled;
+      break;
+    default:
+      code = BridgeErrorCode.requestFailed;
+  }
+  return jsonRpcError(id, code, error2.message);
+}
+function refusalReason(error2) {
+  const stated = typeof error2.data === "string" && error2.data.trim() !== "" ? error2.data : error2.message.trim() === "Invalid params" ? "" : error2.message.replace(/^\s*Invalid params: /, "");
+  return stated.trim().replace(/\.$/, "");
+}
+function terminalStatus(terminal) {
+  const code = isJsonObject(terminal) ? terminal.error?.code : void 0;
+  switch (code) {
+    case -32020:
+    case -32021:
+    case -32022:
+    case -32602:
+      return 400;
+    case -32601:
+      return 404;
+    default:
+      return 200;
+  }
+}
+function rewriteSubscriptionId(payload, requestId, httpId) {
+  const meta = payload._meta;
+  if (!isJsonObject(meta) || meta[MCP_META_SUBSCRIPTION_ID] !== requestId) {
+    return payload;
+  }
+  return { ...payload, _meta: { ...meta, [MCP_META_SUBSCRIPTION_ID]: httpId } };
+}
+var SseStream = class {
+  res;
+  keepalive;
+  constructor(res) {
+    this.res = res;
+    res.writeHead(200, {
+      "content-type": "text/event-stream",
+      "cache-control": "no-cache",
+      "x-accel-buffering": "no"
+    });
+    this.keepalive = setInterval(() => res.write(": keepalive\n\n"), SSE_KEEPALIVE_MS);
+    res.once("close", () => clearInterval(this.keepalive));
+  }
+  write(message) {
+    if (this.res.writableEnded)
+      return;
+    this.res.write(`event: message
+data: ${JSON.stringify(message)}
+
+`);
+  }
+  end(message) {
+    this.write(message);
+    clearInterval(this.keepalive);
+    if (!this.res.writableEnded)
+      this.res.end();
+  }
+};
+function jsonRpcError(id, code, message, data) {
+  return {
+    jsonrpc: "2.0",
+    ...id === null ? {} : { id },
+    error: { code, message, ...data === void 0 ? {} : { data } }
+  };
+}
+function sendJsonRpcError(res, status, id, code, message, headers = {}, data) {
+  const body = JSON.stringify(jsonRpcError(id, code, message, data));
+  res.writeHead(status, {
+    ...headers,
+    "content-type": "application/json",
+    "content-length": Buffer.byteLength(body)
+  });
+  res.end(body);
+}
+function serverRoute(serverId) {
+  return `mcp-${Buffer.from(serverId, "utf8").toString("base64url")}`;
+}
+function parseServerRoute(route) {
+  if (route.length > 4096 || !route.startsWith("mcp-"))
+    return void 0;
+  const serverId = Buffer.from(route.slice(4), "base64url").toString("utf8");
+  return serverRoute(serverId) === route ? serverId : void 0;
+}
+function mac(secret, serverId) {
+  return createHmac("sha256", secret).update(HMAC_CONTEXT).update(serverId, "utf8").digest();
+}
+function authorized(header, secret, serverId) {
+  const [scheme, token, ...rest] = header?.split(" ") ?? [];
+  if (scheme?.toLowerCase() !== "bearer" || !token || rest.length > 0) {
+    return false;
+  }
+  const supplied = Buffer.from(token, "base64url");
+  if (supplied.toString("base64url") !== token)
+    return false;
+  const expected = mac(secret, serverId);
+  return supplied.length === expected.length && timingSafeEqual(supplied, expected);
+}
+function headerCount(req, name) {
+  let count = 0;
+  for (let i = 0; i < req.rawHeaders.length; i += 2) {
+    if (req.rawHeaders[i].toLowerCase() === name)
+      count += 1;
+  }
+  return count;
+}
+function singleHeader(req, name) {
+  const value = req.headers[name];
+  return typeof value === "string" ? value : void 0;
+}
+function validOrigin(req) {
+  const origin = req.headers.origin;
+  if (origin === void 0)
+    return true;
+  const host = req.headers.host;
+  return host !== void 0 && /^127\.0\.0\.1:\d{1,5}$/.test(host) && origin === `http://${host}`;
+}
+function positiveQuality(value) {
+  const match = /^([01])(?:\.(\d{0,3}))?$/.exec(value);
+  if (!match)
+    return void 0;
+  const fraction = match[2] ?? "";
+  if (match[1] === "1")
+    return /^0*$/.test(fraction) ? true : void 0;
+  return /[1-9]/.test(fraction);
+}
+function acceptsJsonAndSse(accept) {
+  let json = false;
+  let sse = false;
+  for (const item of (accept ?? "").split(",")) {
+    const [media = "", ...parameters] = item.split(";");
+    let quality;
+    for (const parameter of parameters) {
+      const [key, value] = parameter.split("=", 2);
+      if (key?.trim().toLowerCase() !== "q")
+        continue;
+      const positive = positiveQuality(value?.trim() ?? "");
+      if (positive === void 0 || quality !== void 0)
+        return false;
+      quality = positive;
+    }
+    if (quality === false)
+      continue;
+    const type = media.trim().toLowerCase();
+    json ||= type === "application/json";
+    sse ||= type === "text/event-stream";
+  }
+  return json && sse;
+}
+function matchesMirror(header, body) {
+  if (header === void 0)
+    return false;
+  const sentinel = /^=\?base64\?(.*)\?=$/.exec(header);
+  if (!sentinel)
+    return header === body;
+  const encoded = sentinel[1];
+  const decoded = Buffer.from(encoded, "base64");
+  return decoded.toString("base64") === encoded && decoded.equals(Buffer.from(body, "utf8"));
+}
+function validRequestId(id) {
+  return typeof id === "string" || Number.isSafeInteger(id);
+}
+function positiveInteger(name, value) {
+  if (!Number.isSafeInteger(value) || value < 1) {
+    throw new RangeError(`${name} must be a positive safe integer`);
+  }
+  return value;
+}
+
+// src/acp/adapters/mcp-over-acp.ts
+var SessionMcp = class extends McpOverAcpCaller {
+  bridge = new McpOverAcpHttpBridge(this);
+  routes = /* @__PURE__ */ new Map();
+  pending = /* @__PURE__ */ new Map();
+  connection;
+  constructor(connection) {
+    super();
+    this.connection = connection;
+  }
+  binder({ requestId, method, params, signal: setupSignal }) {
+    const existingId = method === "session/load" || method === "session/resume" ? params.sessionId : void 0;
+    return async (servers) => {
+      const { client } = this.connection;
+      const signal = AbortSignal.any([this.connection.signal, setupSignal]);
+      signal.throwIfAborted();
+      if (this.pending.has(requestId)) throw RequestError.invalidParams("Duplicate MCP setup request");
+      const controller = new AbortController();
+      const scope = { signal: controller.signal };
+      const endpoints = /* @__PURE__ */ new Map();
+      const ids = [];
+      const revoke = () => {
+        if (controller.signal.aborted) return;
+        signal.removeEventListener("abort", revoke);
+        if (this.pending.get(requestId) === confirm) this.pending.delete(requestId);
+        for (const id of ids) this.routes.delete(id);
+        controller.abort();
+      };
+      const confirm = (result) => {
+        const id = existingId ?? (result && typeof result === "object" && "sessionId" in result ? result.sessionId : void 0);
+        if (result == null || typeof id !== "string" || !id) return revoke();
+        scope.sessionId = id;
+      };
+      this.pending.set(requestId, confirm);
+      signal.addEventListener("abort", revoke, { once: true });
+      try {
+        for (const { name, serverId } of servers) {
+          const id = randomUUID9();
+          const endpoint = await this.bridge.toHttp(client, { type: "acp", name, serverId: id });
+          scope.signal.throwIfAborted();
+          ids.push(id);
+          this.routes.set(id, { serverId, scope });
+          endpoints.set(name, endpoint);
+        }
+        return { endpoints, signal: scope.signal, revoke };
+      } catch (error2) {
+        revoke();
+        throw error2;
+      }
+    };
+  }
+  /** Returning from a handler is too early: wait for the actual setup response write. */
+  sent(id, result) {
+    const confirm = this.pending.get(id);
+    this.pending.delete(id);
+    confirm?.(result);
+  }
+  async request(context, id, method, params, options = {}) {
+    const route = this.routes.get(id);
+    if (!route) throw new RequestError(-32002, "MCP binding closed");
+    const { scope, serverId } = route;
+    if (!scope.sessionId && method !== "server/discover" && method !== "tools/list") {
+      throw new RequestError(-32602, "MCP session not active");
+    }
+    const signal = options.signal ? AbortSignal.any([scope.signal, options.signal]) : scope.signal;
+    signal.throwIfAborted();
+    let abort;
+    const cancelled = new Promise((_, reject) => {
+      abort = () => reject(RequestError.requestCancelled());
+      signal.addEventListener("abort", abort, { once: true });
+    });
+    try {
+      const response = super.request(context, serverId, method, params, {
+        ...options,
+        signal,
+        sessionId: scope.sessionId,
+        onNotification: (notification) => {
+          if (!signal.aborted) options.onNotification?.(notification);
+        }
+      });
+      return await Promise.race([response, cancelled]);
+    } finally {
+      signal.removeEventListener("abort", abort);
+    }
+  }
+};
+
 // src/acp/adapters/request.ts
 async function wireRequest(request) {
   try {
@@ -23516,16 +24534,18 @@ function createV1AcpClient(client, signal, resolveSessionId) {
     createElicitation: (params) => client.request(methods.client.elicitation.create, { ...params, sessionId: resolveSessionId(params.sessionId) })
   };
 }
-function sessionRequest(params) {
-  const { configOptions, ...rest } = params;
-  return rest;
+function sessionRequest(ctx, mcp) {
+  const { configOptions, ...rest } = ctx.params;
+  return { ...rest, bindMcp: mcp.binder(ctx) };
 }
 function buildV1App(onAgent) {
   let agent3;
+  let mcp;
   return agent().onConnect((context) => {
     agent3 = new PiAcpAgent(createV1AcpClient(context.client, context.signal, (sessionId) => agent3?.rootSessionIdFor(sessionId) ?? sessionId));
-    onAgent(agent3);
-  }).onRequest(methods.agent.initialize, async (ctx) => {
+    mcp = new SessionMcp(context);
+    onAgent(agent3, mcp);
+  }).onNotification(methods.agent.mcp.message, (ctx) => mcp.handleNotification(ctx)).onRequest(methods.agent.initialize, async (ctx) => {
     const capabilities2 = ctx.params.clientCapabilities ?? {};
     const agentInfo = await wireRequest(agent3.initialize(capabilities2));
     const authStatus = { kind: "api_key", label: "pi", detail: "provider credentials managed by pi" };
@@ -23537,7 +24557,7 @@ function buildV1App(onAgent) {
       }),
       agentCapabilities: {
         loadSession: true,
-        mcpCapabilities: { http: true, sse: false },
+        mcpCapabilities: { http: true, sse: false, acp: true },
         promptCapabilities: {
           image: true,
           audio: false,
@@ -23552,14 +24572,14 @@ function buildV1App(onAgent) {
       });
     }, 0);
     return response;
-  }).onRequest(methods.agent.authenticate, () => ({})).onRequest(methods.agent.providers.list, () => ({ providers: [] })).onRequest(methods.agent.session.new, async (ctx) => sessionResponse(await wireRequest(agent3.newSession(sessionRequest(ctx.params))))).onRequest(methods.agent.session.load, async (ctx) => sessionResponse(await wireRequest(agent3.loadSession(sessionRequest(ctx.params))))).onRequest(methods.agent.session.resume, async (ctx) => sessionResponse(await wireRequest(agent3.resumeSession(sessionRequest(ctx.params))))).onRequest(methods.agent.session.close, (ctx) => wireRequest(agent3.closeSession(ctx.params))).onRequest(methods.agent.session.list, (ctx) => wireRequest(agent3.listSessions(ctx.params))).onRequest(methods.agent.session.delete, (ctx) => wireRequest(agent3.deleteSession(ctx.params))).onRequest(methods.agent.session.fork, async (ctx) => sessionResponse(await wireRequest(agent3.forkSession(sessionRequest(ctx.params))))).onRequest(methods.agent.session.setMode, (ctx) => wireRequest(agent3.setSessionMode(ctx.params))).onRequest(methods.agent.session.setConfigOption, async (ctx) => {
+  }).onRequest(methods.agent.authenticate, () => ({})).onRequest(methods.agent.providers.list, () => ({ providers: [] })).onRequest(methods.agent.session.new, async (ctx) => sessionResponse(await wireRequest(agent3.newSession(sessionRequest(ctx, mcp))))).onRequest(methods.agent.session.load, async (ctx) => sessionResponse(await wireRequest(agent3.loadSession(sessionRequest(ctx, mcp))))).onRequest(methods.agent.session.resume, async (ctx) => sessionResponse(await wireRequest(agent3.resumeSession(sessionRequest(ctx, mcp))))).onRequest(methods.agent.session.close, (ctx) => wireRequest(agent3.closeSession(ctx.params))).onRequest(methods.agent.session.list, (ctx) => wireRequest(agent3.listSessions(ctx.params))).onRequest(methods.agent.session.delete, (ctx) => wireRequest(agent3.deleteSession(ctx.params))).onRequest(methods.agent.session.fork, async (ctx) => sessionResponse(await wireRequest(agent3.forkSession(sessionRequest(ctx, mcp))))).onRequest(methods.agent.session.setMode, (ctx) => wireRequest(agent3.setSessionMode(ctx.params))).onRequest(methods.agent.session.setConfigOption, async (ctx) => {
     const response = await wireRequest(agent3.setSessionConfigOption(ctx.params));
     return { ...response, configOptions: response.configOptions.map(configOption) };
   }).onRequest(methods.agent.session.prompt, async (ctx) => promptResponse(await wireRequest(agent3.prompt(ctx.params, ctx.signal)))).onNotification(methods.agent.session.cancel, (ctx) => agent3.cancel(ctx.params));
 }
 
 // src/acp/adapters/v2/wire.ts
-import { randomUUID as randomUUID9 } from "node:crypto";
+import { randomUUID as randomUUID10 } from "node:crypto";
 import { isAbsolute as isAbsolute6 } from "node:path";
 function capabilities() {
   return {
@@ -23568,7 +24588,7 @@ function capabilities() {
         image: {},
         ...process.env.PI_ACP_ENABLE_EMBEDDED_CONTEXT === "true" ? { embeddedContext: {} } : {}
       },
-      mcp: { stdio: {}, http: {} },
+      mcp: { stdio: {}, http: {}, acp: {} },
       delete: {},
       fork: {},
       status: {},
@@ -23596,6 +24616,7 @@ function sessionRequest2(params) {
         const { type, ...rest } = server2;
         return { ...rest, args: server2.args ?? [], env: server2.env ?? [] };
       }
+      if (McpServer.isAcp(server2)) return server2;
       if (McpServer.isHttp(server2)) return { ...server2, headers: server2.headers ?? [] };
       throw RequestError.invalidParams("Unsupported MCP transport");
     }),
@@ -23678,7 +24699,7 @@ function tagged2(event) {
   const { type, ...rest } = event;
   return { ...rest, sessionUpdate: event.type };
 }
-function translateUpdate2(rawEvent, nextMessageId = randomUUID9) {
+function translateUpdate2(rawEvent, nextMessageId = randomUUID10) {
   const { targetSessionId: _targetSessionId, ...event } = rawEvent;
   switch (event.type) {
     case "plan": {
@@ -23808,22 +24829,24 @@ function createV2AcpClient(client, signal) {
 }
 function buildV2App(onAgent) {
   let agent3;
-  return agent2().onConnect(({ client, signal }) => {
-    agent3 = new PiAcpAgent(createV2AcpClient(client, signal));
-    onAgent(agent3);
-  }).onRequest(methods2.agent.initialize, async (ctx) => ({
+  let mcp;
+  return agent2().onConnect((context) => {
+    agent3 = new PiAcpAgent(createV2AcpClient(context.client, context.signal));
+    mcp = new SessionMcp(context);
+    onAgent(agent3, mcp);
+  }).onNotification(methods2.agent.mcp.message, (ctx) => mcp.handleNotification(ctx)).onRequest(methods2.agent.initialize, async (ctx) => ({
     protocolVersion: PROTOCOL_VERSION2,
     info: await wireRequest(agent3.initialize(clientCapabilities(ctx.params.capabilities))),
     capabilities: capabilities()
   })).onRequest(methods2.agent.session.new, async (ctx) => {
-    const { sessionId, configOptions } = await wireRequest(agent3.newSession(sessionRequest2(ctx.params)));
+    const { sessionId, configOptions } = await wireRequest(agent3.newSession({ ...sessionRequest2(ctx.params), bindMcp: mcp.binder(ctx) }));
     return { sessionId, configOptions };
   }).onRequest(methods2.agent.session.list, (ctx) => wireRequest(agent3.listSessions(ctx.params))).onRequest(methods2.agent.session.delete, (ctx) => wireRequest(agent3.deleteSession(ctx.params))).onRequest(methods2.agent.session.fork, async (ctx) => {
     if (ctx.params.cursorId != null) throw RequestError.invalidParams("Fork cursors are not supported");
-    const { sessionId, configOptions } = await wireRequest(agent3.forkSession({ ...sessionRequest2(ctx.params), sessionId: ctx.params.sessionId }));
+    const { sessionId, configOptions } = await wireRequest(agent3.forkSession({ ...sessionRequest2(ctx.params), bindMcp: mcp.binder(ctx), sessionId: ctx.params.sessionId }));
     return { sessionId, configOptions };
   }).onRequest(methods2.agent.session.resume, async (ctx) => {
-    const { configOptions } = await wireRequest(agent3.resumeSession({ ...sessionRequest2(ctx.params), sessionId: ctx.params.sessionId, replayFrom: ctx.params.replayFrom }));
+    const { configOptions } = await wireRequest(agent3.resumeSession({ ...sessionRequest2(ctx.params), bindMcp: mcp.binder(ctx), sessionId: ctx.params.sessionId, replayFrom: ctx.params.replayFrom }));
     return { configOptions };
   }).onRequest(methods2.agent.session.close, (ctx) => wireRequest(agent3.closeSession(ctx.params))).onRequest(methods2.agent.session.options, (ctx) => wireRequest(agent3.sessionOptions(ctx.params, ctx.signal))).onRequest(methods2.agent.session.status, async (ctx) => {
     const { state, ...result } = await wireRequest(agent3.sessionStatus(ctx.params));
@@ -23837,15 +24860,35 @@ function buildV2App(onAgent) {
 // src/acp/connection.ts
 function connectPiAgent(stream2) {
   let active;
-  const attach = (agent3) => {
+  let mcp;
+  const attach = (agent3, sessionMcp) => {
     active?.dispose();
     active = agent3;
+    mcp = sessionMcp;
   };
   const dispose = () => {
+    mcp?.connection.close();
+    mcp = void 0;
     active?.dispose();
     active = void 0;
   };
-  const connection = agentProtocolRouter().withV1(buildV1App(attach)).withV2(buildV2App(attach)).connect(stream2);
+  const writable = new WritableStream({
+    async write(message) {
+      const output2 = stream2.writable.getWriter();
+      try {
+        await output2.write(message);
+      } catch (error2) {
+        dispose();
+        throw error2;
+      } finally {
+        output2.releaseLock();
+      }
+      if (!("method" in message)) mcp?.sent(message.id, "result" in message ? message.result : void 0);
+    },
+    close: () => stream2.writable.close(),
+    abort: (reason) => stream2.writable.abort(reason)
+  });
+  const connection = agentProtocolRouter().withV1(buildV1App(attach)).withV2(buildV2App(attach)).connect({ readable: stream2.readable, writable });
   void connection.closed.then(dispose);
   return { dispose };
 }
@@ -23853,16 +24896,8 @@ function connectPiAgent(stream2) {
 // src/acp/main.ts
 var input = new WritableStream({
   write(chunk) {
-    return new Promise((resolve7) => {
-      if (process.stdout.destroyed || !process.stdout.writable) return resolve7();
-      try {
-        process.stdout.write(chunk, (err) => {
-          void err;
-          resolve7();
-        });
-      } catch {
-        resolve7();
-      }
+    return new Promise((resolve7, reject) => {
+      process.stdout.write(chunk, (err) => err ? reject(err) : resolve7());
     });
   }
 });

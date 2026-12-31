@@ -1,6 +1,6 @@
 # ACP server
 
-Install the `pi-tachikoma` package in Pi, then configure the editor to launch:
+Install the `pi-tachikoma` package in Pi 1.8.0 or newer (tested with 1.12.0), then configure the editor to launch:
 
 ```json
 { "command": "pi", "args": ["--mode", "rpc", "--acp"] }
@@ -18,6 +18,18 @@ Use an absolute path if the editor cannot find Pi. Replace old `tachikoma-acp` o
 - `PI_ACP_MCP_STRICT=1` (or `true`): fail session startup when client MCP injection cannot be verified, instead of warning and skipping those servers.
 
 Each live ACP session gets its own `pi --mode rpc` process. Pi credentials and extensions remain managed by Pi. ACP subprocesses do not inherit Herdr terminal markers or the parent process's MCP descriptor. The server does not provide interactive login over stdio; use Pi in a terminal to configure credentials.
+
+## Client-provided MCP servers
+
+Both ACP versions support stdio, HTTP and MCP-over-ACP. To provide a server over the existing ACP connection, handle `mcp/message` on the client and include its declaration in the session setup request:
+
+```json
+{ "mcpServers": [{ "type": "acp", "name": "editor", "serverId": "editor-1" }] }
+```
+
+Use a unique Pi server name (letters, digits, underscores or hyphens) and the client's opaque server ID. The SDK's authenticated loopback bridge connects Pi's native MCP client using MCP `2026-07-28`. The provider must support `server/discover`, not the legacy `initialize` handshake. Before the setup response is written, only discovery and `tools/list` are forwarded, without a session ID. Later calls include the active session ID. Pi does not send the tool-call ID over HTTP, so the bridge omits it.
+
+Repeat the original declarations when resuming a live session. Closing the session or losing its Pi process revokes that binding. Cold resume, v1 load and fork use only the supplied declarations and receive fresh endpoints. The temporary endpoint and authorization header are not saved in the session map or passed to subagents. Ordinary stdio and HTTP entries keep their native protocol negotiation.
 
 ## Protocol and behavior
 

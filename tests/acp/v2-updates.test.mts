@@ -191,7 +191,7 @@ test('v2 maps terminal final messages and streamed tool content while v1 drops v
 })
 
 test('v2 capabilities use object flags nested under session and normalize client support', () => {
-  assert.deepEqual(capabilities(), { session: { prompt: { image: {}, ...(process.env.PI_ACP_ENABLE_EMBEDDED_CONTEXT === 'true' ? { embeddedContext: {} } : {}) }, mcp: { stdio: {}, http: {} }, delete: {}, fork: {}, status: {}, options: {}, title: {} } })
+  assert.deepEqual(capabilities(), { session: { prompt: { image: {}, ...(process.env.PI_ACP_ENABLE_EMBEDDED_CONTEXT === 'true' ? { embeddedContext: {} } : {}) }, mcp: { stdio: {}, http: {}, acp: {} }, delete: {}, fork: {}, status: {}, options: {}, title: {} } })
   assert.equal(clientCapabilities({ auth: { terminal: {} } }).auth?.terminal, true)
   assert.equal(clientCapabilities({}).auth?.terminal, false)
   assert.deepEqual(clientCapabilities({}).session, { notices: {}, compaction: {} })

@@ -20,7 +20,7 @@ export function capabilities(): AgentCapabilities {
         image: {},
         ...(process.env.PI_ACP_ENABLE_EMBEDDED_CONTEXT === 'true' ? { embeddedContext: {} } : {})
       },
-      mcp: { stdio: {}, http: {} },
+      mcp: { stdio: {}, http: {}, acp: {} },
       delete: {},
       fork: {},
       status: {},
@@ -50,6 +50,7 @@ export function sessionRequest(params: NewSessionRequest): Parameters<PiAcpAgent
         const { type, ...rest } = server
         return { ...rest, args: server.args ?? [], env: server.env ?? [] }
       }
+      if (McpServer.isAcp(server)) return server
       if (McpServer.isHttp(server)) return { ...server, headers: server.headers ?? [] }
       throw RequestError.invalidParams('Unsupported MCP transport')
     }),

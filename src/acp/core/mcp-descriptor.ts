@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { closeSync, openSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { McpServer, McpServerStdio } from './contracts.ts'
+import { AgentError, type BindMcp, type McpBinding, type McpServer, type McpServerAcp, type McpServerStdio } from './contracts.ts'
 import { PI_ACP_MCP_DESCRIPTOR_ENV, type McpInjectionPlanner } from '../../pi-rpc/mcp-injection.ts'
 
 export { PI_ACP_MCP_DESCRIPTOR_ENV }
@@ -19,6 +19,7 @@ export type PiMcpServerConfig = {
   args?: string[]
   env?: Record<string, string>
   url?: string
+  protocol?: '2026-07-28'
   headers?: Record<string, string>
 }
 
@@ -42,7 +43,7 @@ function pairsToMap(pairs: unknown): Record<string, string> {
  * Translate ACP `session/new` / `session/load` mcpServers into pi's native
  * `mcpServers` entry shape. Skipped entries come back as warnings.
  */
-export function buildMcpDescriptor(servers: readonly McpServer[]): {
+export function buildMcpDescriptor(servers: readonly McpServer[], binding?: McpBinding): {
   descriptor: McpDescriptor | null
   warnings: string[]
 } {
@@ -69,7 +70,11 @@ export function buildMcpDescriptor(servers: readonly McpServer[]): {
         entries[name] = { url: server.url, headers: pairsToMap(server.headers) }
         continue
       }
-      // sse/acp and any future transports are not supported by the injection bridge.
+      const endpoint = server.type === 'acp' && binding?.endpoints.get(name)
+      if (endpoint) {
+        entries[name] = { url: endpoint.url, headers: pairsToMap(endpoint.headers), protocol: '2026-07-28' }
+        continue
+      }
       warnings.push(`skipped MCP server "${name}": transport "${String(server.type)}" is not supported`)
       continue
     }
@@ -91,24 +96,58 @@ export function buildMcpDescriptor(servers: readonly McpServer[]): {
   return { descriptor, warnings }
 }
 
+export function validateMcpServers(servers: readonly McpServer[] = []): McpServerAcp[] {
+  const acp: McpServerAcp[] = []
+  const names = new Map<string, number>()
+  for (const { name } of servers) names.set(name, (names.get(name) ?? 0) + 1)
+  for (const server of servers) {
+    if (!('type' in server) || server.type !== 'acp') continue
+    const { name, serverId } = server
+    // Match Pi's native namespace constraints rather than losing a binding at registration.
+    if (typeof name !== 'string' || !/^[A-Za-z0-9_-]+$/.test(name) || name in Object.prototype ||
+        names.get(name) !== 1 || typeof serverId !== 'string' || !serverId.trim()) {
+      throw AgentError.invalidParams('ACP MCP servers require a unique Pi server name and nonempty serverId')
+    }
+    acp.push({ type: 'acp', name, serverId })
+  }
+  return acp
+}
+
+export async function prepareSessionMcp(servers: McpServer[], bind?: BindMcp): Promise<McpInjectionPlanner> {
+  const acp = validateMcpServers(servers)
+  if (!acp.length) return prepareMcpInjection(servers)
+  if (!bind) throw AgentError.invalidParams('No ACP MCP connection')
+  const binding = await bind(acp)
+  try {
+    binding.signal.throwIfAborted()
+    return prepareMcpInjection(servers, binding)
+  } catch (error) {
+    binding.revoke()
+    throw error
+  }
+}
+
 /**
  * Build the descriptor and write it to a session-scoped temp file for the bundled
  * pi extension (`src/acp/mcp-bootstrap.ts` / `dist/mcp-bootstrap.mjs`) to read.
  * Warnings are echoed to stderr so ACP hosts that capture agent stderr see them.
  */
-export function prepareMcpInjection(servers: readonly McpServer[] | undefined): McpInjectionPlanner {
-  const { descriptor, warnings } = buildMcpDescriptor(servers ?? [])
+export function prepareMcpInjection(servers: readonly McpServer[] | undefined, binding?: McpBinding): McpInjectionPlanner {
+  const { descriptor, warnings } = buildMcpDescriptor(servers ?? [], binding)
   const serverNames = Object.keys(descriptor?.mcpServers ?? {})
 
   for (const warning of warnings) console.warn(`[pi-acp] MCP injection: ${warning}`)
 
   if (!descriptor) {
+    binding?.revoke()
     return { descriptorPath: null, serverNames: [], warnings, cleanup: () => {} }
   }
 
   const descriptorPath = join(tmpdir(), `pi-acp-mcp-${randomUUID()}.json`)
   let created = false
   const cleanup = () => {
+    binding?.signal.removeEventListener('abort', cleanup)
+    binding?.revoke()
     if (!created) return
     try {
       unlinkSync(descriptorPath)
@@ -140,5 +179,10 @@ export function prepareMcpInjection(servers: readonly McpServer[] | undefined): 
     return { descriptorPath: null, serverNames: [], warnings, cleanup }
   }
 
-  return { descriptorPath, serverNames, warnings, cleanup }
+  if (!binding) return { descriptorPath, serverNames, warnings, cleanup }
+  binding.signal.addEventListener('abort', cleanup, { once: true })
+  const sensitive = [...binding.endpoints.values()].flatMap(({ url, headers }) =>
+    [url, ...headers.map(header => header.value.replace(/^Bearer /, ''))])
+  const redact = (line: string) => sensitive.reduce((text, value) => text.replaceAll(value, '[redacted]'), line)
+  return { descriptorPath, serverNames, warnings, cleanup, signal: binding.signal, redact }
 }

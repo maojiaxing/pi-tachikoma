@@ -4,18 +4,8 @@ import { PiRpcProcess } from '../pi-rpc/process.ts'
 
 const input = new WritableStream<Uint8Array>({
   write(chunk) {
-    return new Promise<void>(resolve => {
-      if (process.stdout.destroyed || !process.stdout.writable) return resolve()
-
-      try {
-        process.stdout.write(chunk, err => {
-          void err
-          resolve()
-        })
-      } catch {
-        // Common: ERR_STREAM_DESTROYED ("Cannot call write after a stream was destroyed").
-        resolve()
-      }
+    return new Promise<void>((resolve, reject) => {
+      process.stdout.write(chunk, err => err ? reject(err) : resolve())
     })
   }
 })

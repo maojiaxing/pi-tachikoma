@@ -1,11 +1,7 @@
-import { readFileSync } from 'node:fs'
+import { readFileSync, unlinkSync } from 'node:fs'
 
 interface PiMcpExtensionApi {
   registerMcpServer?: (name: string, config: unknown) => void
-}
-
-function errorMessage(err: unknown): string {
-  return err instanceof Error ? err.message : String(err)
 }
 
 // Loaded by pi via `-e` (spawned by the tachikoma-acp adapter). Registers the client-provided
@@ -20,8 +16,8 @@ export default function (pi?: PiMcpExtensionApi): void {
     let descriptor: unknown
     try {
       descriptor = JSON.parse(readFileSync(descriptorPath, 'utf-8'))
-    } catch (err) {
-      console.warn(`[pi-acp] MCP injection: failed to read descriptor ${descriptorPath}: ${errorMessage(err)}`)
+    } catch {
+      console.warn('[pi-acp] MCP injection: failed to read descriptor')
       return
     }
 
@@ -30,6 +26,12 @@ export default function (pi?: PiMcpExtensionApi): void {
         ? (descriptor as { mcpServers?: unknown }).mcpServers
         : null
     if (!servers || typeof servers !== 'object') return
+
+    // Do not pass a live bridge descriptor down to other processes or child sessions.
+    if (Object.values(servers).some(config => config?.protocol === '2026-07-28')) {
+      delete process.env.PI_ACP_MCP_DESCRIPTOR
+      try { unlinkSync(descriptorPath) } catch { /* parent retries on cleanup */ }
+    }
 
     if (typeof pi?.registerMcpServer !== 'function') {
       const count = Object.keys(servers).length
@@ -40,11 +42,11 @@ export default function (pi?: PiMcpExtensionApi): void {
     for (const [name, config] of Object.entries(servers as Record<string, unknown>)) {
       try {
         pi.registerMcpServer(name, config)
-      } catch (err) {
-        console.warn(`[pi-acp] MCP injection: failed to register "${name}": ${errorMessage(err)}`)
+      } catch {
+        console.warn(`[pi-acp] MCP injection: failed to register "${name}"`)
       }
     }
-  } catch (err) {
-    console.warn(`[pi-acp] MCP injection: unexpected error: ${errorMessage(err)}`)
+  } catch {
+    console.warn('[pi-acp] MCP injection: unexpected error')
   }
 }

@@ -1,10 +1,11 @@
 import {
   agent as agentApp, methods, PROTOCOL_VERSION,
-  type AgentApp, type AgentContext, type InitializeResponse
+  type AgentApp, type AgentContext, type AgentRequestContext, type InitializeResponse
 } from '@agentclientprotocol/sdk/unstable'
 import { PiAcpAgent } from '../../core/agent.ts'
 import type { AcpClient } from '../../core/contracts.ts'
 import { getAuthMethods } from '../../core/auth.ts'
+import { SessionMcp } from '../mcp-over-acp.ts'
 import { wireRequest } from '../request.ts'
 import { configOption, promptResponse, sessionResponse, translateUpdate } from './wire.ts'
 
@@ -22,18 +23,21 @@ function createV1AcpClient(client: AgentContext, signal: AbortSignal, resolveSes
 }
 
 // Older v1 setup clients already send initial options; Pi has historically ignored them.
-function sessionRequest<T extends { cwd: string }>(params: T & { configOptions?: unknown }) {
-  const { configOptions, ...rest } = params
-  return rest
+function sessionRequest<T extends { cwd: string }>(ctx: AgentRequestContext<T & { configOptions?: unknown }>, mcp: SessionMcp) {
+  const { configOptions, ...rest } = ctx.params
+  return { ...rest, bindMcp: mcp.binder(ctx) }
 }
 
-export function buildV1App(onAgent: (agent: PiAcpAgent) => void): AgentApp {
+export function buildV1App(onAgent: (agent: PiAcpAgent, mcp: SessionMcp) => void): AgentApp {
   let agent: PiAcpAgent
+  let mcp: SessionMcp
   return agentApp()
     .onConnect(context => {
       agent = new PiAcpAgent(createV1AcpClient(context.client, context.signal, sessionId => agent?.rootSessionIdFor(sessionId) ?? sessionId))
-      onAgent(agent)
+      mcp = new SessionMcp(context)
+      onAgent(agent, mcp)
     })
+    .onNotification(methods.agent.mcp.message, ctx => mcp.handleNotification(ctx))
     .onRequest(methods.agent.initialize, async ctx => {
       const capabilities = ctx.params.clientCapabilities ?? {}
       const agentInfo = await wireRequest(agent.initialize(capabilities))
@@ -46,7 +50,7 @@ export function buildV1App(onAgent: (agent: PiAcpAgent) => void): AgentApp {
         }),
         agentCapabilities: {
           loadSession: true,
-          mcpCapabilities: { http: true, sse: false },
+          mcpCapabilities: { http: true, sse: false, acp: true },
           promptCapabilities: {
             image: true,
             audio: false,
@@ -61,13 +65,13 @@ export function buildV1App(onAgent: (agent: PiAcpAgent) => void): AgentApp {
     })
     .onRequest(methods.agent.authenticate, () => ({}))
     .onRequest(methods.agent.providers.list, () => ({ providers: [] }))
-    .onRequest(methods.agent.session.new, async ctx => sessionResponse(await wireRequest(agent.newSession(sessionRequest(ctx.params)))))
-    .onRequest(methods.agent.session.load, async ctx => sessionResponse(await wireRequest(agent.loadSession(sessionRequest(ctx.params)))))
-    .onRequest(methods.agent.session.resume, async ctx => sessionResponse(await wireRequest(agent.resumeSession(sessionRequest(ctx.params)))))
+    .onRequest(methods.agent.session.new, async ctx => sessionResponse(await wireRequest(agent.newSession(sessionRequest(ctx, mcp)))))
+    .onRequest(methods.agent.session.load, async ctx => sessionResponse(await wireRequest(agent.loadSession(sessionRequest(ctx, mcp)))))
+    .onRequest(methods.agent.session.resume, async ctx => sessionResponse(await wireRequest(agent.resumeSession(sessionRequest(ctx, mcp)))))
     .onRequest(methods.agent.session.close, ctx => wireRequest(agent.closeSession(ctx.params)))
     .onRequest(methods.agent.session.list, ctx => wireRequest(agent.listSessions(ctx.params)))
     .onRequest(methods.agent.session.delete, ctx => wireRequest(agent.deleteSession(ctx.params)))
-    .onRequest(methods.agent.session.fork, async ctx => sessionResponse(await wireRequest(agent.forkSession(sessionRequest(ctx.params)))))
+    .onRequest(methods.agent.session.fork, async ctx => sessionResponse(await wireRequest(agent.forkSession(sessionRequest(ctx, mcp)))))
     .onRequest(methods.agent.session.setMode, ctx => wireRequest(agent.setSessionMode(ctx.params)))
     .onRequest(methods.agent.session.setConfigOption, async ctx => {
       const response = await wireRequest(agent.setSessionConfigOption(ctx.params))

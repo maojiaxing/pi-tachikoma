@@ -251,7 +251,7 @@ function isNested(relativeSegments: string[]): boolean {
 | `providers/set` / `providers/disable` / `quota/status` | ❌ | ❌ | 不广告 |
 | `tool_call/cancel` | ❌ | ❌ | Pi 只有整回合 `abort`。**不广告** |
 | `terminal/cancel` | ❌ | 🟡 | 可用 `abort_bash` 近似，但语义不完全等价。一期不广告 |
-| `mcp/message` | ❌ | ❌ | 客户端 MCP 走 `mcpServers` 注入，不走双向通道 |
+| `mcp/message` | ✅ | ✅ | `type: "acp"` 通过 SDK Caller 与 HTTP Bridge 按会话绑定，Pi ≥ 1.8.0 使用 MCP 2026-07-28 |
 
 ### 6.2 能力位（`InitializeResponse.capabilities`）
 
@@ -263,7 +263,7 @@ function isNested(relativeSegments: string[]): boolean {
 {
   "session": {
     "prompt": { "image": {} },   // 支持项填 {}；audio / embeddedContext / skill 省略（若设 PI_ACP_ENABLE_EMBEDDED_CONTEXT 则补 "embeddedContext": {}）
-    "mcp": { "stdio": {}, "http": {} },
+    "mcp": { "stdio": {}, "http": {}, "acp": {} },
     "delete": {},
     "fork": {},
     "status": {},

@@ -308,6 +308,7 @@ export class PiAcpSession {
       for (const item of queued) item.resolve(reason)
     })
     this.proc.dispose()
+    this.mcpInjection?.cleanup()
   }
 
   setStartupInfo(text: string) {

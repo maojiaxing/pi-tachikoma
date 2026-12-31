@@ -9,6 +9,10 @@ export type McpInjectionPlanner = {
   warnings: string[]
   /** Set when client MCP servers were skipped after the descriptor was prepared. */
   degraded?: boolean
-  /** Best-effort removal of the descriptor file. Safe to call more than once. */
+  /** Aborted when the ACP binding is revoked, including during startup. */
+  signal?: AbortSignal
+  /** Redact ephemeral bridge details from process output. */
+  redact?: (line: string) => string
+  /** Revoke bindings and remove the descriptor. Safe to call more than once. */
   cleanup: () => void
 }

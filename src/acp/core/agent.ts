@@ -7,6 +7,7 @@ import {
   type AcpClient,
   type AgentInfo,
   type ClientCapabilities,
+  type BindMcp,
   type McpServer,
   type PromptResponse,
   type PromptResult,
@@ -14,11 +15,10 @@ import {
 } from './contracts.ts'
 import type { AgentEvent, ConfigOption, ContentBlock, EventStopReason } from './events.ts'
 import { getAuthMethods } from './auth.ts'
-import { SessionManager } from './session-manager.ts'
+import { SessionManager, spawnSessionProcess } from './session-manager.ts'
 import type { PiAcpSession, PromptTurn } from './session.ts'
 import type { SubagentInfo, SubagentStateSnapshot } from './subagent-bridge.ts'
 import { SessionStore } from './session-store.ts'
-import { PiRpcProcess } from '../../pi-rpc/process.ts'
 import { piMessagesList, piModelsList, piStateSessionFile, piStateSessionId } from '../../pi-rpc/views.ts'
 import {
   listPiSessions,
@@ -35,7 +35,7 @@ import { deletePiSessionFiles } from './session-deletion.ts'
 import { subagentDetailsFromResult, workflowDetailsFromResult } from './translate/tool-events.ts'
 import { promptToPiMessage, promptToSessionTitle } from './translate/prompt.ts'
 import { loadSlashCommands, parseCommandArgs, toAvailableCommands, type FileSlashCommand } from './slash-commands.ts'
-import { prepareMcpInjection } from './mcp-descriptor.ts'
+import { validateMcpServers } from './mcp-descriptor.ts'
 import { getEnableSkillCommands, getQuietStartup, getDefaultModelSettings } from './pi-settings.ts'
 import { toAvailableCommandsFromPiGetCommands } from './pi-commands.ts'
 import { maybeAuthRequiredError } from './auth-required.ts'
@@ -55,6 +55,7 @@ import { builtinAvailableCommands, mergeCommands, runBuiltinCommand } from './bu
 export type SessionSetupParams = {
   cwd: string
   mcpServers?: McpServer[]
+  bindMcp?: BindMcp
   configOptions?: Array<{ configId: string; type: string; value: unknown }>
   additionalDirectories?: string[] | null
   _meta?: Record<string, unknown> | null
@@ -76,6 +77,7 @@ export type SetSessionModeParams = { sessionId: string; modeId: string }
 export type SetSessionConfigOptionParams = { sessionId: string; configId: string; value: unknown }
 
 function checkInitialConfig(params: SessionSetupParams): void {
+  validateMcpServers(params.mcpServers)
   if (params.configOptions === undefined) return
   if (!Array.isArray(params.configOptions)) throw AgentError.invalidParams('configOptions must be an array')
   const ids = new Set<string>()
@@ -239,7 +241,7 @@ export class PiAcpAgent {
 
   private async restoreSession(
     sessionId: string,
-    opts?: { cwd?: string; mcpServers?: McpServer[] }
+    opts?: { cwd?: string; mcpServers?: McpServer[]; bindMcp?: BindMcp }
   ): Promise<PiAcpSession> {
     if (!isValidSessionId(sessionId)) throw AgentError.invalidParams('Invalid sessionId')
     const existing = this.sessions.maybeGet(sessionId)
@@ -258,35 +260,19 @@ export class PiAcpAgent {
 
       this.respawnGuard.tryAcquire(sessionId)
 
-      const mcpInjection = opts?.mcpServers?.length ? prepareMcpInjection(opts.mcpServers) : null
-      let proc: PiRpcProcess
-      try {
-        proc = await PiRpcProcess.spawn({
-          cwd,
-          sessionPath: stored.sessionFile,
-          piCommand: process.env.PI_ACP_PI_COMMAND,
-          ...(mcpInjection ? { mcpInjection } : {})
-        })
-      } catch (e: any) {
-        mcpInjection?.cleanup()
-        if (e?.name === 'PiRpcSpawnError') {
-          throw AgentError.internalError({ code: e?.code }, String(e?.message ?? e))
-        }
-        throw e
-      }
-
       const fileCommands = loadSlashCommands(cwd)
+      const runtime = await spawnSessionProcess({
+        cwd, sessionPath: stored.sessionFile, piCommand: process.env.PI_ACP_PI_COMMAND
+      }, opts)
       const session = this.sessions.getOrCreate(sessionId, {
         cwd,
         mcpServers: opts?.mcpServers ?? [],
         conn: this.conn,
-        proc,
+        ...runtime,
         fileCommands,
-        mcpInjection,
         clientCapabilities: this.clientCapabilities,
         sessionFile: stored.sessionFile
       })
-      if (mcpInjection?.degraded) session.emitMcpInjectionDegraded()
 
       try {
         this.lastSessionCwd = cwd
@@ -334,9 +320,9 @@ export class PiAcpAgent {
     const fileCommands = loadSlashCommands(params.cwd)
     const enableSkillCommands = getEnableSkillCommands(params.cwd)
 
-    // Pi doesn't support mcpServers, but we accept and store.
     const session = await this.sessions.create({
       cwd: params.cwd,
+      bindMcp: params.bindMcp,
       mcpServers: params.mcpServers ?? [],
       conn: this.conn,
       fileCommands,
@@ -623,6 +609,7 @@ export class PiAcpAgent {
     this.rejectIfKnownSubagent(params.sessionId, 'session/load')
     warnAdditionalDirectories('session/load', params.additionalDirectories)
 
+    if (this.restoringSessions.has(params.sessionId)) throw AgentError.invalidParams('Session restoration already in progress')
     // If the client is re-loading a session that is already active, tear down the existing
     // pi subprocess so we can start fresh and re-advertise commands reliably.
     // (Some clients may call session/load when restoring from history.)
@@ -638,47 +625,23 @@ export class PiAcpAgent {
     const enableSkillCommands = getEnableSkillCommands(params.cwd)
     const session = await this.restoreSession(params.sessionId, {
       cwd: params.cwd,
-      mcpServers: params.mcpServers
+      mcpServers: params.mcpServers,
+      bindMcp: params.bindMcp
     })
-    const proc = session.proc
-    let configuration: Awaited<ReturnType<typeof getSessionConfiguration>>
     try {
-      configuration = await getSessionConfiguration(proc)
+      const { configOptions, models, modes } = await getSessionConfiguration(session.proc)
+      if (models) recordExactThinking(params.cwd, models.currentModelId, modes.availableModes.map(mode => mode.id))
+      const fileCommands = loadSlashCommands(params.cwd)
+      this.store.upsert({ sessionId: params.sessionId, cwd: params.cwd, sessionFile: stored.sessionFile })
+
+      const messages = piMessagesList(await session.proc.getMessages())
+      await restoreMessagesWithSubagents(session, messages, update => this.conn.sessionUpdate({ sessionId: session.sessionId, update }))
+      this.advertiseCommandsAfter(session, { enableSkillCommands, fileCommands })
+      return { configOptions, models, modes, _meta: { piAcp: { startupInfo: null } } }
     } catch (err) {
-      this.sessions.close(session.sessionId)
+      if (this.sessions.maybeGet(session.sessionId) === session) this.sessions.close(session.sessionId)
       throw err
     }
-    const { configOptions, models, modes } = configuration
-    if (models) recordExactThinking(params.cwd, models.currentModelId, modes.availableModes.map(mode => mode.id))
-    const fileCommands = loadSlashCommands(params.cwd)
-
-    // (Optional) ensure mapping stays fresh.
-    this.store.upsert({
-      sessionId: params.sessionId,
-      cwd: params.cwd,
-      sessionFile: stored.sessionFile
-    })
-
-    // Replay full conversation history.
-    const data = await proc.getMessages()
-    const messages = piMessagesList(data)
-    await restoreMessagesWithSubagents(session, messages, update => this.conn.sessionUpdate({ sessionId: session.sessionId, update }))
-
-    const response = {
-      configOptions,
-      models,
-      modes,
-      _meta: {
-        piAcp: {
-          startupInfo: null
-        }
-      }
-    }
-
-    // Advertise slash commands after the response so the client knows the session exists.
-    this.advertiseCommandsAfter(session, { enableSkillCommands, fileCommands })
-
-    return response
   }
 
   /** Advertise slash commands after a response so the client knows the session
@@ -690,6 +653,7 @@ export class PiAcpAgent {
   ): void {
     setTimeout(() => {
       void (async () => {
+        if (session.isDisposed() || this.conn.signal.aborted) return
         // Publish real context usage now that the client knows the sessionId, so
         // the window size is correct before the first prompt.
         await session.publishContextUsage()
@@ -720,7 +684,7 @@ export class PiAcpAgent {
             availableCommands: mergeCommands(toAvailableCommands(opts.fileCommands), builtinAvailableCommands())
           }
         })
-      })()
+      })().catch(() => { /* the client may have disconnected during startup */ })
     }, 0)
   }
 
@@ -737,33 +701,14 @@ export class PiAcpAgent {
       throw AgentError.invalidParams(`Unknown sessionId: ${params.sessionId}`)
     }
 
-    const mcpInjection = params.mcpServers?.length ? prepareMcpInjection(params.mcpServers) : null
-    let proc: PiRpcProcess
-    try {
-      proc = await PiRpcProcess.spawn({
-        cwd: params.cwd,
-        forkSessionPath: stored.sessionFile,
-        piCommand: process.env.PI_ACP_PI_COMMAND,
-        ...(mcpInjection ? { mcpInjection } : {})
-      })
-    } catch (e: any) {
-      mcpInjection?.cleanup()
-      if (e?.name === 'PiRpcSpawnError') {
-        throw AgentError.internalError({ code: e?.code }, String(e?.message ?? e))
-      }
-      throw e
-    }
-
-    let state: unknown = null
-    try {
-      state = await proc.getState()
-    } catch {
-      state = null
-    }
+    const fileCommands = loadSlashCommands(params.cwd)
+    const { proc, mcpInjection } = await spawnSessionProcess({
+      cwd: params.cwd, forkSessionPath: stored.sessionFile, piCommand: process.env.PI_ACP_PI_COMMAND
+    }, params)
+    const state = await proc.getState().catch(() => null)
     const sessionId = piStateSessionId(state) ?? crypto.randomUUID()
     const sessionFile = piStateSessionFile(state)
 
-    const fileCommands = loadSlashCommands(params.cwd)
     // Registers the forked session so subsequent requests address it directly.
     const session = this.sessions.getOrCreate(sessionId, {
       cwd: params.cwd,
@@ -775,7 +720,6 @@ export class PiAcpAgent {
       clientCapabilities: this.clientCapabilities,
       sessionFile
     })
-    if (mcpInjection?.degraded) session.emitMcpInjectionDegraded()
 
     try {
       this.lastSessionCwd = params.cwd
@@ -803,7 +747,8 @@ export class PiAcpAgent {
     const existing = this.sessions.maybeGet(params.sessionId)
     const session = await this.restoreSession(params.sessionId, {
       cwd: params.cwd,
-      mcpServers: params.mcpServers ?? []
+      mcpServers: params.mcpServers ?? [],
+      bindMcp: params.bindMcp
     })
     // A live process cannot change its workspace or injected MCP descriptors.
     if (session.cwd !== params.cwd || !isDeepStrictEqual(session.mcpServers, params.mcpServers ?? [])) {

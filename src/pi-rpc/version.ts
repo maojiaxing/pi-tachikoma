@@ -4,7 +4,7 @@ import { resolveWindowsLauncher } from './command.ts'
 import { getPiChildEnv } from './environment.ts'
 import { PiRpcSpawnError } from './process.ts'
 
-const MIN_PI_VERSION_FOR_MCP_INJECTION = '1.0.0'
+const MIN_PI_VERSION_FOR_MCP_INJECTION = '1.8.0'
 const PI_VERSION_DEFAULT_TIMEOUT_MS = 15_000
 const PI_VERSION_KILL_TIMEOUT_MS = 2_000
 const PI_VERSION_MAX_OUTPUT_BYTES = 64 * 1024

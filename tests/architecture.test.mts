@@ -33,7 +33,7 @@ const ACP = /^src\/acp\//;
 const ACP_CORE = /^src\/acp\/core\//;
 const ACP_V1 = /^src\/acp\/adapters\/v1\//;
 const ACP_V2 = /^src\/acp\/adapters\/v2\//;
-const ACP_REQUEST = /^src\/acp\/adapters\/request\.ts$/;
+const ACP_SHARED = /^src\/acp\/adapters\/(?:request|mcp-over-acp)\.ts$/;
 const PI_RPC = /^src\/pi-rpc\//;
 const SHARED = /^src\/shared\//;
 const CONTRACTS = /^src\/agents\/contracts\.ts$/;
@@ -53,9 +53,9 @@ const TOOLS = /^src\/agents\/tools\//;
 /** First matching rule wins. A file may import only what its rule lists. */
 const LAYER_RULES: LayerRule[] = [
 	{ layer: "ACP core", matches: ACP_CORE, mayImport: [ACP_CORE, PI_RPC] },
-	{ layer: "ACP v1 adapter", matches: ACP_V1, mayImport: [ACP_V1, ACP_REQUEST, ACP_CORE] },
-	{ layer: "ACP v2 adapter", matches: ACP_V2, mayImport: [ACP_V2, ACP_REQUEST, ACP_CORE] },
-	{ layer: "ACP request errors", matches: ACP_REQUEST, mayImport: [ACP_CORE] },
+	{ layer: "ACP v1 adapter", matches: ACP_V1, mayImport: [ACP_V1, ACP_SHARED, ACP_CORE] },
+	{ layer: "ACP v2 adapter", matches: ACP_V2, mayImport: [ACP_V2, ACP_SHARED, ACP_CORE] },
+	{ layer: "ACP shared adapters", matches: ACP_SHARED, mayImport: [ACP_CORE] },
 	{ layer: "acp", matches: ACP, mayImport: [ACP, PI_RPC] },
 	{ layer: "pi rpc", matches: PI_RPC, mayImport: [PI_RPC] },
 	{ layer: "entry", matches: /^extensions\//, mayImport: [/^src\//] },

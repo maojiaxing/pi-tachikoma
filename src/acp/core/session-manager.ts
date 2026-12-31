@@ -1,6 +1,7 @@
-import { AgentError, type AcpClient, type ClientCapabilities, type McpServer } from './contracts.ts'
+import { AgentError, type AcpClient, type BindMcp, type ClientCapabilities, type McpServer } from './contracts.ts'
 import { PiRpcProcess, PiRpcSpawnError } from '../../pi-rpc/process.ts'
-import { prepareMcpInjection, type McpInjectionPlanner } from './mcp-descriptor.ts'
+import { piStateSessionFile, piStateSessionId } from '../../pi-rpc/views.ts'
+import { prepareSessionMcp, type McpInjectionPlanner } from './mcp-descriptor.ts'
 import { SessionStore } from './session-store.ts'
 import { PiAcpSession } from './session.ts'
 import type { FileSlashCommand } from './slash-commands.ts'
@@ -8,10 +9,27 @@ import type { FileSlashCommand } from './slash-commands.ts'
 export type SessionCreateParams = {
   cwd: string
   mcpServers: McpServer[]
+  bindMcp?: BindMcp
   conn: AcpClient
   fileCommands?: FileSlashCommand[]
   piCommand?: string
   clientCapabilities?: ClientCapabilities
+}
+
+/** Acquire a binding only for a new Pi process, never for an active resume. */
+export async function spawnSessionProcess(
+  params: Omit<Parameters<typeof PiRpcProcess.spawn>[0], 'mcpInjection'>,
+  setup?: { mcpServers?: McpServer[]; bindMcp?: BindMcp }
+) {
+  const mcpInjection = setup?.mcpServers?.length ? await prepareSessionMcp(setup.mcpServers, setup.bindMcp) : null
+  try {
+    const proc = await PiRpcProcess.spawn({ ...params, ...(mcpInjection ? { mcpInjection } : {}) })
+    return { proc, mcpInjection }
+  } catch (error) {
+    mcpInjection?.cleanup()
+    if (error instanceof PiRpcSpawnError) throw AgentError.internalError({ code: error.code }, error.message)
+    throw error
+  }
 }
 
 export class SessionManager {
@@ -61,61 +79,10 @@ export class SessionManager {
   async create(params: SessionCreateParams): Promise<PiAcpSession> {
     // Let pi manage session persistence in its default location (~/.pi/agent/sessions/...)
     // so sessions are visible to the regular `pi` CLI.
-    const mcpInjection = params.mcpServers.length ? prepareMcpInjection(params.mcpServers) : null
-    let proc: PiRpcProcess
-    try {
-      proc = await PiRpcProcess.spawn({
-        cwd: params.cwd,
-        piCommand: params.piCommand,
-        ...(mcpInjection ? { mcpInjection } : {})
-      })
-    } catch (e) {
-      mcpInjection?.cleanup()
-      if (e instanceof PiRpcSpawnError) {
-        throw AgentError.internalError({ code: e.code }, e.message)
-      }
-      throw e
-    }
-
-    try {
-      type PiStateSnapshot = { sessionId?: unknown; sessionFile?: unknown }
-      let state: PiStateSnapshot | null = null
-      try {
-        state = (await proc.getState()) as PiStateSnapshot | null
-      } catch {
-        state = null
-      }
-
-      const sessionId = typeof state?.sessionId === 'string' ? state.sessionId : crypto.randomUUID()
-      const sessionFile = typeof state?.sessionFile === 'string' ? state.sessionFile : null
-
-      if (sessionFile) {
-        this.store.upsert({ sessionId, cwd: params.cwd, sessionFile })
-      }
-
-      const session = new PiAcpSession({
-        sessionId,
-        cwd: params.cwd,
-        mcpServers: params.mcpServers,
-        proc,
-        conn: params.conn,
-        fileCommands: params.fileCommands ?? [],
-        autoTitle: true,
-        mcpInjection,
-        clientCapabilities: params.clientCapabilities,
-        sessionFile
-      })
-
-      this.sessions.set(sessionId, session)
-      if (mcpInjection?.degraded) {
-        session.emitMcpInjectionDegraded()
-      }
-      return session
-    } catch (error) {
-      proc.dispose()
-      mcpInjection?.cleanup()
-      throw error
-    }
+    const runtime = await spawnSessionProcess({ cwd: params.cwd, piCommand: params.piCommand }, params)
+    const state = await runtime.proc.getState().catch(() => null)
+    const sessionId = piStateSessionId(state) ?? crypto.randomUUID()
+    return this.getOrCreate(sessionId, { ...params, ...runtime, sessionFile: piStateSessionFile(state) }, true)
   }
 
   get(sessionId: string): PiAcpSession {
@@ -124,31 +91,27 @@ export class SessionManager {
     return s
   }
 
-  /**
-   * Used by session/load: create a session object bound to an existing sessionId/proc
-   * if it isn't already registered.
-   */
   getOrCreate(
     sessionId: string,
-    params: SessionCreateParams & { proc: PiRpcProcess; mcpInjection?: McpInjectionPlanner | null; sessionFile?: string | null }
+    params: SessionCreateParams & { proc: PiRpcProcess; mcpInjection?: McpInjectionPlanner | null; sessionFile?: string | null },
+    isNew = false
   ): PiAcpSession {
     const existing = this.maybeGet(sessionId)
-    if (existing) return existing
-
-    const session = new PiAcpSession({
-      sessionId,
-      cwd: params.cwd,
-      mcpServers: params.mcpServers,
-      proc: params.proc,
-      conn: params.conn,
-      fileCommands: params.fileCommands ?? [],
-      autoTitle: false,
-      mcpInjection: params.mcpInjection,
-      clientCapabilities: params.clientCapabilities,
-      sessionFile: params.sessionFile
-    })
-
-    this.sessions.set(sessionId, session)
-    return session
+    if (existing?.proc === params.proc) return existing
+    try {
+      // A second process must never replace a live session or inherit its authorization.
+      if (existing) throw AgentError.internalError('Pi returned an already active sessionId')
+      params.conn.signal.throwIfAborted()
+      if (!params.mcpInjection?.degraded) params.mcpInjection?.signal?.throwIfAborted()
+      if (isNew && params.sessionFile) this.store.upsert({ sessionId, cwd: params.cwd, sessionFile: params.sessionFile })
+      const session = new PiAcpSession({ ...params, sessionId, autoTitle: isNew })
+      this.sessions.set(sessionId, session)
+      if (params.mcpInjection?.degraded) session.emitMcpInjectionDegraded()
+      return session
+    } catch (error) {
+      params.mcpInjection?.cleanup()
+      params.proc.dispose()
+      throw error
+    }
   }
 }
