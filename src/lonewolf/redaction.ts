@@ -11,20 +11,22 @@ export type RedactableJsonValue =
 	| readonly RedactableJsonValue[]
 	| { readonly [key: string]: RedactableJsonValue | undefined };
 
-const KEY_PREFIXES: readonly string[] = [
-	["sk", "-proj-"],
-	["sk", "-ant-"],
-	["sk", "-"],
-	["gh", "p_"],
-	["github", "_pat_"],
-	["AI", "za"],
-	["xo", "xb-"],
-	["xo", "xa-"],
-	["xo", "xp-"],
-	["xo", "xr-"],
-	["xo", "xs-"],
-	["AK", "IA"],
-].map((parts) => parts.join(""));
+const KEY_PREFIX_RULES: readonly { readonly prefix: string; readonly minSuffix: number }[] = [
+	{ prefix: ["sk", "-proj-"].join(""), minSuffix: 0 },
+	{ prefix: ["sk", "-ant-"].join(""), minSuffix: 0 },
+	{ prefix: ["sk", "-svcacct-"].join(""), minSuffix: 0 },
+	{ prefix: ["sk", "-admin-"].join(""), minSuffix: 0 },
+	{ prefix: ["sk", "-"].join(""), minSuffix: 16 },
+	{ prefix: ["gh", "p_"].join(""), minSuffix: 16 },
+	{ prefix: ["github", "_pat_"].join(""), minSuffix: 16 },
+	{ prefix: ["AI", "za"].join(""), minSuffix: 16 },
+	{ prefix: ["xo", "xb-"].join(""), minSuffix: 16 },
+	{ prefix: ["xo", "xa-"].join(""), minSuffix: 16 },
+	{ prefix: ["xo", "xp-"].join(""), minSuffix: 16 },
+	{ prefix: ["xo", "xr-"].join(""), minSuffix: 16 },
+	{ prefix: ["xo", "xs-"].join(""), minSuffix: 16 },
+	{ prefix: ["AK", "IA"].join(""), minSuffix: 16 },
+];
 
 const SENSITIVE_FIELD_NAMES = new Set<string>(
 	[
@@ -303,8 +305,10 @@ function maskPrefixedKeys(text: string): string {
 		let end = i + 1;
 		while (end < text.length && isKeyTokenChar(text.charCodeAt(end))) end++;
 		const token = text.slice(i, end);
-		const matchedPrefix = KEY_PREFIXES.find((prefix) => token.startsWith(prefix) && token.length - prefix.length >= 16);
-		result += matchedPrefix ? "[REDACTED_KEY]" : token;
+		const matchedRule = KEY_PREFIX_RULES.find(
+			(rule) => token.startsWith(rule.prefix) && token.length - rule.prefix.length >= rule.minSuffix,
+		);
+		result += matchedRule ? "[REDACTED_KEY]" : token;
 		i = end;
 	}
 	return result;
@@ -416,6 +420,119 @@ export function redactJsonValue<T extends RedactableJsonValue>(value: T): { read
 		return changed ? { value: next as unknown as T, changed: true } : { value, changed: false };
 	}
 	return { value, changed: false };
+}
+
+function redactContentBlocks(
+	content: readonly unknown[],
+): { readonly content: unknown[]; readonly changed: boolean } {
+	let changed = false;
+	const next = content.map((part) => {
+		if (!part || typeof part !== "object") return part;
+		const block = part as Record<string, unknown>;
+		if (block.type === "text" && typeof block.text === "string") {
+			const redacted = redactSecrets(block.text);
+			if (redacted === block.text) return part;
+			changed = true;
+			return { ...block, text: redacted };
+		}
+		if (block.type === "toolCall") {
+			if (typeof block.arguments === "string") {
+				const redacted = redactSecrets(block.arguments);
+				if (redacted === block.arguments) return part;
+				changed = true;
+				return { ...block, arguments: redacted };
+			}
+			if (block.arguments !== null && typeof block.arguments === "object") {
+				const res = redactJsonValue(block.arguments as RedactableJsonValue);
+				if (!res.changed) return part;
+				changed = true;
+				return { ...block, arguments: res.value };
+			}
+			return part;
+		}
+		if (block.type === "thinking" && typeof block.thinking === "string") {
+			const redacted = redactSecrets(block.thinking);
+			if (redacted === block.thinking) return part;
+			changed = true;
+			const { thinkingSignature: _dropped, ...rest } = block;
+			return { ...rest, thinking: redacted };
+		}
+		return part;
+	});
+	return changed ? { content: next, changed: true } : { content: content as unknown[], changed: false };
+}
+
+/**
+ * Redact secrets from outbound context messages (toolResult, custom, user, assistant text/toolCall/thinking,
+ * bashExecution, and summary entries) without mutating the originals. Returns changed=false when clean.
+ */
+export function redactContextMessages<T>(
+	messages: readonly T[],
+): { readonly messages: T[]; readonly changed: boolean } {
+	let changed = false;
+	const sanitized = messages.map((msg) => {
+		if (!msg || typeof msg !== "object") return msg;
+		const record = msg as Record<string, unknown>;
+		const role = record.role;
+
+		if (role === "toolResult" || role === "assistant") {
+			if (!Array.isArray(record.content)) return msg;
+			const res = redactContentBlocks(record.content);
+			if (!res.changed) return msg;
+			changed = true;
+			return { ...record, content: res.content } as T;
+		}
+
+		if (role === "custom" || role === "user") {
+			if (typeof record.content === "string") {
+				const redacted = redactSecrets(record.content);
+				if (redacted === record.content) return msg;
+				changed = true;
+				return { ...record, content: redacted } as T;
+			}
+			if (Array.isArray(record.content)) {
+				const res = redactContentBlocks(record.content);
+				if (!res.changed) return msg;
+				changed = true;
+				return { ...record, content: res.content } as T;
+			}
+			return msg;
+		}
+
+		if (role === "bashExecution") {
+			let msgChanged = false;
+			let command = record.command;
+			let output = record.output;
+			if (typeof command === "string") {
+				const redacted = redactSecrets(command);
+				if (redacted !== command) {
+					command = redacted;
+					msgChanged = true;
+				}
+			}
+			if (typeof output === "string") {
+				const redacted = redactSecrets(output);
+				if (redacted !== output) {
+					output = redacted;
+					msgChanged = true;
+				}
+			}
+			if (!msgChanged) return msg;
+			changed = true;
+			return { ...record, command, output } as T;
+		}
+
+		if (role === "branchSummary" || role === "compactionSummary") {
+			if (typeof record.summary !== "string") return msg;
+			const redacted = redactSecrets(record.summary);
+			if (redacted === record.summary) return msg;
+			changed = true;
+			return { ...record, summary: redacted } as T;
+		}
+
+		return msg;
+	});
+	return changed ? { messages: sanitized, changed: true } : { messages: messages as T[], changed: false };
 }
 
 function normalizePosixPath(rawPath: string): string {

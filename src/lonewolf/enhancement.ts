@@ -915,5 +915,9 @@ export function registerEnhancement(
 		return Boolean(attempt?.started && attempt.pendingGoal);
 	}
 
-	return { reset, stop, cancel, turnEnd, settled, turnTool, pendingGoalForStartedU2, hasPendingGoal };
+	function isVerifyingContext(): boolean {
+		return Boolean(attempt || executing);
+	}
+
+	return { reset, stop, cancel, turnEnd, settled, turnTool, pendingGoalForStartedU2, hasPendingGoal, isVerifyingContext };
 }

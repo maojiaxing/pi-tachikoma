@@ -36,6 +36,7 @@ import {
 import {
 	isSensitiveDumpCommand,
 	isSensitiveFilePath,
+	redactContextMessages,
 	redactJsonValue,
 	redactSecrets,
 } from "./redaction.ts";
@@ -966,48 +967,22 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 			!state.enabled ||
 			state.phase === "idle" ||
 			!state.config.redactToolResults ||
+			enhancement.isVerifyingContext() ||
 			state.enhancement?.phase === "enhancing" ||
 			state.enhancement?.phase === "submitting"
 		) {
 			return;
 		}
-		let changed = false;
-		const sanitized = event.messages.map((msg) => {
-			if (msg.role === "toolResult") {
-				let blockChanged = false;
-				const nextContent = msg.content.map((part) => {
-					if (part.type !== "text") return part;
-					const redacted = redactSecrets(part.text);
-					if (redacted === part.text) return part;
-					blockChanged = true;
-					return { ...part, text: redacted };
-				});
-				if (!blockChanged) return msg;
-				changed = true;
-				return { ...msg, content: nextContent };
-			}
-			if (msg.role === "custom") {
-				if (typeof msg.content === "string") {
-					const redacted = redactSecrets(msg.content);
-					if (redacted === msg.content) return msg;
-					changed = true;
-					return { ...msg, content: redacted };
-				}
-				let blockChanged = false;
-				const nextContent = msg.content.map((part) => {
-					if (part.type !== "text") return part;
-					const redacted = redactSecrets(part.text);
-					if (redacted === part.text) return part;
-					blockChanged = true;
-					return { ...part, text: redacted };
-				});
-				if (!blockChanged) return msg;
-				changed = true;
-				return { ...msg, content: nextContent };
-			}
-			return msg;
-		});
-		if (changed) return { messages: sanitized };
+		const res = redactContextMessages(event.messages);
+		if (res.changed) return { messages: res.messages };
+	});
+
+	pi.on("context_with_system", (event) => {
+		if (!state.enabled || state.phase === "idle" || !state.config.redactToolResults) {
+			return;
+		}
+		const res = redactContextMessages(event.messages);
+		if (res.changed) return { messages: res.messages };
 	});
 
 	pi.on("tool_call", (event) => {

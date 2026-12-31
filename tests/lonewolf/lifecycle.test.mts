@@ -1517,7 +1517,10 @@ test("in-flight secret guards block sensitive files/dumps, redact tool_result/co
 	assert.match(dirtyRes.content[1].text, /redacted before sending to the model gateway/i);
 	assert.deepEqual(dirtyRes.structuredContent, { db: "postgres://admin:[REDACTED]@db.local:5432/app" });
 
-	// context hook sanitizes residual dirty toolResult messages while returning undefined when clean
+	// context and context_with_system hooks sanitize toolResult, user, and assistant toolCall.arguments
+	const skProj = ["sk", "-proj-"].join("");
+	const bearerKw = ["Bea", "rer"].join("");
+	const bearerTok = ["super_secret_", "token_"].join("");
 	const cleanCtx = await env.emit("context", {
 		type: "context",
 		messages: [{ role: "toolResult", content: [{ type: "text", text: "clean log" }] }],
@@ -1525,10 +1528,45 @@ test("in-flight secret guards block sensitive files/dumps, redact tool_result/co
 	assert.equal(cleanCtx, undefined);
 	const dirtyCtx = await env.emit("context", {
 		type: "context",
-		messages: [{ role: "toolResult", content: [{ type: "text", text: `old log ${fakeKey}` }] }],
+		messages: [
+			{ role: "user", content: `prompt with ${skProj}{}` },
+			{
+				role: "assistant",
+				content: [
+					{
+						type: "toolCall",
+						id: "call-1",
+						name: "codemode",
+						arguments: {
+							code: `format!("${skProj}{}") && format!("${bearerKw} ${bearerTok}{}")`,
+							displaySummary: "edit tests",
+						},
+					},
+				],
+			},
+			{ role: "toolResult", content: [{ type: "text", text: `old log ${fakeKey}` }] },
+		],
 	});
 	assert.ok(dirtyCtx);
-	assert.equal(dirtyCtx.messages[0].content[0].text, "old log [REDACTED_KEY]");
+	assert.equal(dirtyCtx.messages[0].content, "prompt with [REDACTED_KEY]{}");
+	assert.deepEqual(dirtyCtx.messages[1].content[0].arguments, {
+		code: 'format!("[REDACTED_KEY]{}") && format!("Bearer [REDACTED_TOKEN]{}")',
+		displaySummary: "edit tests",
+	});
+	assert.equal(dirtyCtx.messages[2].content[0].text, "old log [REDACTED_KEY]");
+
+	const dirtyWithSystem = await env.emit("context_with_system", {
+		type: "context_with_system",
+		messages: [
+			{ role: "system", content: "sys" },
+			{
+				role: "assistant",
+				content: [{ type: "toolCall", id: "call-2", name: "codemode", arguments: { code: `${skProj}{}` } }],
+			},
+		],
+	});
+	assert.ok(dirtyWithSystem);
+	assert.equal(dirtyWithSystem.messages[1].content[0].arguments.code, "[REDACTED_KEY]{}");
 
 	// Gateway 403 / policy error pauses active ChainGoal cleanly
 	const { createChainGoal } = await import("../../src/lonewolf/goal.ts");
@@ -1572,6 +1610,13 @@ test("in-flight secret guards block sensitive files/dumps, redact tool_result/co
 			toolName: "read",
 			input: { path: "x.txt" },
 			content: [{ type: "text", text: `raw ${fakeKey}` }],
+		}),
+		undefined,
+	);
+	assert.equal(
+		await env.emit("context_with_system", {
+			type: "context_with_system",
+			messages: [{ role: "assistant", content: [{ type: "toolCall", id: "c-off", name: "codemode", arguments: { code: `${skProj}{}` } }] }],
 		}),
 		undefined,
 	);
