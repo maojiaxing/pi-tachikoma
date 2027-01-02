@@ -56,6 +56,7 @@ const LAYER_RULES: LayerRule[] = [
 	{ layer: "ACP v1 adapter", matches: ACP_V1, mayImport: [ACP_V1, ACP_SHARED, ACP_CORE] },
 	{ layer: "ACP v2 adapter", matches: ACP_V2, mayImport: [ACP_V2, ACP_SHARED, ACP_CORE] },
 	{ layer: "ACP shared adapters", matches: ACP_SHARED, mayImport: [ACP_CORE] },
+	{ layer: "Pi MCP bootstrap", matches: /^src\/acp\/mcp-bootstrap\.ts$/, mayImport: [/^src\/shared\/child-session-context\.ts$/] },
 	{ layer: "acp", matches: ACP, mayImport: [ACP, PI_RPC] },
 	{ layer: "pi rpc", matches: PI_RPC, mayImport: [PI_RPC] },
 	{ layer: "entry", matches: /^extensions\//, mayImport: [/^src\//] },

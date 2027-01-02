@@ -1,14 +1,15 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { readFileSync, statSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import { getPiAgentDir } from './paths.ts'
 import { getPiCommand, resolveWindowsLauncher } from '../../pi-rpc/command.ts'
 import { getPiChildEnv } from '../../pi-rpc/environment.ts'
 import type { ConfigOption } from './events.ts'
 
 const execFileAsync = promisify(execFile)
-const catalogs = new Map<string, Promise<ConfigOption[]>>()
+const MAX_CACHED_CATALOGS = 64
+const catalogs = new Map<string, { stamp: string; pending: Promise<{ models: Model[]; defaultOptions: ConfigOption[] }> }>()
 const exactThinking = new Map<string, Map<string, string[]>>()
 
 type Model = { provider: string; id: string; name: string; thinking: string; levels?: string[] }
@@ -64,42 +65,73 @@ async function listModels(cwd: string): Promise<Model[]> {
   return parseModels(stdout).map(applyStaticThinking)
 }
 
-export async function getModelCatalog(cwd: string, modelId?: string): Promise<ConfigOption[]> {
-  const key = `${getPiAgentDir()}\0${process.env.PI_ACP_PI_COMMAND ?? ''}\0${cwd}`
-  let pending = catalogs.get(key)
-  if (!pending) {
-    pending = listModels(cwd).then(models => {
-      const options: ConfigOption[] = []
-      if (models.length) options.push({
-        type: 'select', configId: 'model', category: 'model', name: 'Model',
-        currentValue: `${models[0]!.provider}/${models[0]!.id}`,
-        options: models.map(model => ({ value: `${model.provider}/${model.id}`, name: `${model.provider} ${model.id}` }))
-      })
-      options.push({
-        type: 'select', configId: 'thought_level', category: 'thought_level', name: 'Thinking',
-        currentValue: models[0]?.levels?.includes('medium') ? 'medium' : 'off',
-        options: (models[0]?.levels ?? ['off']).map(value => ({ value, name: `Thinking: ${value}` }))
-      })
-      return options
-    }).catch(error => { catalogs.delete(key); throw error })
-    catalogs.set(key, pending)
-  }
-  const options = await pending
-  const exact = modelId ? exactThinking.get(key)?.get(modelId) : undefined
-  if (!exact) return options
+function configStamp(agentDir: string, cwd: string): string {
+  const paths = [
+    join(agentDir, 'models.json'),
+    join(agentDir, 'models-store.json'),
+    join(agentDir, 'settings.json'),
+    resolve(cwd, '.pi', 'settings.json')
+  ]
+  return paths.map(path => {
+    const stat = statSync(path, { throwIfNoEntry: false })
+    return stat ? `${stat.mtimeMs}:${stat.size}` : '0'
+  }).join('|')
+}
+
+function withThinkingLevels(options: ConfigOption[], levels: string[]): ConfigOption[] {
   const thinking = options.find(option => option.configId === 'thought_level')
   if (!thinking) return options
   const selected = thinking.currentValue
   return options.map(option => option.configId !== 'thought_level' ? option : {
     ...option,
-    currentValue: exact.includes(selected) ? selected : exact[0] ?? 'off',
-    options: exact.map(value => ({ value, name: `Thinking: ${value}` }))
+    currentValue: levels.includes(selected) ? selected : levels[0] ?? 'off',
+    options: levels.map(value => ({ value, name: `Thinking: ${value}` }))
   })
+}
+
+export async function getModelCatalog(cwd: string, modelId?: string): Promise<ConfigOption[]> {
+  const agentDir = getPiAgentDir()
+  const key = `${agentDir}\0${process.env.PI_ACP_PI_COMMAND ?? ''}\0${cwd}`
+  const stamp = configStamp(agentDir, cwd)
+  let entry = catalogs.get(key)
+  if (!entry || entry.stamp !== stamp) {
+    const pending = listModels(cwd).then(models => {
+      const defaultOptions: ConfigOption[] = []
+      if (models.length) defaultOptions.push({
+        type: 'select', configId: 'model', category: 'model', name: 'Model',
+        currentValue: `${models[0]!.provider}/${models[0]!.id}`,
+        options: models.map(model => ({ value: `${model.provider}/${model.id}`, name: `${model.provider} ${model.id}` }))
+      })
+      defaultOptions.push({
+        type: 'select', configId: 'thought_level', category: 'thought_level', name: 'Thinking',
+        currentValue: models[0]?.levels?.includes('medium') ? 'medium' : 'off',
+        options: (models[0]?.levels ?? ['off']).map(value => ({ value, name: `Thinking: ${value}` }))
+      })
+      return { models, defaultOptions }
+    }).catch(error => {
+      if (catalogs.get(key)?.pending === pending) catalogs.delete(key)
+      throw error
+    })
+    if (!catalogs.has(key) && catalogs.size >= MAX_CACHED_CATALOGS) catalogs.delete(catalogs.keys().next().value!)
+    entry = { stamp, pending }
+    catalogs.set(key, entry)
+  }
+  const { models, defaultOptions } = await entry.pending
+  if (!modelId) return defaultOptions
+  const exact = exactThinking.get(key)?.get(modelId)
+  if (exact) return withThinkingLevels(defaultOptions, exact)
+  const matched = models.find(model => `${model.provider}/${model.id}` === modelId)
+  if (!matched?.levels) return defaultOptions
+  return withThinkingLevels(defaultOptions, matched.levels)
 }
 
 export function recordExactThinking(cwd: string, modelId: string, levels: string[]): void {
   const key = `${getPiAgentDir()}\0${process.env.PI_ACP_PI_COMMAND ?? ''}\0${cwd}`
-  const models = exactThinking.get(key) ?? new Map<string, string[]>()
+  let models = exactThinking.get(key)
+  if (!models) {
+    if (exactThinking.size >= MAX_CACHED_CATALOGS) exactThinking.delete(exactThinking.keys().next().value!)
+    models = new Map<string, string[]>()
+    exactThinking.set(key, models)
+  }
   models.set(modelId, [...levels])
-  exactThinking.set(key, models)
 }

@@ -129,12 +129,12 @@ var require_isexe = __commonJS({
         if (typeof Promise !== "function") {
           throw new TypeError("callback not provided");
         }
-        return new Promise(function(resolve7, reject) {
+        return new Promise(function(resolve8, reject) {
           isexe(path, options || {}, function(er, is) {
             if (er) {
               reject(er);
             } else {
-              resolve7(is);
+              resolve8(is);
             }
           });
         });
@@ -200,27 +200,27 @@ var require_which = __commonJS({
         opt = {};
       const { pathEnv, pathExt, pathExtExe } = getPathInfo(cmd, opt);
       const found = [];
-      const step = (i) => new Promise((resolve7, reject) => {
+      const step = (i) => new Promise((resolve8, reject) => {
         if (i === pathEnv.length)
-          return opt.all && found.length ? resolve7(found) : reject(getNotFoundError(cmd));
+          return opt.all && found.length ? resolve8(found) : reject(getNotFoundError(cmd));
         const ppRaw = pathEnv[i];
         const pathPart = /^".*"$/.test(ppRaw) ? ppRaw.slice(1, -1) : ppRaw;
         const pCmd = path.join(pathPart, cmd);
         const p = !pathPart && /^\.[\\\/]/.test(cmd) ? cmd.slice(0, 2) + pCmd : pCmd;
-        resolve7(subStep(p, i, 0));
+        resolve8(subStep(p, i, 0));
       });
-      const subStep = (p, i, ii) => new Promise((resolve7, reject) => {
+      const subStep = (p, i, ii) => new Promise((resolve8, reject) => {
         if (ii === pathExt.length)
-          return resolve7(step(i + 1));
+          return resolve8(step(i + 1));
         const ext = pathExt[ii];
         isexe(p + ext, { pathExt: pathExtExe }, (er, is) => {
           if (!er && is) {
             if (opt.all)
               found.push(p + ext);
             else
-              return resolve7(p + ext);
+              return resolve8(p + ext);
           }
-          return resolve7(subStep(p, i, ii + 1));
+          return resolve8(subStep(p, i, ii + 1));
         });
       });
       return cb ? step(0).then((res) => cb(null, res), cb) : step(0);
@@ -620,17 +620,17 @@ function openTaskChannel() {
   return channel;
 }
 function nextTask() {
-  return new Promise((resolve7) => {
+  return new Promise((resolve8) => {
     if (typeof MessageChannel !== "function") {
       if (typeof setImmediate === "function") {
-        setImmediate(resolve7);
+        setImmediate(resolve8);
       } else {
-        setTimeout(resolve7, 0);
+        setTimeout(resolve8, 0);
       }
       return;
     }
     taskChannel ??= openTaskChannel();
-    if (tasksAwaited.push(resolve7) === 1) {
+    if (tasksAwaited.push(resolve8) === 1) {
       taskChannel.receiver.ref?.();
     }
     taskChannel.sender.postMessage(void 0);
@@ -969,11 +969,11 @@ var Connection = class {
     const id = this.nextRequestId++;
     let cancel = () => {
     };
-    const response = new Promise((resolve7, reject) => {
+    const response = new Promise((resolve8, reject) => {
       const pendingResponse = {
         resolve: (value) => {
           try {
-            resolve7(mapResponse ? mapResponse(value) : value);
+            resolve8(mapResponse ? mapResponse(value) : value);
           } catch (error2) {
             reject(error2);
           }
@@ -1051,8 +1051,8 @@ var Connection = class {
     this.stream = stream2;
     this.staticHandlers = handlers2;
     this.fallbackHandlers = [...options?.fallbackHandlers ?? []];
-    this.closedPromise = new Promise((resolve7) => {
-      this.abortController.signal.addEventListener("abort", () => resolve7());
+    this.closedPromise = new Promise((resolve8) => {
+      this.abortController.signal.addEventListener("abort", () => resolve8());
     });
     void nextTask();
     void this.receive();
@@ -7774,8 +7774,8 @@ var AsyncQueue = class {
     if (this.failed) {
       return Promise.reject(this.failure);
     }
-    return new Promise((resolve7, reject) => {
-      this.waiters.push({ resolve: resolve7, reject });
+    return new Promise((resolve8, reject) => {
+      this.waiters.push({ resolve: resolve8, reject });
     });
   }
 };
@@ -11298,13 +11298,13 @@ function cloneInitialization(initialization) {
   return structuredClone(initialization);
 }
 function deferred() {
-  let resolve7;
+  let resolve8;
   let reject;
   const promise = new Promise((resolvePromise, rejectPromise) => {
-    resolve7 = resolvePromise;
+    resolve8 = resolvePromise;
     reject = rejectPromise;
   });
-  return { promise, resolve: resolve7, reject };
+  return { promise, resolve: resolve8, reject };
 }
 var InitializationState = class {
   phase = "uninitialized";
@@ -11828,14 +11828,14 @@ var AsyncQueue2 = class {
     if (this.failed) {
       return Promise.reject(this.failure);
     }
-    return new Promise((resolve7, reject) => {
+    return new Promise((resolve8, reject) => {
       const cleanup = () => {
         signal?.removeEventListener("abort", onAbort);
       };
       const waiter = {
         resolve: (value) => {
           cleanup();
-          resolve7(value);
+          resolve8(value);
         },
         reject: (error2) => {
           cleanup();
@@ -12948,8 +12948,8 @@ var RoutedAgentConnection = class {
   constructor(stream2, startRequested, routeInitialize) {
     this.startRequested = startRequested;
     this.routeInitialize = routeInitialize;
-    this.closed = new Promise((resolve7) => {
-      this.finish = resolve7;
+    this.closed = new Promise((resolve8) => {
+      this.finish = resolve8;
     });
     this.reader = stream2.readable.getReader();
     this.writer = stream2.writable.getWriter();
@@ -17434,7 +17434,7 @@ function killVersionProbeTree(child) {
   }
 }
 function probePiVersion(cmd, cwd) {
-  return new Promise((resolve7, reject) => {
+  return new Promise((resolve8, reject) => {
     const launcher = resolveWindowsLauncher(cmd, cwd);
     const child = (0, import_cross_spawn.default)(launcher?.command ?? cmd, [...launcher?.args ?? [], "--version"], {
       cwd,
@@ -17487,7 +17487,7 @@ function probePiVersion(cmd, cwd) {
       }
       settled = true;
       clearTimeout(timer);
-      resolve7(version2);
+      resolve8(version2);
     });
   });
 }
@@ -17583,11 +17583,11 @@ var PiRpcProcess = class _PiRpcProcess {
   static shuttingDown = false;
   static async shutdownChildren() {
     this.shuttingDown = true;
-    await Promise.all(Array.from(this.children, (child) => new Promise((resolve7) => {
+    await Promise.all(Array.from(this.children, (child) => new Promise((resolve8) => {
       const deadline = setTimeout(() => child.kill("SIGKILL"), 2e3);
       child.once("close", () => {
         clearTimeout(deadline);
-        resolve7();
+        resolve8();
       });
       if (!child.killed) child.kill("SIGTERM");
     })));
@@ -17710,10 +17710,10 @@ var PiRpcProcess = class _PiRpcProcess {
     this.children.add(child);
     child.once("close", () => this.children.delete(child));
     try {
-      await new Promise((resolve7, reject) => {
+      await new Promise((resolve8, reject) => {
         const onSpawn = () => {
           cleanup();
-          resolve7();
+          resolve8();
         };
         const onError = (err) => {
           cleanup();
@@ -17902,7 +17902,7 @@ var PiRpcProcess = class _PiRpcProcess {
     const timeoutMs = opts?.timeoutMs;
     const line = `${JSON.stringify(withId)}
 `;
-    return new Promise((resolve7, reject) => {
+    return new Promise((resolve8, reject) => {
       let timer;
       const drop = () => {
         if (timer !== void 0) {
@@ -17916,7 +17916,7 @@ var PiRpcProcess = class _PiRpcProcess {
           if (!drop()) return;
           try {
             opts?.onResponse?.(res);
-            resolve7(res);
+            resolve8(res);
           } catch (error2) {
             reject(error2);
           }
@@ -17942,7 +17942,7 @@ var PiRpcProcess = class _PiRpcProcess {
   }
   writeLine(line) {
     if (this.terminalError) return Promise.reject(this.terminalError);
-    return new Promise((resolve7, reject) => {
+    return new Promise((resolve8, reject) => {
       try {
         this.child.stdin.write(line, (error2) => {
           if (error2) {
@@ -17951,7 +17951,7 @@ var PiRpcProcess = class _PiRpcProcess {
             reject(this.terminalError ?? error2);
             return;
           }
-          resolve7();
+          resolve8();
         });
       } catch (error2) {
         reject(error2);
@@ -18074,12 +18074,17 @@ function buildMcpDescriptor(servers, binding) {
 }
 function validateMcpServers(servers = []) {
   const acp = [];
-  const names = /* @__PURE__ */ new Map();
-  for (const { name } of servers) names.set(name, (names.get(name) ?? 0) + 1);
+  const namespace = (name) => name.replaceAll("-", "_");
+  const counts = /* @__PURE__ */ new Map();
+  for (const { name } of servers) {
+    if (typeof name !== "string") continue;
+    const key = namespace(name);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
   for (const server2 of servers) {
     if (!("type" in server2) || server2.type !== "acp") continue;
     const { name, serverId } = server2;
-    if (typeof name !== "string" || !/^[A-Za-z0-9_-]+$/.test(name) || name in Object.prototype || names.get(name) !== 1 || typeof serverId !== "string" || !serverId.trim()) {
+    if (typeof name !== "string" || !/^[A-Za-z0-9_-]+$/.test(name) || name in Object.prototype || counts.get(namespace(name)) !== 1 || typeof serverId !== "string" || !serverId.trim()) {
       throw AgentError.invalidParams("ACP MCP servers require a unique Pi server name and nonempty serverId");
     }
     acp.push({ type: "acp", name, serverId });
@@ -19403,7 +19408,7 @@ function waitForDialog(event, host, request) {
   const timeout = event.timeout;
   const timeoutMs = typeof timeout === "number" && Number.isFinite(timeout) && timeout > 0 ? timeout : void 0;
   const deadline = timeoutMs === void 0 ? void 0 : performance.now() + timeoutMs;
-  return new Promise((resolve7) => {
+  return new Promise((resolve8) => {
     let settled = false;
     let timer;
     const finish = (result) => {
@@ -19411,7 +19416,7 @@ function waitForDialog(event, host, request) {
       settled = true;
       if (timer !== void 0) clearTimeout(timer);
       for (const signal of signals) signal.removeEventListener("abort", aborted2);
-      resolve7(result);
+      resolve8(result);
     };
     const aborted2 = () => finish({ state: "cancelled" });
     const expire = () => {
@@ -20653,6 +20658,7 @@ function deriveTurnUsage(pre, post) {
   return { totalTokens: after, inputTokens: before, outputTokens: after - before };
 }
 var KEEPALIVE_DEFAULT_INTERVAL_MS = 75e3;
+var CANCEL_SETTLE_TIMEOUT_MS = 1e4;
 function keepaliveIntervalMs() {
   const raw = Number(process.env.PI_ACP_KEEPALIVE_MS);
   if (!Number.isFinite(raw) || raw < 0) return KEEPALIVE_DEFAULT_INTERVAL_MS;
@@ -20816,6 +20822,7 @@ var PiAcpSession = class {
     const turn = this.pendingTurn;
     clearTimeout(turn?.lonewolf?.deadline);
     clearTimeout(turn?.deferred?.deadline);
+    clearTimeout(turn?.cancelDeadline);
     this.pendingTurn = null;
     const queued = this.turnQueue.splice(0);
     void this.flushEmits().then(() => {
@@ -20869,8 +20876,8 @@ var PiAcpSession = class {
         this.emitQueueState(Boolean(this.pendingTurn));
       }
     };
-    const turnPromise = new Promise((resolve7, reject) => {
-      queued = { message: expandedMessage, images, title, resolve: resolve7, reject, acp };
+    const turnPromise = new Promise((resolve8, reject) => {
+      queued = { message: expandedMessage, images, title, resolve: resolve8, reject, acp };
       signal?.addEventListener("abort", abort, { once: true });
       if (this.isExecutionBusy()) {
         this.turnQueue.push(queued);
@@ -20898,7 +20905,18 @@ var PiAcpSession = class {
     }
     await this.abortTurn();
   }
+  armCancelDeadline(turn) {
+    if (!turn || turn.cancelDeadline) return;
+    turn.cancelDeadline = setTimeout(() => {
+      if (this.pendingTurn === turn && !turn.completing) {
+        process.stderr.write(`[pi-acp] session ${this.sessionId}: cancel timed out waiting for agent_settled; terminating Pi process
+`);
+        this.dispose("cancelled");
+      }
+    }, CANCEL_SETTLE_TIMEOUT_MS).unref();
+  }
   async abortTurn() {
+    this.armCancelDeadline(this.pendingTurn);
     const gate = this.pendingTurn?.lonewolf;
     const revoke = gate && this.proc.prompt(`/lonewolf cancel-submission ${gate.chainId} ${gate.chainIndex} ${gate.u1}`, [], 5e3);
     await Promise.all([revoke, this.proc.abort(), this.pendingTurn?.checkingSession]);
@@ -20950,8 +20968,8 @@ var PiAcpSession = class {
   beginReplay() {
     if (this.replaying) return;
     this.replaying = true;
-    this.replayFinished = new Promise((resolve7) => {
-      this.finishReplay = resolve7;
+    this.replayFinished = new Promise((resolve8) => {
+      this.finishReplay = resolve8;
     });
   }
   waitForReplay() {
@@ -21136,6 +21154,8 @@ var PiAcpSession = class {
     if (turn.checkingSession) await turn.checkingSession;
     if (this.pendingTurn !== turn || turn.completing || !turn.acknowledged || turn.lonewolf || turn.deferred) return;
     turn.completing = true;
+    clearTimeout(turn.cancelDeadline);
+    turn.cancelDeadline = void 0;
     this.tools.failOutstanding(this.cancelRequested ? "Cancelled." : "Turn ended before the tool completed.");
     const postStats = await this.publishContextUsage();
     if (this.pendingTurn !== turn) return;
@@ -21149,8 +21169,8 @@ var PiAcpSession = class {
     } else {
       const preStats = await Promise.race([
         turn.preStats,
-        new Promise((resolve7) => {
-          const timer = setTimeout(resolve7, SESSION_STATS_TIMEOUT_MS, null);
+        new Promise((resolve8) => {
+          const timer = setTimeout(resolve8, SESSION_STATS_TIMEOUT_MS, null);
           timer.unref?.();
         })
       ]);
@@ -22122,7 +22142,7 @@ var import_cross_spawn3 = __toESM(require_cross_spawn(), 1);
 import { existsSync as existsSync6, readFileSync as readFileSync8, readdirSync as readdirSync5, statSync as statSync5 } from "node:fs";
 import { join as join9, basename as basename2 } from "node:path";
 function runCapture(cmd, args, timeoutMs) {
-  return new Promise((resolve7) => {
+  return new Promise((resolve8) => {
     let child;
     try {
       const launcher = resolveWindowsLauncher(cmd);
@@ -22132,7 +22152,7 @@ function runCapture(cmd, args, timeoutMs) {
         env: getPiChildEnv()
       });
     } catch {
-      resolve7(null);
+      resolve8(null);
       return;
     }
     let stdout = "";
@@ -22143,8 +22163,8 @@ function runCapture(cmd, args, timeoutMs) {
     child.stderr?.on("data", (chunk) => {
       stderr += chunk;
     });
-    child.on("error", () => resolve7(null));
-    child.on("close", () => resolve7({ stdout, stderr }));
+    child.on("error", () => resolve8(null));
+    child.on("close", () => resolve8({ stdout, stderr }));
   });
 }
 var installedPiVersion = null;
@@ -22466,9 +22486,10 @@ async function setSessionModel(proc, requestedModelId) {
 // src/acp/core/catalog.ts
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { readFileSync as readFileSync9 } from "node:fs";
-import { join as join10 } from "node:path";
+import { readFileSync as readFileSync9, statSync as statSync6 } from "node:fs";
+import { join as join10, resolve as resolve7 } from "node:path";
 var execFileAsync = promisify(execFile);
+var MAX_CACHED_CATALOGS = 64;
 var catalogs = /* @__PURE__ */ new Map();
 var exactThinking = /* @__PURE__ */ new Map();
 var levelOrder = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -22524,52 +22545,78 @@ async function listModels(cwd) {
   });
   return parseModels(stdout).map(applyStaticThinking);
 }
-async function getModelCatalog(cwd, modelId) {
-  const key = `${getPiAgentDir()}\0${process.env.PI_ACP_PI_COMMAND ?? ""}\0${cwd}`;
-  let pending = catalogs.get(key);
-  if (!pending) {
-    pending = listModels(cwd).then((models) => {
-      const options2 = [];
-      if (models.length) options2.push({
-        type: "select",
-        configId: "model",
-        category: "model",
-        name: "Model",
-        currentValue: `${models[0].provider}/${models[0].id}`,
-        options: models.map((model) => ({ value: `${model.provider}/${model.id}`, name: `${model.provider} ${model.id}` }))
-      });
-      options2.push({
-        type: "select",
-        configId: "thought_level",
-        category: "thought_level",
-        name: "Thinking",
-        currentValue: models[0]?.levels?.includes("medium") ? "medium" : "off",
-        options: (models[0]?.levels ?? ["off"]).map((value) => ({ value, name: `Thinking: ${value}` }))
-      });
-      return options2;
-    }).catch((error2) => {
-      catalogs.delete(key);
-      throw error2;
-    });
-    catalogs.set(key, pending);
-  }
-  const options = await pending;
-  const exact = modelId ? exactThinking.get(key)?.get(modelId) : void 0;
-  if (!exact) return options;
+function configStamp(agentDir, cwd) {
+  const paths = [
+    join10(agentDir, "models.json"),
+    join10(agentDir, "models-store.json"),
+    join10(agentDir, "settings.json"),
+    resolve7(cwd, ".pi", "settings.json")
+  ];
+  return paths.map((path) => {
+    const stat = statSync6(path, { throwIfNoEntry: false });
+    return stat ? `${stat.mtimeMs}:${stat.size}` : "0";
+  }).join("|");
+}
+function withThinkingLevels(options, levels) {
   const thinking = options.find((option) => option.configId === "thought_level");
   if (!thinking) return options;
   const selected = thinking.currentValue;
   return options.map((option) => option.configId !== "thought_level" ? option : {
     ...option,
-    currentValue: exact.includes(selected) ? selected : exact[0] ?? "off",
-    options: exact.map((value) => ({ value, name: `Thinking: ${value}` }))
+    currentValue: levels.includes(selected) ? selected : levels[0] ?? "off",
+    options: levels.map((value) => ({ value, name: `Thinking: ${value}` }))
   });
+}
+async function getModelCatalog(cwd, modelId) {
+  const agentDir = getPiAgentDir();
+  const key = `${agentDir}\0${process.env.PI_ACP_PI_COMMAND ?? ""}\0${cwd}`;
+  const stamp = configStamp(agentDir, cwd);
+  let entry = catalogs.get(key);
+  if (!entry || entry.stamp !== stamp) {
+    const pending = listModels(cwd).then((models2) => {
+      const defaultOptions2 = [];
+      if (models2.length) defaultOptions2.push({
+        type: "select",
+        configId: "model",
+        category: "model",
+        name: "Model",
+        currentValue: `${models2[0].provider}/${models2[0].id}`,
+        options: models2.map((model) => ({ value: `${model.provider}/${model.id}`, name: `${model.provider} ${model.id}` }))
+      });
+      defaultOptions2.push({
+        type: "select",
+        configId: "thought_level",
+        category: "thought_level",
+        name: "Thinking",
+        currentValue: models2[0]?.levels?.includes("medium") ? "medium" : "off",
+        options: (models2[0]?.levels ?? ["off"]).map((value) => ({ value, name: `Thinking: ${value}` }))
+      });
+      return { models: models2, defaultOptions: defaultOptions2 };
+    }).catch((error2) => {
+      if (catalogs.get(key)?.pending === pending) catalogs.delete(key);
+      throw error2;
+    });
+    if (!catalogs.has(key) && catalogs.size >= MAX_CACHED_CATALOGS) catalogs.delete(catalogs.keys().next().value);
+    entry = { stamp, pending };
+    catalogs.set(key, entry);
+  }
+  const { models, defaultOptions } = await entry.pending;
+  if (!modelId) return defaultOptions;
+  const exact = exactThinking.get(key)?.get(modelId);
+  if (exact) return withThinkingLevels(defaultOptions, exact);
+  const matched = models.find((model) => `${model.provider}/${model.id}` === modelId);
+  if (!matched?.levels) return defaultOptions;
+  return withThinkingLevels(defaultOptions, matched.levels);
 }
 function recordExactThinking(cwd, modelId, levels) {
   const key = `${getPiAgentDir()}\0${process.env.PI_ACP_PI_COMMAND ?? ""}\0${cwd}`;
-  const models = exactThinking.get(key) ?? /* @__PURE__ */ new Map();
+  let models = exactThinking.get(key);
+  if (!models) {
+    if (exactThinking.size >= MAX_CACHED_CATALOGS) exactThinking.delete(exactThinking.keys().next().value);
+    models = /* @__PURE__ */ new Map();
+    exactThinking.set(key, models);
+  }
   models.set(modelId, [...levels]);
-  exactThinking.set(key, models);
 }
 
 // src/acp/core/builtin-commands.ts
@@ -22836,6 +22883,13 @@ async function runBuiltinCommand(cmd, ctx, onMatch) {
 }
 
 // src/acp/core/agent.ts
+function checkMcpBinding(session) {
+  const mcp = session.mcpInjection;
+  if (mcp?.signal?.aborted && !mcp.degraded) {
+    session.dispose();
+    throw new AgentError(-32800, "Request cancelled");
+  }
+}
 function checkInitialConfig(params) {
   validateMcpServers(params.mcpServers);
   if (params.configOptions === void 0) return;
@@ -22902,6 +22956,7 @@ var PiAcpAgent = class {
   idempotencyKeys = /* @__PURE__ */ new Map();
   respawnGuard = new RespawnGuard();
   dispose() {
+    this.idempotencyKeys.clear();
     this.sessions.disposeAll();
   }
   /** Resolves a known child subagent session owned by any active root session. */
@@ -22999,7 +23054,7 @@ var PiAcpAgent = class {
         if (title) await session.publishTitle(title, null);
         return session;
       } catch (err) {
-        this.sessions.close(sessionId);
+        if (this.sessions.maybeGet(sessionId) === session) this.sessions.close(sessionId);
         throw err;
       }
     })();
@@ -23104,6 +23159,7 @@ var PiAcpAgent = class {
       fileCommands,
       updateNotice
     });
+    checkMcpBinding(session);
     const mcpSection = buildMcpStartupSection(session.mcpInjection);
     if (mcpSection) preludeText = preludeText ? `${preludeText}${mcpSection}` : mcpSection;
     if (preludeText) session.setStartupInfo(preludeText);
@@ -23133,6 +23189,7 @@ var PiAcpAgent = class {
     const previous = keys.get(key);
     if (previous) return previous;
     const request = this.performPrompt(params, signal);
+    if (keys.size >= 1e3) keys.delete(keys.keys().next().value);
     keys.set(key, request);
     this.idempotencyKeys.set(params.sessionId, keys);
     try {
@@ -23263,6 +23320,7 @@ var PiAcpAgent = class {
       this.store.upsert({ sessionId: params.sessionId, cwd: params.cwd, sessionFile: stored.sessionFile });
       const messages = piMessagesList(await session.proc.getMessages());
       await restoreMessagesWithSubagents(session, messages, (update) => this.conn.sessionUpdate({ sessionId: session.sessionId, update }));
+      checkMcpBinding(session);
       this.advertiseCommandsAfter(session, { enableSkillCommands, fileCommands });
       return { configOptions, models, modes, _meta: { piAcp: { startupInfo: null } } };
     } catch (err) {
@@ -23341,9 +23399,10 @@ var PiAcpAgent = class {
       await applyInitialConfigOptions(proc, params.configOptions);
       const { configOptions, modes, models } = await getSessionConfiguration(proc);
       if (models) recordExactThinking(params.cwd, models.currentModelId, modes.availableModes.map((mode) => mode.id));
+      checkMcpBinding(session);
       return { sessionId, modes, configOptions };
     } catch (err) {
-      this.sessions.close(sessionId);
+      if (this.sessions.maybeGet(sessionId) === session) this.sessions.close(sessionId);
       throw err;
     }
   }
@@ -23390,10 +23449,11 @@ var PiAcpAgent = class {
         sessionId: session.sessionId,
         update: { type: "turn_state", state: session.isTurnActive() ? "running" : "idle", ...backgroundSnapshot(session) }
       });
+      checkMcpBinding(session);
       this.lastSessionCwd = session.cwd;
       return { configOptions, modes };
     } catch (err) {
-      if (!existing) this.sessions.close(session.sessionId);
+      if (!existing && this.sessions.maybeGet(session.sessionId) === session) this.sessions.close(session.sessionId);
       throw err;
     }
   }
@@ -23473,6 +23533,7 @@ var PiAcpAgent = class {
     await this.restoringSessions.get(params.sessionId)?.catch(() => {
     });
     this.sessions.close(params.sessionId);
+    this.idempotencyKeys.delete(params.sessionId);
     return {};
   }
   async deleteSession(params) {
@@ -23637,7 +23698,7 @@ async function readRequestBody(req, maxRequestBodyBytes) {
     throw new RequestBodyTooLargeError(maxRequestBodyBytes);
   }
   const decoder = new TextDecoder();
-  return new Promise((resolve7, reject) => {
+  return new Promise((resolve8, reject) => {
     let body = "";
     let receivedBytes = 0;
     let settled = false;
@@ -23684,7 +23745,7 @@ async function readRequestBody(req, maxRequestBodyBytes) {
         return;
       }
       settled = true;
-      resolve7(body + decoder.decode());
+      resolve8(body + decoder.decode());
     };
     const onError = (error2) => {
       settleRejected(error2);
@@ -23839,11 +23900,11 @@ var McpOverAcpHttpBridge = class {
         }
       });
     });
-    await new Promise((resolve7, reject) => {
+    await new Promise((resolve8, reject) => {
       state.server.once("error", reject);
       state.server.listen(0, "127.0.0.1", () => {
         state.server.off("error", reject);
-        resolve7();
+        resolve8();
       });
     });
     state.server.on("error", (error2) => {
@@ -23983,8 +24044,8 @@ var McpOverAcpHttpBridge = class {
     if (!resolver)
       return {};
     let stopWaiting;
-    const abandoned = new Promise((resolve7) => {
-      stopWaiting = () => resolve7(void 0);
+    const abandoned = new Promise((resolve8) => {
+      stopWaiting = () => resolve8(void 0);
       signal.addEventListener("abort", stopWaiting, { once: true });
     });
     let attribution;
@@ -24337,6 +24398,9 @@ var SessionMcp = class extends McpOverAcpCaller {
   }
   binder({ requestId, method, params, signal: setupSignal }) {
     const existingId = method === "session/load" || method === "session/resume" ? params.sessionId : void 0;
+    if (existingId && [...this.pending.values()].some((setup) => setup.sessionId === existingId)) {
+      throw RequestError.invalidParams("Session restoration already in progress");
+    }
     return async (servers) => {
       const { client } = this.connection;
       const signal = AbortSignal.any([this.connection.signal, setupSignal]);
@@ -24349,16 +24413,16 @@ var SessionMcp = class extends McpOverAcpCaller {
       const revoke = () => {
         if (controller.signal.aborted) return;
         signal.removeEventListener("abort", revoke);
-        if (this.pending.get(requestId) === confirm) this.pending.delete(requestId);
+        if (this.pending.get(requestId)?.confirm === confirm) this.pending.delete(requestId);
         for (const id of ids) this.routes.delete(id);
-        controller.abort();
+        controller.abort(signal.reason);
       };
       const confirm = (result) => {
         const id = existingId ?? (result && typeof result === "object" && "sessionId" in result ? result.sessionId : void 0);
         if (result == null || typeof id !== "string" || !id) return revoke();
         scope.sessionId = id;
       };
-      this.pending.set(requestId, confirm);
+      this.pending.set(requestId, { sessionId: existingId, confirm });
       signal.addEventListener("abort", revoke, { once: true });
       try {
         for (const { name, serverId } of servers) {
@@ -24378,7 +24442,7 @@ var SessionMcp = class extends McpOverAcpCaller {
   }
   /** Returning from a handler is too early: wait for the actual setup response write. */
   sent(id, result) {
-    const confirm = this.pending.get(id);
+    const confirm = this.pending.get(id)?.confirm;
     this.pending.delete(id);
     confirm?.(result);
   }
@@ -24896,8 +24960,8 @@ function connectPiAgent(stream2) {
 // src/acp/main.ts
 var input = new WritableStream({
   write(chunk) {
-    return new Promise((resolve7, reject) => {
-      process.stdout.write(chunk, (err) => err ? reject(err) : resolve7());
+    return new Promise((resolve8, reject) => {
+      process.stdout.write(chunk, (err) => err ? reject(err) : resolve8());
     });
   }
 });

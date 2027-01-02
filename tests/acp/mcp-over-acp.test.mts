@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
+import { setImmediate } from 'node:timers/promises'
 import test, { type TestContext } from 'node:test'
 import * as v1 from '@agentclientprotocol/sdk/unstable'
 import * as v2 from '@agentclientprotocol/sdk/experimental/v2/unstable'
@@ -26,11 +27,15 @@ async function fixture(t: TestContext, version: 1 | 2) {
   process.env = { ...env, PI_CODING_AGENT_DIR: cwd, PI_ACP_PI_COMMAND: join(cwd, 'no-pi') }
   const input = new TransformStream()
   const output = new TransformStream()
-  const controls = { fail: false, beforeReady: (_proc: FakePiRpcProcess) => {}, onWait: (_op: Operation) => {}, beforeSetup: async () => {} }
+  const controls = {
+    fail: false, beforeReady: (_proc: FakePiRpcProcess, _signal: AbortSignal) => {}, onWait: (_op: Operation) => {},
+    beforeSetup: async () => {}, beforeUpdate: async (_type: string) => {}
+  }
   const writer = output.writable.getWriter()
   const server = connectPiAgent({ readable: input.readable, writable: new WritableStream({
     async write(message) {
-      if ('result' in message && (message.result as any)?.sessionId) await controls.beforeSetup()
+      if ('result' in message && (message.result as any)?.configOptions) await controls.beforeSetup()
+      if ('method' in message && message.method === 'session/update') await controls.beforeUpdate((message.params as any).update.sessionUpdate)
       await writer.write(message)
     }
   }) })
@@ -39,7 +44,8 @@ async function fixture(t: TestContext, version: 1 | 2) {
     ? v1.client().onRequest(v1.methods.client.mcp.message, provider.handleRequest)
     : v2.client().onRequest(v2.methods.client.mcp.message, provider.handleRequest)
   const peer = app.connect({ readable: output.readable, writable: input.writable })
-  const request = (method: string, params: unknown) => (peer.agent as v1.ClientContext).request<Record<string, any>>(method, params)
+  const request = (method: string, params: unknown, options?: v1.SendRequestOptions) =>
+    (peer.agent as v1.ClientContext).request<Record<string, any>>(method, params, options)
   const received: Operation[] = []
   const runtimes: Array<{ pi: McpClient; proc: FakePiRpcProcess; config: Endpoint; posts: string[]; file: string; id: string }> = []
   t.after(async () => {
@@ -79,7 +85,7 @@ async function fixture(t: TestContext, version: 1 | 2) {
     assert.equal(existsSync(plan.descriptorPath), false)
     if (servers.size > 1) {
       assert.deepEqual(servers.get('stdio'), { command: '/bin/echo', args: [], env: {} })
-      assert.deepEqual(servers.get('http'), { url: 'https://example.test/mcp', headers: { X: 'literal' } })
+      assert.deepEqual(servers.get('Editor'), { url: 'https://example.test/mcp', headers: { X: 'literal' } })
     }
     const config = servers.get('editor') as Endpoint
     assert.equal(config.protocol, protocol)
@@ -101,7 +107,8 @@ async function fixture(t: TestContext, version: 1 | 2) {
     assert.deepEqual((await pi.listTools()).map(tool => tool.name), ['echo'])
     await assert.rejects(pi.callTool('early'), /not active/)
     if (controls.fail) throw new Error('spawn failed')
-    controls.beforeReady(proc)
+    assert.ok(plan.signal)
+    await controls.beforeReady(proc, plan.signal)
     return proc
   })
   return { setup, request, runtimes, received, controls, disconnect: () => input.writable.close() }
@@ -115,9 +122,16 @@ for (const version of [1, 2] as const) {
     if (version === 1) assert.equal(result.agentCapabilities.mcpCapabilities.acp, true)
     else assert.deepEqual(result.capabilities.session.mcp.acp, {})
     const spawn = t.mock.method(PiRpcProcess, 'spawn', () => { throw new Error('unexpected spawn') })
+    const editor = { ...declaration, name: 'my-editor' }
+    const alias = 'my_editor'
     let id = 2
-    for (const mcpServers of [[{ ...declaration, name: ' ' }], [{ ...declaration, name: 'bad.name' }], [{ ...declaration, serverId: '' }],
-      [{ ...declaration, serverId: undefined }], [declaration, declaration]]) {
+    for (const mcpServers of [
+      [{ ...declaration, name: ' ' }], [{ ...declaration, name: 'bad.name' }], [{ ...declaration, serverId: '' }],
+      [{ ...declaration, serverId: undefined }], [declaration, declaration],
+      [editor, { ...declaration, name: alias, serverId: 'other' }],
+      [{ type: 'http', name: alias, url: 'https://example.test/mcp', headers: [] }, editor],
+      [editor, { ...(version === 2 ? { type: 'stdio' } : {}), name: alias, command: '/bin/echo', args: [], env: [] }]
+    ]) {
       const response = await wire.request(id++, 'session/new', { cwd: process.cwd(), mcpServers })
       assert.equal((response.error as any)?.code, -32602)
     }
@@ -128,7 +142,8 @@ for (const version of [1, 2] as const) {
     const { request, setup, received, runtimes, controls } = await fixture(t, version)
     const created = await request('session/new', { ...setup, mcpServers: [...setup.mcpServers,
       { ...(version === 2 ? { type: 'stdio' } : {}), name: 'stdio', command: '/bin/echo', args: [], env: [] },
-      { type: 'http', name: 'http', url: 'https://example.test/mcp', headers: [{ name: 'X', value: 'literal' }] }] })
+      // Pi keeps the HTTP server "Editor" distinct from the ACP server "editor".
+      { type: 'http', name: 'Editor', url: 'https://example.test/mcp', headers: [{ name: 'X', value: 'literal' }] }] })
     const { pi, posts, config, file } = runtimes[0]!
     assert.deepEqual(posts, ['server/discover', 'tools/list', 'tools/call'])
     assert.deepEqual(received.map(op => [op.method, op.sessionId]), [['server/discover', undefined], ['tools/list', undefined]])
@@ -180,6 +195,67 @@ for (const version of [1, 2] as const) {
     assert.equal(received.at(-1)?.sessionId, b.id)
   })
 
+  test(`v${version} rejects concurrent restores through startup, history, replay and response write`, { timeout: 10000 }, async t => {
+    const { request, setup, runtimes, controls, received } = await fixture(t, version)
+    const { sessionId } = await request('session/new', setup)
+    await request('session/close', { sessionId })
+    const restore = { ...setup, sessionId }
+    const overlaps: Promise<unknown>[] = []
+    const overlap = async () => {
+      overlaps.push(request('session/resume', restore).catch(error => error.code))
+      // The SDK serializes writes. Dispatch the request now, read its reply after unblocking.
+      await setImmediate()
+    }
+    controls.beforeReady = async proc => {
+      await overlap()
+      proc.getMessages = async () => {
+        await overlap()
+        return { messages: [{ role: 'user', timestamp: 123, content: [{ type: 'text', text: 'history' }] }] }
+      }
+    }
+    controls.beforeUpdate = async type => {
+      if (type === (version === 1 ? 'user_message_chunk' : 'replay_complete')) await overlap()
+    }
+    controls.beforeSetup = async () => {
+      controls.beforeSetup = async () => {}
+      await overlap()
+    }
+    if (version === 1) await request('session/load', restore)
+    else await request('session/resume', { ...restore, replayFrom: { type: 'start' } })
+    assert.deepEqual(await Promise.all(overlaps), [-32602, -32602, -32602, -32602])
+    await request('session/resume', restore)
+    assert.equal(runtimes.length, 2)
+    await runtimes[1]!.pi.callTool('echo')
+    assert.equal(received.at(-1)?.sessionId, sessionId)
+  })
+
+  test(`v${version} a late cold resume failure cannot close a replacement binding`, { timeout: 10000 }, async t => {
+    const { request, setup, runtimes, controls, received } = await fixture(t, version)
+    const { sessionId } = await request('session/new', setup)
+    await request('session/close', { sessionId })
+    const restore = { ...setup, sessionId }
+    let fail!: (error: Error) => void
+    const reading = new Promise<void>(resolve => {
+      controls.beforeReady = proc => {
+        proc.getMessages = () => new Promise((_, reject) => { fail = reject; resolve() })
+      }
+    })
+    const first = assert.rejects(request('session/resume', restore))
+    await reading
+    await assert.rejects(request('session/resume', restore), { code: -32602 })
+    if (version === 1) await assert.rejects(request('session/load', restore), { code: -32602 })
+    await request('session/close', { sessionId })
+    controls.beforeReady = () => {}
+    await request('session/resume', restore)
+    fail(new Error('late history failure'))
+    await first
+    assert.equal(runtimes[1]!.proc.disposeCount, 1)
+    await assert.rejects(runtimes[1]!.pi.listTools(), /binding closed/)
+    assert.equal(runtimes[2]!.proc.disposeCount, 0)
+    await runtimes[2]!.pi.callTool('echo')
+    assert.equal(received.at(-1)?.sessionId, sessionId)
+  })
+
   test(`v${version} active resume reuses declarations; cold resume, load and fork bind afresh`, { timeout: 10000 }, async t => {
     const { request, setup, runtimes, received } = await fixture(t, version)
     const { sessionId } = await request('session/new', setup)
@@ -210,6 +286,32 @@ for (const version of [1, 2] as const) {
     assert.equal(received.at(-1)?.sessionId, sessionId)
   })
 }
+
+test('v2 cancellation during the last cold resume update returns -32800 and revokes the binding', { timeout: 10000 }, async t => {
+  const { request, setup, runtimes, controls } = await fixture(t, 2)
+  const { sessionId } = await request('session/new', setup)
+  await request('session/close', { sessionId })
+  const cancel = new AbortController()
+  const revoked = new Promise<void>(resolve => {
+    controls.beforeReady = (proc, signal) => signal.addEventListener('abort', () => {
+      // PiRpcProcess stops on binding abort and reports the terminal event to the session.
+      proc.emit({ type: 'pi_acp_process_error', message: 'pi process disposed' })
+      resolve()
+    }, { once: true })
+  })
+  controls.beforeUpdate = async type => {
+    if (type !== 'state_update') return
+    cancel.abort()
+    await revoked
+  }
+  // Send $/cancel_request but keep waiting for the server's actual response.
+  await assert.rejects(request('session/resume', { ...setup, sessionId }, {
+    cancellationSignal: cancel.signal, stopWaitingOnCancel: false
+  }), { code: -32800 })
+  assert.equal(runtimes[1]!.proc.disposeCount, 1)
+  assert.equal((await request('session/status', { sessionId })).status, 'saved')
+  await assert.rejects(runtimes[1]!.pi.listTools(), /binding closed/)
+})
 
 test('duplicate process IDs and failed load replay do not leave a second live binding', { timeout: 10000 }, async t => {
   const { request, setup, runtimes, controls, received } = await fixture(t, 1)

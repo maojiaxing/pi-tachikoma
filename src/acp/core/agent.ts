@@ -76,6 +76,15 @@ export type PromptParams = {
 export type SetSessionModeParams = { sessionId: string; modeId: string }
 export type SetSessionConfigOptionParams = { sessionId: string; configId: string; value: unknown }
 
+// The last awaited setup step may finish after cancellation has revoked the bridge.
+function checkMcpBinding(session: PiAcpSession): void {
+  const mcp = session.mcpInjection
+  if (mcp?.signal?.aborted && !mcp.degraded) {
+    session.dispose()
+    throw new AgentError(-32800, 'Request cancelled')
+  }
+}
+
 function checkInitialConfig(params: SessionSetupParams): void {
   validateMcpServers(params.mcpServers)
   if (params.configOptions === undefined) return
@@ -162,6 +171,7 @@ export class PiAcpAgent {
   private readonly respawnGuard = new RespawnGuard()
 
   dispose(): void {
+    this.idempotencyKeys.clear()
     this.sessions.disposeAll()
   }
 
@@ -285,7 +295,7 @@ export class PiAcpAgent {
 
         return session
       } catch (err) {
-        this.sessions.close(sessionId)
+        if (this.sessions.maybeGet(sessionId) === session) this.sessions.close(sessionId)
         throw err
       }
     })()
@@ -428,6 +438,7 @@ export class PiAcpAgent {
           updateNotice
         })
 
+    checkMcpBinding(session)
     const mcpSection = buildMcpStartupSection(session.mcpInjection)
     if (mcpSection) preludeText = preludeText ? `${preludeText}${mcpSection}` : mcpSection
 
@@ -470,6 +481,7 @@ export class PiAcpAgent {
     if (previous) return previous
 
     const request = this.performPrompt(params, signal)
+    if (keys.size >= 1000) keys.delete(keys.keys().next().value!)
     keys.set(key, request)
     this.idempotencyKeys.set(params.sessionId, keys)
     try {
@@ -636,6 +648,7 @@ export class PiAcpAgent {
 
       const messages = piMessagesList(await session.proc.getMessages())
       await restoreMessagesWithSubagents(session, messages, update => this.conn.sessionUpdate({ sessionId: session.sessionId, update }))
+      checkMcpBinding(session)
       this.advertiseCommandsAfter(session, { enableSkillCommands, fileCommands })
       return { configOptions, models, modes, _meta: { piAcp: { startupInfo: null } } }
     } catch (err) {
@@ -727,9 +740,10 @@ export class PiAcpAgent {
       await applyInitialConfigOptions(proc, params.configOptions)
       const { configOptions, modes, models } = await getSessionConfiguration(proc)
       if (models) recordExactThinking(params.cwd, models.currentModelId, modes.availableModes.map(mode => mode.id))
+      checkMcpBinding(session)
       return { sessionId, modes, configOptions }
     } catch (err) {
-      this.sessions.close(sessionId)
+      if (this.sessions.maybeGet(sessionId) === session) this.sessions.close(sessionId)
       throw err
     }
   }
@@ -781,10 +795,11 @@ export class PiAcpAgent {
         sessionId: session.sessionId,
         update: { type: 'turn_state', state: session.isTurnActive() ? 'running' : 'idle', ...backgroundSnapshot(session) }
       })
+      checkMcpBinding(session)
       this.lastSessionCwd = session.cwd
       return { configOptions, modes }
     } catch (err) {
-      if (!existing) this.sessions.close(session.sessionId)
+      if (!existing && this.sessions.maybeGet(session.sessionId) === session) this.sessions.close(session.sessionId)
       throw err
     }
   }
@@ -871,6 +886,7 @@ export class PiAcpAgent {
     // A restore already in progress must finish before its process can be reclaimed.
     await this.restoringSessions.get(params.sessionId)?.catch(() => {})
     this.sessions.close(params.sessionId)
+    this.idempotencyKeys.delete(params.sessionId)
     return {}
   }
 

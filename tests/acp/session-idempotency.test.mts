@@ -7,6 +7,7 @@ class FakeSessions {
   readonly session: any
   constructor(session: any) { this.session = session }
   disposeAll() {}
+  close() {}
   maybeGet(id: string) { return id === this.session.sessionId ? this.session : undefined }
 }
 
@@ -37,5 +38,26 @@ test('idempotency keys outside the protocol length limits are invalid params', a
     agent.prompt({ sessionId: 's', prompt: [{ type: 'text', text: 'hello' }], idempotencyKey: '' }),
     { code: -32602 }
   )
+  agent.dispose()
+})
+
+test('closing a session clears cached idempotency keys', async () => {
+  const conn = new FakeAcpClient()
+  let promptCount = 0
+  const session = {
+    sessionId: 'idem-close',
+    cwd: process.cwd(),
+    async waitForReplay() {},
+    async prompt() { promptCount++; return 'end_turn' as const },
+    wasCancelRequested() { return false }
+  }
+  const agent = new PiAcpAgent(conn)
+  Object.defineProperty(agent, 'sessions', { value: new FakeSessions(session) })
+  const params = { sessionId: session.sessionId, prompt: [{ type: 'text' as const, text: 'hello' }], idempotencyKey: 'retry-1' }
+
+  await agent.prompt(params)
+  await agent.closeSession({ sessionId: session.sessionId })
+  await agent.prompt(params)
+  assert.equal(promptCount, 2)
   agent.dispose()
 })

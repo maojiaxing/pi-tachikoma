@@ -98,14 +98,20 @@ export function buildMcpDescriptor(servers: readonly McpServer[], binding?: McpB
 
 export function validateMcpServers(servers: readonly McpServer[] = []): McpServerAcp[] {
   const acp: McpServerAcp[] = []
-  const names = new Map<string, number>()
-  for (const { name } of servers) names.set(name, (names.get(name) ?? 0) + 1)
+  // Pi maps hyphens to underscores in tool namespaces but preserves case.
+  const namespace = (name: string) => name.replaceAll('-', '_')
+  const counts = new Map<string, number>()
+  for (const { name } of servers) {
+    if (typeof name !== 'string') continue
+    const key = namespace(name)
+    counts.set(key, (counts.get(key) ?? 0) + 1)
+  }
   for (const server of servers) {
     if (!('type' in server) || server.type !== 'acp') continue
     const { name, serverId } = server
     // Match Pi's native namespace constraints rather than losing a binding at registration.
     if (typeof name !== 'string' || !/^[A-Za-z0-9_-]+$/.test(name) || name in Object.prototype ||
-        names.get(name) !== 1 || typeof serverId !== 'string' || !serverId.trim()) {
+        counts.get(namespace(name)) !== 1 || typeof serverId !== 'string' || !serverId.trim()) {
       throw AgentError.invalidParams('ACP MCP servers require a unique Pi server name and nonempty serverId')
     }
     acp.push({ type: 'acp', name, serverId })

@@ -1,8 +1,6 @@
 # ACP Server 迁移设计（pi-acp → pi-tachikoma）
 
-状态：**P0–P4 完成；P5 核心路径已实现；P6–P7 完成；P1 Windows 实机无弹窗及 P5 同 cwd 模型集合变化广播与可取消 CLI 探测仍待补齐。** 单包的构建和启动方式见 [ACP 指南](acp.md)。当前精确锁定 SDK `2.15.0`，v1 与实验性 v2 使用并列适配器。协议覆盖与限制见 §10。
-
-后续入口方案（待实现）：[通过普通 Pi 扩展启动 ACP](acp-plugin-entry-plan.md)。该方案复用现有独立服务，不要求编辑器用户单独安装 bin。
+状态：**P0–P4 完成；P5 核心路径已实现；P6–P7 与插件入口（`extensions/acp.ts`）已完成；P1 Windows 实机无弹窗及 P5 同 cwd 模型集合变化广播与可取消 CLI 探测仍待补齐。** 单包的构建和启动方式见 [ACP 指南](acp.md)，插件入口实施细节见 [ACP 插件入口实施记录](acp-plugin-entry-plan.md)。当前精确锁定 SDK `2.15.0`，v1 与实验性 v2 使用并列适配器。协议覆盖与限制见 §6 与 §10。
 
 本文描述把 [`razorbackdb/pi-acp`](https://github.com/razorbackdb/pi-acp) 的 Agent Client Protocol 适配层迁入 `pi-tachikoma`，并补全到 ACP **v2 完整实现**的方案。协议矩阵、缓存设计、平台边界、测试与分期见后文。
 
@@ -26,7 +24,7 @@
 
 - **不做** 进程内 SDK 会话实现。翻译层建立在 `pi --mode rpc` 的事件流上，改成 SDK 事件会翻掉整个 `translate/`，收益只是省一个进程。
 - **不做** Zed/JetBrains 侧的原生 UI 集成（客户端自己的事）。
-- **不引入** Agent Suite 到 ACP 会话里。ACP 会话是一个普通 Pi 会话；`Agent` 工具在 RPC 模式下按现有规则降级（前台执行、无面板展示），不新增功能。
+- **不将子会话暴露为独立可交互会话**：ACP 会话支持把内置 `Agent` / `Workflow` 子会话只读投影到客户端（见 §6.7），但拒绝针对子会话的 `session/prompt`、`session/load`、`session/resume`、`session/fork`、`session/set_title`、`session/close`、`session/delete`、`session/set_config_option`。
 - **不实现** Pi 做不到的协议语义（单工具取消、多工作区根、`session/systemPrompt`），见 §6.1 / §6.2。
 
 ---
@@ -35,9 +33,9 @@
 
 ### 2.1 形态：一个 npm 包，独立的 ACP 服务进程
 
-根包只提供插件入口 `pi --mode rpc --acp`。插件通过私有 IPC 管理内部服务 `dist/acp/server.mjs`，服务为每个活动会话启动一个 `pi --mode rpc`。
+根包只提供插件入口 `pi --mode rpc --acp`。`extensions/acp.ts` 通过私有 IPC 管理随包服务 `dist/acp/server.mjs`，服务为每个活动会话启动一个 `pi --mode rpc`；当宿主进程退出或私有 IPC 断开（`!process.connected` / `disconnect`）时服务立即清理子进程并退出（不支持无 IPC 直接裸跑 `dist/acp/server.mjs`）。
 
-`npm run build:acp-assets` 使用 esbuild 打包服务及 MCP bootstrap。服务通过 RPC 调用 Pi，不导入 Pi SDK；普通 Pi 插件加载时也不导入 ACP SDK。
+`npm run build:acp-assets` 使用 esbuild 打包服务及 MCP bootstrap，发布前由 `npm run check:acp-assets` 校验产物字节、Git 跟踪与 `npm pack` 清单。服务通过 RPC 调用 Pi，不导入 Pi SDK；普通 Pi 插件加载时也不导入 ACP SDK。
 
 ### 2.2 为什么每会话一个子进程
 
@@ -53,7 +51,7 @@
 
 **必须兼容 v1**：`@agentclientprotocol/sdk@2.15.0` 中 v2 仍在 `./experimental/v2`（draft），现网主流 ACP 客户端（Zed、JetBrains、Neovim 插件）默认仍发送 `initialize({ protocolVersion: 1 })`。放弃 v1 会违背 G1。
 
-上游 `src/acp/connection.ts` 已具备首包路由（`protocolVersion >= 2` 走 v2，否则走 v1），但上游采用了 **“v2 套壳在 v1 内核外面”** 的结构：`PiAcpAgent` 与 `translate/*` 直接绑定 v1 SDK 类型，导致信息提前丢失（发不出 `terminal_update` / `tool_call_content_chunk` / `requires_action` / `userMessageId`）且 `v2/connection.ts` 遍布 `as never` 强转。
+上游 `src/acp/connection.ts` 已具备首包路由（`protocolVersion >= 2` 走 v2，否则走 v1），但上游采用了 **“v2 套壳在 v1 内核外面”** 的结构：`PiAcpAgent` 与 `translate/*` 直接绑定 v1 SDK 类型，导致信息提前丢失（发不出 `terminal_update` / `tool_call_content_chunk` / `subagent_update` / `userMessageId`）且 `v2/connection.ts` 遍布 `as never` 强转。
 
 **解构方案**：保留首包路由，在 P3 升级 SDK 时将内核与协议层切出 **3 道接缝**，把 `v1` 和 `v2` 拉平为并列薄适配层：
 
@@ -273,7 +271,7 @@ function isNested(relativeSegments: string[]): boolean {
 }
 ```
 
-`additionalDirectories`、`systemPrompt`、`archive`、`prompt.skill`、`providers` **不广告**。原则：**凡是 Pi 做不到的或一期不实现的，不广告**——客户端的可见面才是一致的。因不广告 `prompt.skill`，`availableCommands` **不得**发送 `skill` 类型条目（Pi 的 skill 按普通命令透出或过滤）。
+`additionalDirectories`、`systemPrompt`、`archive`、`prompt.skill`、`providers` **不广告**。原则：**凡是 Pi 做不到的或一期不实现的，不广告**——客户端的可见面才是一致的。因不广告 `prompt.skill`，`availableCommands` **不得**发送 v2 `type: "skill"` 变体条目；Pi 的 `skill:*` 按普通 `type: "command"` 透出（是否包含受 `enableSkillCommands` 控制）。
 
 ### 6.3 `session/update` 变体映射
 
@@ -283,7 +281,7 @@ function isNested(relativeSegments: string[]): boolean {
 | --- | --- | --- | --- |
 | `user_message_chunk` / `agent_message_chunk` / `agent_thought_chunk` | ✅ 补 `messageId` | ✅ | — |
 | `agent_message` / `agent_thought` / `user_message` | ❌ | ✅ | 回合结束补终态（同 `messageId` 做 patch） |
-| `state_update` | 仅 `running`/`idle` | ✅ | 补 `requires_action` 判定（扩展 UI 等待期）；`session/resume` 响应前必发当前态快照 |
+| `state_update` | 仅 `running`/`idle` | ✅ | 输出 `running` / `idle`（含 `background` 快照）；`session/resume` 响应前必发当前态快照；`requires_action` 暂不实现（二期评估） |
 | `tool_call_update` | ✅ | ✅ | v2 无独立 `tool_call` 创建变体 |
 | `tool_call_content_chunk` | 声明了，**从未发送** | ✅ | 工具输出流式增量 |
 | `terminal_update` / `terminal_output_chunk` | 声明了，**从未发送**；bash 仍走 v1 的 `content: [{type:"terminal"}]` | ✅ | 拆 `translate/bash.ts` |
@@ -295,8 +293,8 @@ function isNested(relativeSegments: string[]): boolean {
 | `replay_complete` | ❌ | ✅ | `session/resume` 重放结束 |
 | `session_rewound` / `cursor_update` | ❌ | ❌ | 依赖 `session/rewind`，二期 |
 | `prompt_suggestions_update` | ❌ | ⬜ | 可选，二期 |
-| `subagent_update` | ❌ 丢弃 | ⬜ | Pi 无对应事件源；不广告即无客户端依赖 |
-| `session_message` / `session_message_chunk` | ❌ 丢弃 | ⬜ | Pi 无跨会话消息 |
+| `subagent_update` | ❌ 丢弃 | ✅ | 由 `SubagentBridge` 从子会话 JSONL/meta 投影，v2 发原生 `subagent_update` 并在工具卡片附 `session` 引用（见 §6.7） |
+| `session_message` / `session_message_chunk` | ❌ 丢弃 | ✅ | v2 适配器直通映射 |
 
 ### 6.4 `PromptResponse.messageId` 的语义错误（必须修）
 
@@ -316,17 +314,37 @@ return { messageId: lastAgentMessageIds.get(params.sessionId) ?? nextFallbackId(
 
 Pi 只有整回合 `abort`。`session/cancel` 发 `abort` 后，`agent_settled` 是异步到达的；ACP 协议允许客户端在 cancel 后立刻发新 prompt，因此**不能**返回 `-32603` 或放断言崩溃。
 
-实现：在每个 `session` 对象里维护一个 `settlingPromise`：
-- 收到 `session/cancel` 发送 `abort` 时建立 `settlingPromise`，在 `agent_settled` 到达时 resolve；
-- `session/prompt` 入口串行 `await settlingPromise`（加超时兜底，例如 5–10 s；超时则 kill 子进程并走 respawn），settled 后再下发新 prompt。
+实现：复用 `PiAcpSession` 的 `turnQueue` 与 `agent_settled` 收尾：
+- 收到 `session/cancel`（或活跃请求的 `AbortSignal`）时立即清空排队中的未执行 prompt 并解析为 `cancelled`，随后发送 `abort`（若处于 Lonewolf 预检/提交窗口，同步下发 `/lonewolf cancel-submission`）；
+- 新到达的 `session/prompt` 进入 `turnQueue`，等前一回合收到 `agent_settled` 完成收尾后再启动；
+- **卡死兜底**：发出 `abort` 后启动 10 s 取消超时；若子进程卡死始终未发 `agent_settled`，记录 stderr 告警并 `dispose('cancelled')` 终止子进程，后续请求由 `restoreSession` 自动重建。
 
 ### 6.6 `idempotencyKey` 与请求级取消（`$/cancel_request`）
 
 - **`PromptRequest.idempotencyKey`（v2 MUST）**：凡广告 `capabilities.session` 的 Agent 必须支持。
   - 省略或显式 `null` 表示无 key，不做去重；
   - 其余值必须是长度 `1..255` 的字符串，否则 **MUST 返回 `-32602`**（不得当省略处理）；
-  - 每会话在内存中记录 `idempotencyKey → messageId`（同时持久化到会话 custom entry 或仅在活跃期保留，按 spec 至少在会话活跃连接期内可识别）：收到已记录的 key 直接返回原始 `messageId`，不重复插入消息。
-- **`$/cancel_request`（`CancelRequestNotification`）**：独立于 `session/cancel`，用于取消任意挂起请求（按 `requestId`）。将 SDK 传入 handler 的 `AbortSignal` 透传到 `pi --list-models` 等慢子进程（abort 时 kill 子进程），防止产生孤儿进程。
+  - 每会话在内存中记录 `idempotencyKey → Promise<PromptResult>`（仅在活跃连接期内有效，不跨重启持久化）：收到已记录的 key 直接复用原 Promise 与 `messageId`，不重复插入消息；请求异常失败时删除该 key 允许客户端重试；
+  - **内存上限与回收**：单会话最多保留 1,000 条（超限时按 FIFO 淘汰最早一条），在 `session/close`、`session/delete` 与连接关闭（`agent.dispose()`）时清理。
+- **`$/cancel_request`（`CancelRequestNotification`）**：独立于 `session/cancel`，用于取消任意挂起请求（按 `requestId`）。SDK 自动触发 handler 的 `AbortSignal`；消息插入前取消返回 `-32800`，插入后不撤销已提交的 prompt。
+
+### 6.7 子会话投影、Lonewolf 双阶段回合、MCP-over-ACP 与单会话并发边界
+
+- **Subagent / Workflow 只读投影（`src/acp/core/subagent-bridge.ts`）**：
+  - 监听父会话专属目录下的 `subagents/<parentPiId>/` 与 `workflows/<parentPiId>/<runId>/agents/`（严格校验父目录及路径段无符号链接逃逸，最大嵌套深度 8），按持久化 JSONL 消息边界转发子消息、思考与工具结果；
+  - v2 通过 `subagent_update` 声明子会话并在父 `Agent` 工具卡片附 `{ type: "session", sessionId }`，重放时每个子会话各自发 `replay_complete`；v1 降级回父 `sessionId` 并保留 `_meta` 指针；
+  - 子会话仅支持 `session/status`、`session/options` 与（当 `capabilities.cancel` 存在时的）`session/cancel`，其余写/生命周期方法返回 `-32602`（`reason: "subagent_read_only"`）。
+- **Lonewolf Prompt Enhancement 双阶段回合（`src/acp/core/session.ts`）**：
+  - 启用 `tachikoma.lonewolf.promptEnhancement` 时，新链首条任务是一次 ACP prompt 对应两次 Pi run（优化草稿 + 执行回合）；ACP 保持原 prompt、排队与取消打开，直到执行回合结算或提交失败；
+  - 自动 handoff（`pi-tachikoma:lonewolf-deferred`）会切换底层 Pi session ID，ACP 通过同一 RPC 进程的 `get_state` 校验新会话身份后继续追踪，保持外部 ACP `sessionId` 不变；协议接入细则见 [docs/acp.md](acp.md)。
+- **MCP-over-ACP 信任边界与生命周期（`src/acp/adapters/acp.ts`、`src/acp/mcp-bootstrap.ts`）**：
+  - 每个 ACP 连接持有一个 `SessionMcp`（`McpOverAcpCaller` + `McpOverAcpHttpBridge`），为每次会话 setup 分配随机虚拟 `serverId` 与临时认证 loopback HTTP endpoint；
+  - **激活与隔离不变量**：setup 响应实际写入 wire（`mcp.sent()`）后才绑定真实 `sessionId`，此前仅放行 `server/discover` 与 `tools/list`（不带 `sessionId`）；`session/close`、setup 取消或 Pi 子进程退出立即撤销路由；临时 endpoint/header 不写入 `session-map.json`，`mcp-bootstrap.ts` 借 `src/shared/child-session-context.ts` 阻断向子 agent 透传；
+  - 热 `session/resume` 要求客户端重复相同的 `mcpServers` 声明（否则返回 `-32602` 要求先关闭会话）；`PI_ACP_MCP_STRICT=1/true` 时校验失败直接报错，否则降级跳过并发 `notice` 告警。
+- **单会话并发、崩溃与多窗口边界**：
+  - 同一 `sessionId` 的冷启动/恢复通过 `restoringSessions` 串行复用；`session/load` 若检测到正在恢复则直接返回 `-32602`；`session/close` 与 `session/delete` 先等待进行中的恢复完成再回收进程；
+  - 活动 Pi 子进程崩溃时，进行中的 `prompt` 以错误/取消结束并撤销其 MCP 绑定，下次请求受 `RespawnGuard` 预算保护按需重建；
+  - 多编辑器窗口/多 ACP 连接不提供跨进程会话锁或全局进程索引，并发打开同一 `.jsonl` 会话文件属未定义写入，由使用者避免。
 
 ---
 
@@ -377,10 +395,11 @@ v2 spec 明确：`session/options` MUST NOT 创建/恢复会话、发送 `sessio
 ### 7.3 缓存作用域与失效
 
 ```ts
-// key 含 cwd：D2 仅测了 ModelRuntime.create()，而 pi --list-models 与 RPC 会加载项目 .pi/settings.json（enabledModels）与 .pi/extensions/
-type ThinkingPrecision = "cli" | "store" | "exact";
-interface CachedModel { id: string; provider: string; thinkingLevels: string[]; precision: ThinkingPrecision; }
-const catalog = new Map<string, { models: Map<string, CachedModel>; inFlight?: Promise<void> }>(); // key: `${agentDir}\0${cwd}`
+// key 含 agentDir、PI_ACP_PI_COMMAND 与 cwd：pi --list-models 与 RPC 会加载全局与项目 .pi/settings.json 及扩展
+// 同时记录 models.json / models-store.json / settings.json / .pi/settings.json 的 mtimeMs:size 指纹自动失效
+const MAX_CACHED_CATALOGS = 64
+const catalogs = new Map<string, { stamp: string; pending: Promise<{ models: Model[]; defaultOptions: ConfigOption[] }> }>()
+const exactThinking = new Map<string, Map<string, string[]>>()
 ```
 
 规则：
@@ -388,12 +407,12 @@ const catalog = new Map<string, { models: Map<string, CachedModel>; inFlight?: P
 | 事件 | 行为 |
 | --- | --- |
 | ACP 服务器启动 | **不阻塞握手**，不做启动预跑 |
-| `session/options`（缓存未命中） | 懒加载 `pi --list-models`（cwd 传请求的 `cwd`）+ 可选静态补充；同一 key 并发请求共用 `inFlight` Promise 去重 |
-| `session/options`（缓存已命中） | 直接读缓存（不做 60 s 定时过期重跑，避免频繁起子进程与降级震荡） |
-| `pi --list-models` 失败 | 写 stderr 日志并直接返回错误，不回退 `ModelRuntime` |
-| `session/new` / `session/resume` 成功 | 子进程 `getSessionConfiguration()` 返回真实模型集合与精确 thinking levels → 更新该 `(agentDir, cwd)` 缓存的模型集合，并将各模型档位升级为 `precision: "exact"`（**不覆盖 `currentModelId`**） |
-| 缓存**模型集合**发生变化 | 对**同 `(agentDir, cwd)` 下的其它已打开会话**发 `config_option_update`，复用 `src/acp/session-config.ts:192` 的 `emitConfigOptionsUpdate()`；禁止因低精度刷新触发广播 |
-| `session/options`（带 `sessionId`） | 校验 `sessionId`（复用 §5.3），找不到时 **MUST 返回 `-32002`**；存在则返回该会话 `session/resume` 时会拿到的 `configOptions`（已打开取活跃会话当前值，未打开取 jsonl 中最后模型/档位叠加环境目录）；`availableCommands` 一期省略 |
+| `session/options`（缓存未命中或配置文件指纹变化） | 懒加载 `pi --list-models`（cwd 传请求的 `cwd`）+ 可选静态补充；同一 key 并发请求共用 `pending` Promise 去重；缓存上限 64 个 key（FIFO 淘汰） |
+| `session/options`（缓存命中且指纹未变） | 直接读缓存（不做 60 s 定时过期重跑，避免频繁起子进程与降级震荡）；按请求的 `modelId` 优先取 `exactThinking`，否则取对应模型的静态 `levels` |
+| `pi --list-models` 失败 | 清理失败中的缓存占位并直接返回错误，不回退 `ModelRuntime` |
+| `session/new` / `session/resume` / `session/fork` 成功 | 子进程 `getSessionConfiguration()` 返回精确 thinking levels → 写入 `exactThinking`（只升不降，**不覆盖 `currentModelId`**） |
+| 缓存**模型集合**发生变化 | 向同 `(agentDir, cwd)` 其他已打开会话广播 `config_option_update`（**待补齐**，禁止因低精度刷新触发广播） |
+| `session/options`（带 `sessionId`） | 校验 `sessionId`（复用 §5.3），找不到时 **MUST 返回 `-32002`**；存在则返回该会话 `session/resume` 时会拿到的 `configOptions`（已打开取活跃会话当前值，已知子会话取子会话模型/档位，未打开取 jsonl 中最后模型/档位叠加环境目录）；`availableCommands` 一期省略 |
 
 **`resume` 的特殊处理**：`resume` 恢复的是旧会话，它的 model 可能已从 `models.json` 删除或凭据过期。其 `configOptions` 只设到该 sessionId，**不回写全局快照的 `currentModelId`**。
 
@@ -435,16 +454,21 @@ v2 规定：广告 `capabilities.session.options: {}` 即意味着**所有 sessi
 
 ### 8.2 架构测试变更（必须，否则红）
 
-`tests/architecture.test.mts` 扩展扫描 `src/**`，新增两条规则（`mcp-bootstrap.ts` 已归入 `acp` 层，不单独增层）：
+`tests/architecture.test.mts` 扫描 `src/**` 与 `extensions/**`，ACP 与 Pi RPC 相关分层规则（先匹配者生效）：
 
 ```ts
-{ layer: "acp", matches: /^packages\/acp\/src\/acp\//, mayImport: [/^packages\/acp\/src\/acp\//, /^packages\/acp\/src\/pi-rpc\//] },
-{ layer: "pi rpc", matches: /^packages\/acp\/src\/pi-rpc\//, mayImport: [/^packages\/acp\/src\/pi-rpc\//] },
+{ layer: "ACP core", matches: /^src\/acp\/core\//, mayImport: [/^src\/acp\/core\//, /^src\/pi-rpc\//] },
+{ layer: "ACP v1 adapter", matches: /^src\/acp\/adapters\/v1\//, mayImport: [/^src\/acp\/adapters\/v1\//, /^src\/acp\/adapters\/(?:request|acp)\.ts$/, /^src\/acp\/core\//] },
+{ layer: "ACP v2 adapter", matches: /^src\/acp\/adapters\/v2\//, mayImport: [/^src\/acp\/adapters\/v2\//, /^src\/acp\/adapters\/(?:request|acp)\.ts$/, /^src\/acp\/core\//] },
+{ layer: "ACP shared adapters", matches: /^src\/acp\/adapters\/(?:request|acp)\.ts$/, mayImport: [/^src\/acp\/core\//] },
+{ layer: "Pi MCP bootstrap", matches: /^src\/acp\/mcp-bootstrap\.ts$/, mayImport: [/^src\/shared\/child-session-context\.ts$/] },
+{ layer: "acp", matches: /^src\/acp\//, mayImport: [/^src\/acp\//, /^src\/pi-rpc\//] },
+{ layer: "pi rpc", matches: /^src\/pi-rpc\//, mayImport: [/^src\/pi-rpc\//] },
 ```
 
-同时增加两条硬禁令：
-- `src/acp/**` 与 `src/pi-rpc/**` 不得 import `@earendil-works/pi-coding-agent` / `@earendil-works/pi-tui` / `@earendil-works/pi-ai`（确保独立 bin 零 Pi SDK 依赖）；
-- `src/acp/core/**` 只允许依赖 `core/` 和 `pi-rpc/`，不得 import `@agentclientprotocol/sdk`（含 type-only import 和 SDK 子路径）。
+同时有两条硬禁令：
+- `src/acp/**` 与 `src/pi-rpc/**` 不得 import `@earendil-works/pi-coding-agent` / `@earendil-works/pi-tui` / `@earendil-works/pi-ai`（确保随包服务零 Pi SDK 依赖）；
+- `src/acp/core/**` 只允许依赖 `core/` 和 `pi-rpc/`，不得 import `@agentclientprotocol/sdk`（含 type-only import 和 SDK 子路径），且 v1/v2 适配器不得互相导入。
 
 同时注意现有禁令：
 
@@ -484,7 +508,7 @@ D1–D4 已用实测脚本验证（Pi 1.10.0，本机），结论已回写 §7.2
 | D5 | `session/rewind` 触发 `session_before_tree` 扩展事件 | **未验，已用"不广告"绕开**（§6.1） |
 | D6 | v2 SDK 仍是 draft | **锁版本管理。** 精确锁 `2.15.0`，升级前 diff `schema/v2/schema.unstable.json` |
 | D7 | 同一 ACP 连接上并发 `session/prompt` | **P3 已验证（v1/v2）**：A 尚在运行时创建 B，两条 prompt 均正常完成；v2 各自返回本会话的用户消息 ID（`concurrent-session-prompts.test.mts`）。 |
-| D8 | monorepo 与 `esbuild` bundle 兼容 | **P0 已验证（Linux）**：`pi install` 可安装主包，主包 tarball 不含 ACP。ACP tarball 可单独安装；构建产物在无 `node_modules` 目录可完成 v1/v2 握手，并通过真实 Pi 1.10.0 + 回环模型完成两种协议的会话。 |
+| D8 | 单包 `esbuild` bundle 与插件入口兼容 | **已收口为单包随包产物（Linux 已验证）**：不再拆分 monorepo 或独立 bin，根包通过 `extensions/acp.ts` 拉起随包打包的 `dist/acp/server.mjs`（与 `dist/acp/mcp-bootstrap.mjs`）；由 `npm run check:acp-assets` 校验产物与打包清单，真实 Pi + 回环模型覆盖 v1/v2。 |
 
 ## 10. 分期实施
 
@@ -533,8 +557,8 @@ D1–D4 已用实测脚本验证（Pi 1.10.0，本机），结论已回写 §7.2
 
 - P5 核心路径：对象化的 `session/options` 能力位；`pi --list-models` 缓存按 agentDir/cwd 作用域生成配置选项，不启动 RPC session；可选 `sessionId` 返回活动配置或 JSONL 中保存的选择；setup 请求接受 `type: "id"` 的合法初值并忽略不支持/非法值；静态与运行期精确 thinking levels 按 modelId 只升不降。模型集合变化广播尚未实现。
 - P6 增加 v2 `agent_message`、`agent_thought` 最终更新和 `tool_call_content_chunk` 流式内容；`terminal_update`/`terminal_output_chunk` 与 `plan_removed` 已有映射。v1 继续丢弃 v2 专属事件。
-- P7 新增 [`docs/acp.md`](acp.md)，更新根 README 和子包 README；第三方许可声明已随 ACP 子包迁入并保留。
-- **明确限制**：模型集合变化尚未向同 cwd 其他活动 session 广播配置选项更新。请求取消会在 CLI 子进程完成后拒绝响应，但当前不会因 AbortSignal 提前终止共享模型探测进程。
+- P7 新增 [`docs/acp.md`](acp.md)，更新根 README；第三方许可声明已随 `dist/acp/THIRD-PARTY-NOTICES.md` 与根 `THIRD-PARTY-NOTICES.md` 保留。
+- **明确限制**：模型集合变化尚未向同 cwd 其他活动 session 广播配置选项更新；请求取消会在 CLI 子进程完成后拒绝响应，当前不会因 AbortSignal 提前终止共享模型探测进程；`state_update` 暂不发 `requires_action`；多窗口/多 ACP 连接不提供跨进程 `.jsonl` 锁。
 
 - v2 `initialize` 广告对象能力位 `status`、`title`；SDK 2.15.0 握手校验通过。v2 增加 `session/status` 与 `session/set_title`，未知会话按 `-32002` 返回，未打开会话不启动 Pi 进程。
 - `session/prompt` 校验 `idempotencyKey` 长度并在连接内按会话去重；重复请求复用原消息 ID，不重复提交。请求取消在消息插入前返回 `-32800`，插入后不撤销 prompt。复用 `PiAcpSession` 的 prompt 队列与 `agent_settled` 收尾，确保 `session/cancel` 后的下一条 prompt 等待前一回合结束。
@@ -542,7 +566,7 @@ D1–D4 已用实测脚本验证（Pi 1.10.0，本机），结论已回写 §7.2
 - `session/set_config_option` 只接受已广告 select option 中的值；未知配置、非法值和不匹配的 v2 value type 返回 `-32602`，不修改 Pi 配置。未打开会话的标题追加标准 Pi `session_info` JSONL entry，包含 entry id、parentId 与时间戳；打开会话走 `set_session_name` 并在响应前通知标题。
 - 新增/扩展幂等、取消串行、resume、status/title、能力和配置验证回归。
 - ACP 子包测试：**301 通过、0 失败、1 跳过**；仓库测试 **1100 通过、0 失败、1 跳过**；`npm run typecheck`、ACP 独立构建和 `git diff --check` 通过。跳过项仍为 opt-in 真实 Pi + loopback 集成测试（P3 已单独执行通过）。
-- **边界：**`session/status` 的 `open` 当前按本 ACP 连接的内存会话判定；跨 ACP 连接的进程索引仍未实现。幂等 key 保留在活动 ACP 连接内存中，不跨进程重启持久化。`$/cancel_request` 由 SDK 匹配并触发 handler 的 `AbortSignal`，不注册为应用 notification。
+- **边界：**`session/status` 的 `open` 当前按本 ACP 连接的内存会话判定；跨 ACP 连接的进程索引仍未实现，多窗口同时打开同一历史会话不提供跨进程锁。幂等 key 保留在活动 ACP 连接内存中（单会话上限 1,000 条，关闭/删除会话时清理），不跨进程重启持久化。`$/cancel_request` 由 SDK 匹配并触发 handler 的 `AbortSignal`，不注册为应用 notification。
 
 | 阶段 | 内容 | 出口条件 |
 | --- | --- | --- |

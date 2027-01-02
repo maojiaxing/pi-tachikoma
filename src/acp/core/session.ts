@@ -43,6 +43,7 @@ type PendingTurn = {
   checkingSession?: Promise<void>
   enhancement?: 'active' | 'cancelled' | 'error'
   lonewolf?: { chainId: string; chainIndex: number; u1: string; submitting: boolean; deadline?: NodeJS.Timeout }
+  cancelDeadline?: NodeJS.Timeout
   completing?: boolean
 }
 
@@ -104,6 +105,7 @@ export function deriveTurnUsage(
 }
 
 const KEEPALIVE_DEFAULT_INTERVAL_MS = 75_000
+const CANCEL_SETTLE_TIMEOUT_MS = 10_000
 
 function keepaliveIntervalMs(): number {
   const raw = Number(process.env.PI_ACP_KEEPALIVE_MS)
@@ -301,6 +303,7 @@ export class PiAcpSession {
     const turn = this.pendingTurn
     clearTimeout(turn?.lonewolf?.deadline)
     clearTimeout(turn?.deferred?.deadline)
+    clearTimeout(turn?.cancelDeadline)
     this.pendingTurn = null
     const queued = this.turnQueue.splice(0)
     void this.flushEmits().then(() => {
@@ -413,7 +416,18 @@ export class PiAcpSession {
     await this.abortTurn()
   }
 
+  private armCancelDeadline(turn: PendingTurn | null): void {
+    if (!turn || turn.cancelDeadline) return
+    turn.cancelDeadline = setTimeout(() => {
+      if (this.pendingTurn === turn && !turn.completing) {
+        process.stderr.write(`[pi-acp] session ${this.sessionId}: cancel timed out waiting for agent_settled; terminating Pi process\n`)
+        this.dispose('cancelled')
+      }
+    }, CANCEL_SETTLE_TIMEOUT_MS).unref()
+  }
+
   private async abortTurn(): Promise<void> {
+    this.armCancelDeadline(this.pendingTurn)
     const gate = this.pendingTurn?.lonewolf
     // Pi's abort alone is a no-op while the deferred U2 input is in preflight.
     const revoke = gate && this.proc.prompt(`/lonewolf cancel-submission ${gate.chainId} ${gate.chainIndex} ${gate.u1}`, [], 5000)
@@ -692,6 +706,8 @@ export class PiAcpSession {
     if (turn.checkingSession) await turn.checkingSession
     if (this.pendingTurn !== turn || turn.completing || !turn.acknowledged || turn.lonewolf || turn.deferred) return
     turn.completing = true
+    clearTimeout(turn.cancelDeadline)
+    turn.cancelDeadline = undefined
     this.tools.failOutstanding(this.cancelRequested ? 'Cancelled.' : 'Turn ended before the tool completed.')
     // Ensure all updates derived from pi events (plus the final usage update) are
     // delivered before we resolve the ACP `session/prompt` request.

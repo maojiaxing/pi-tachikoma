@@ -100,3 +100,15 @@ test('active request cancellation finishes tools once and ignores late tool even
   )
   session.dispose()
 })
+
+test('cancel disposes a stuck Pi process if agent_settled never arrives', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { session, proc } = fixture()
+  const prompt = session.prompt('stuck')
+  await session.cancel()
+  assert.equal(session.isDisposed(), false)
+  t.mock.timers.tick(10_000)
+  assert.equal(await prompt, 'cancelled')
+  assert.equal(session.isDisposed(), true)
+  assert.equal(proc.disposeCount, 1)
+})

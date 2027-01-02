@@ -12,7 +12,7 @@ type Scope = { sessionId?: string; signal: AbortSignal }
 export class SessionMcp extends McpOverAcpCaller {
   private readonly bridge = new McpOverAcpHttpBridge(this)
   private readonly routes = new Map<string, { serverId: string; scope: Scope }>()
-  private readonly pending = new Map<Setup['requestId'], (result: unknown) => void>()
+  private readonly pending = new Map<Setup['requestId'], { sessionId?: string; confirm(result: unknown): void }>()
   readonly connection: { client: Context; signal: AbortSignal; close(): void }
 
   constructor(connection: SessionMcp['connection']) {
@@ -22,6 +22,10 @@ export class SessionMcp extends McpOverAcpCaller {
 
   binder({ requestId, method, params, signal: setupSignal }: Setup): BindMcp {
     const existingId = method === 'session/load' || method === 'session/resume' ? params.sessionId : undefined
+    // Active resume skips binding, so reject overlaps before entering the agent.
+    if (existingId && [...this.pending.values()].some(setup => setup.sessionId === existingId)) {
+      throw RequestError.invalidParams('Session restoration already in progress')
+    }
     return async servers => {
       const { client } = this.connection
       const signal = AbortSignal.any([this.connection.signal, setupSignal])
@@ -34,16 +38,16 @@ export class SessionMcp extends McpOverAcpCaller {
       const revoke = () => {
         if (controller.signal.aborted) return
         signal.removeEventListener('abort', revoke)
-        if (this.pending.get(requestId) === confirm) this.pending.delete(requestId)
+        if (this.pending.get(requestId)?.confirm === confirm) this.pending.delete(requestId)
         for (const id of ids) this.routes.delete(id)
-        controller.abort()
+        controller.abort(signal.reason)
       }
       const confirm = (result: unknown) => {
         const id = existingId ?? (result && typeof result === 'object' && 'sessionId' in result ? result.sessionId : undefined)
         if (result == null || typeof id !== 'string' || !id) return revoke()
         scope.sessionId = id
       }
-      this.pending.set(requestId, confirm)
+      this.pending.set(requestId, { sessionId: existingId, confirm })
       signal.addEventListener('abort', revoke, { once: true })
       try {
         for (const { name, serverId } of servers) {
@@ -64,7 +68,7 @@ export class SessionMcp extends McpOverAcpCaller {
 
   /** Returning from a handler is too early: wait for the actual setup response write. */
   sent(id: Setup['requestId'], result: unknown): void {
-    const confirm = this.pending.get(id)
+    const confirm = this.pending.get(id)?.confirm
     this.pending.delete(id)
     confirm?.(result)
   }
