@@ -19,7 +19,7 @@
 | `/exit-worktree` | 无静态同名 slash，参照 `ExitWorktree`：`Exited worktree. Your work is preserved at PATH …`、`Exited and removed worktree at PATH.` | 当前 context 明确通知删除或保留路径。修改或新提交始终保留，不提供 `discard_changes` | 256992967、256994083、256995098 |
 | `/clear` | 同名，别名 `reset/new`；`Start a new session with empty context; previous session stays on disk (resumable with /resume)` | 通过 `newSession()` 清空上下文，保留模型和思考级别。若独狼已启用，沿用当前配置开启独立新链（`#1`、0 轮）；原生 `/new` 不继承独狼模式 | 250170779 |
 | `/exit` | 同名，别名 `quit`；`Goodbye!`、`See ya!`、`Bye!`、`Catch you later!` | 随机采用四句 farewell，通知失败仍通过公开 `shutdown()` 正常关闭 | 250685836、282305362 |
-| `/lonewolf` | `pi-tachikoma` 原生命令（非 Claude Code 参照） | 单会话独狼模式与自动交接入口：`on [name] [--max-tokens N] [--max-turns N] [--min-handoff-tokens N] [--auto-switch on\|off]`、`off`、`status`（默认）、`handoff [focus]`、`next`、`resume [chainId]`、`clean [--all]`；新链默认开启首任务增强（实验性），可在创建前设置 `tachikoma.lonewolf.promptEnhancement: false` 关闭。首条普通任务额外请求一次模型，无工具增强后自动提交执行；`status` 显示阶段与异常原因，未确认时先核对历史再重发。支持子命令/参数/pending 链补全，状态接入输入框上边框 `LONEWOLF` HUD 与 `setStatus("lonewolf", ...)` 兜底 | — |
+| `/lonewolf` | `pi-tachikoma` 原生命令（非 Claude Code 参照） | 单会话独狼模式与自动交接入口：`on [name] [--max-tokens N] [--max-turns N] [--min-handoff-turns N] [--min-handoff-tokens N] [--auto-switch on\|off]`、`off`、`status`（默认）、`handoff [focus]`、`next`、`resume [chainId]`、`clean [--all]`；新链默认开启首任务增强（实验性），可在创建前设置 `tachikoma.lonewolf.promptEnhancement: false` 关闭。首条普通任务额外请求一次模型，无工具增强后自动提交执行；`status` 显示阶段与异常原因，未确认时先核对历史再重发。支持子命令/参数/pending 链补全，状态接入输入框上边框 `LONEWOLF` HUD 与 `setStatus("lonewolf", ...)` 兜底 | — |
 
 本包通过 `/workflow-authoring` 加载编写参考；用户目录和受信项目中的工作流根据脚本的 `meta.name` 注册为命令，不预置研究命令。
 

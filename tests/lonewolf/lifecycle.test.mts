@@ -52,6 +52,7 @@ function createMockEnv(cwd: string, options?: {
 	allToolNames?: string[];
 	mode?: "tui" | "rpc" | "print" | "json";
 	sessionFile?: string | undefined;
+	settings?: Record<string, unknown>;
 }): MockEnv {
 	const handlers = new Map<string, Array<(...args: any[]) => any>>();
 	const tools = new Map<string, any>();
@@ -136,7 +137,7 @@ function createMockEnv(cwd: string, options?: {
 		getActiveTools: () => [...env.activeTools],
 		setActiveTools(next: string[]) { env.activeTools = [...next]; },
 		getAllTools: () => env.allToolNames.map((name) => ({ name })) as any,
-		getSettings: () => ({}) as any,
+		getSettings: () => (options?.settings ?? {}) as any,
 		getThinkingLevel: () => env.thinkingLevel as any,
 		setThinkingLevel(level: string) { env.thinkingLevel = level; },
 		async setModel(model: any) { env.model = model; return true; },
@@ -283,7 +284,7 @@ test("turn_end ignores aborted/error outcomes and commits the handoff alongside 
 	t.after(() => clearLonewolfHudState(env.sessionId));
 	registerLonewolf(env.pi);
 	await env.emit("session_start", { type: "session_start", reason: "startup" });
-	await env.runCommand("on thresh --max-tokens 8000 --max-turns 5 --auto-switch off");
+	await env.runCommand("on thresh --max-tokens 8000 --max-turns 5 --min-handoff-turns 0 --auto-switch off");
 
 	// Aborted and error turns must not count or trigger handoff even when tokens >= maxTokens
 	env.tokens = 9000;
@@ -363,7 +364,7 @@ for (const [taskChecklist, verifiedState, complete] of [
 	[["* [!] verify"], [], false],
 	[["verify"], [], false],
 ] as const) test(`write_handoff checks completion against ${taskChecklist ? JSON.stringify(taskChecklist) : `omitted checklist (verified=${verifiedState.length})`}`, async t => {
-	const env = createMockEnv(makeWorkspace(t));
+	const env = createMockEnv(makeWorkspace(t), { settings: { tachikoma: { lonewolf: { minHandoffTurns: 0 } } } });
 	registerLonewolf(env.pi);
 	await env.emit("session_start", { reason: "startup" });
 	await env.runCommand("handoff");
@@ -395,7 +396,7 @@ test("session_before_compact handles manual, threshold, and overflow correctly",
 	t.after(() => clearLonewolfHudState(env.sessionId));
 	registerLonewolf(env.pi);
 	await env.emit("session_start", { type: "session_start", reason: "startup" });
-	await env.runCommand("on compact-test");
+	await env.runCommand("on compact-test --min-handoff-turns 0");
 
 	// manual /compact passes through
 	const manualRes = await env.emit("session_before_compact", {
@@ -430,7 +431,7 @@ test("session_before_compact handles manual, threshold, and overflow correctly",
 
 	// Compaction can happen after Pi has already taken a queued message for this request.
 	await env.runCommand("off");
-	await env.runCommand("on compact-stream-test");
+	await env.runCommand("on compact-stream-test --min-handoff-turns 0");
 	env.idle = false;
 	const streamThreshRes = await env.emit("session_before_compact", {
 		type: "session_before_compact",
@@ -459,7 +460,7 @@ test("session_before_compact handles manual, threshold, and overflow correctly",
 
 	// Reset and test overflow emergency handoff
 	await env.runCommand("off");
-	await env.runCommand("on overflow-test");
+	await env.runCommand("on overflow-test --min-handoff-turns 0");
 	const overflowRes = await env.emit("session_before_compact", {
 		type: "session_before_compact",
 		reason: "overflow",
@@ -504,7 +505,7 @@ function replaceSession(from: MockEnv, to: MockEnv, unrelated?: MockEnv) {
 }
 
 test("off during the Git snapshot invalidates the pending completion handoff", async (t) => {
-	const env = createMockEnv(makeWorkspace(t));
+	const env = createMockEnv(makeWorkspace(t), { settings: { tachikoma: { lonewolf: { minHandoffTurns: 0 } } } });
 	registerLonewolf(env.pi);
 	await env.runCommand("handoff");
 	const root = getHandoffRoot(env.cwd);
@@ -534,7 +535,7 @@ test("unfinished handoffs continue past segment 8 and stop when the task is comp
 	const cwd = makeWorkspace(t);
 	let env = createMockEnv(cwd);
 	registerLonewolf(env.pi);
-	await env.runCommand("on long-task --auto-switch on");
+	await env.runCommand("on long-task --min-handoff-turns 0 --auto-switch on");
 	const chainId = getLonewolfHudState(env.sessionId)!.chainId;
 	for (let segment = 1; segment <= 9; segment++) {
 		assert.equal(getLonewolfHudState(env.sessionId)?.chainIndex, segment);
@@ -573,7 +574,7 @@ test("/clear carries only active Lonewolf settings into an independent chain, un
 	}
 	const clear = (env: MockEnv) => env.commands.get("clear").handler("", env.ctx);
 	await previous.runCommand("on original");
-	await previous.runCommand("on --max-tokens 80000 --min-handoff-tokens 50000 --max-turns 1 --auto-switch off");
+	await previous.runCommand("on --max-tokens 80000 --min-handoff-tokens 50000 --max-turns 1 --min-handoff-turns 0 --auto-switch off");
 	await previous.emit("turn_end", { outcome: "completed", messageEntryId: "original-turn", toolResults: [] });
 	const original = restoreState(previous.branchEntries, DEFAULT_CONFIG)!;
 	assert.equal(original.turnWarned, true);
@@ -631,7 +632,7 @@ test("/clear leaves an existing handoff pending and starts in the new workspace 
 		registerCommandAliases(env.pi);
 		t.after(() => clearLonewolfHudState(env.sessionId));
 	}
-	await from.runCommand("on --auto-switch off");
+	await from.runCommand("on --min-handoff-turns 0 --auto-switch off");
 	await from.emit("session_before_compact", { reason: "overflow", branchEntries: [] });
 	const original = restoreState(from.branchEntries, DEFAULT_CONFIG)!;
 	assert.equal(original.phase, "handoff_ready");
@@ -647,7 +648,10 @@ test("/clear leaves an existing handoff pending and starts in the new workspace 
 });
 
 test("fresh chain setup releases the lock and restores tools if the checkpoint fails", async (t) => {
-	const env = createMockEnv(makeWorkspace(t), { activeTools: ["Agent", "read", "Workflow", "edit"] });
+	const env = createMockEnv(makeWorkspace(t), {
+		activeTools: ["Agent", "read", "Workflow", "edit"],
+		settings: { tachikoma: { lonewolf: { minHandoffTurns: 0 } } },
+	});
 	registerLonewolf(env.pi);
 	const activeTools = [...env.activeTools];
 	const append = t.mock.method(env.pi, "appendEntry", () => { throw new Error("checkpoint failed"); });
@@ -678,7 +682,7 @@ test("reload and resume recover only completed branch turns, preserving the late
 	});
 	const complete = (messageEntryId: string) => env.emit("turn_end", { outcome: "completed", messageEntryId, toolResults: [] });
 	assistant("before-on", "stop");
-	await env.runCommand("on recover --max-turns 9");
+	await env.runCommand("on recover --max-turns 9 --min-handoff-turns 0");
 	assistant("one", "toolUse");
 	await complete("one");
 	await complete("one");
@@ -813,7 +817,7 @@ for (const status of ["blocked", "paused", "goalCorrupt"] as const) {
 			return env;
 		};
 		const source = session();
-		await source.runCommand("on unstarted");
+		await source.runCommand("on unstarted --min-handoff-turns 0");
 		const snap = restoreState(source.branchEntries, DEFAULT_CONFIG)!;
 		const chainId = snap.chainId!;
 		const { createChainGoal } = await import("../../src/lonewolf/goal.ts");
@@ -902,7 +906,7 @@ test("cross-session handoff preserves lock across newSession, restores model/thi
 
 	registerLonewolf(env1.pi);
 	await env1.emit("session_start", { type: "session_start", reason: "startup" });
-	await env1.runCommand("on relay-task");
+	await env1.runCommand("on relay-task --min-handoff-turns 0");
 	const chainId = getLonewolfHudState(env1.sessionId)!.chainId;
 	const root = getHandoffRoot(cwd);
 
@@ -1038,6 +1042,7 @@ test("fork resets lonewolf to idle, session_tree restores branch state, and in-p
 	const cmd = env.commands.get("lonewolf");
 	assert.ok(cmd.getArgumentCompletions("").some((i: any) => i.label === "resume"));
 	assert.ok(cmd.getArgumentCompletions("on --max").some((i: any) => i.label === "--max-tokens"));
+	assert.ok(cmd.getArgumentCompletions("on --min").some((i: any) => i.label === "--min-handoff-turns"));
 	assert.ok(cmd.getArgumentCompletions("clean ").some((i: any) => i.label === "--all"));
 
 	// /lonewolf resume rejects path traversal
@@ -1241,7 +1246,7 @@ for (const trigger of ["compaction", "turn_end"]) test(`Pi SDK: ${trigger} deliv
 	const session = runtime.session;
 	await bind(session);
 
-	await session.prompt(`/lonewolf on --max-tokens ${trigger === "compaction" ? 20000 : 14000} --auto-switch off`);
+	await session.prompt(`/lonewolf on --max-tokens ${trigger === "compaction" ? 20000 : 14000} --min-handoff-turns 0 --auto-switch off`);
 	await session.prompt("turn 1 " + "x".repeat(200));
 	await session.waitForIdle();
 	await session.reload();
@@ -1291,7 +1296,7 @@ test("/lonewolf off writes stopped status, abort pauses active goal, and extensi
 	t.after(() => clearLonewolfHudState(env1.sessionId));
 	registerLonewolf(env1.pi);
 	await env1.emit("session_start", { reason: "startup" });
-	await env1.runCommand("on goal-lifecycle");
+	await env1.runCommand("on goal-lifecycle --min-handoff-turns 0");
 	const chainId = getLonewolfHudState(env1.sessionId)!.chainId;
 
 	const { createChainGoal } = await import("../../src/lonewolf/goal.ts");
@@ -1377,7 +1382,7 @@ test("corrupted goal metadata disables auto-continuation and blocks auto-complet
 	t.after(() => clearLonewolfHudState(env.sessionId));
 	registerLonewolf(env.pi);
 	await env.emit("session_start", { reason: "startup" });
-	await env.runCommand("on corrupt-check");
+	await env.runCommand("on corrupt-check --min-handoff-turns 0");
 	const chainId = getLonewolfHudState(env.sessionId)!.chainId;
 
 	const snap = restoreState(env.branchEntries, DEFAULT_CONFIG)!;
@@ -1631,7 +1636,7 @@ test("consecutive zero-turn automatic handoffs pause auto-switch and warn the us
 	t.after(() => clearLonewolfHudState(env.sessionId));
 	registerLonewolf(env.pi);
 	await env.emit("session_start", { reason: "startup" });
-	await env.runCommand("on zero-loop --max-tokens 9000 --auto-switch on");
+	await env.runCommand("on zero-loop --max-tokens 9000 --min-handoff-turns 0 --auto-switch on");
 	const chainId = getLonewolfHudState(env.sessionId)!.chainId;
 
 	// Segment 1: threshold compaction/auto handoff with 0 execution turns -> streak=1, auto-switch allowed once
@@ -1684,7 +1689,7 @@ test("blocked and paused goals skip auto-handoff, pause auto-switch, block mutat
 	t.after(() => clearLonewolfHudState(env1.sessionId));
 	registerLonewolf(env1.pi);
 	await env1.emit("session_start", { reason: "startup" });
-	await env1.runCommand("on blocked-guard --max-tokens 9000 --auto-switch on");
+	await env1.runCommand("on blocked-guard --max-tokens 9000 --min-handoff-turns 0 --auto-switch on");
 	const chainId = getLonewolfHudState(env1.sessionId)!.chainId;
 
 	const { createChainGoal } = await import("../../src/lonewolf/goal.ts");
@@ -1798,7 +1803,7 @@ test("write_handoff refuses automatic completion when lenient goalUpdates produc
 	t.after(() => clearLonewolfHudState(env.sessionId));
 	registerLonewolf(env.pi);
 	await env.emit("session_start", { reason: "startup" });
-	await env.runCommand("on warn-complete --auto-switch off");
+	await env.runCommand("on warn-complete --min-handoff-turns 0 --auto-switch off");
 	const chainId = getLonewolfHudState(env.sessionId)!.chainId;
 
 	const { createChainGoal, applyGoalUpdates } = await import("../../src/lonewolf/goal.ts");
@@ -1848,7 +1853,7 @@ test("goalCorrupt protection survives normal and emergency overflow handoffs int
 		t.after(() => clearLonewolfHudState(env1.sessionId));
 		registerLonewolf(env1.pi);
 		await env1.emit("session_start", { reason: "startup" });
-		await env1.runCommand(`on corrupt-${kind} --auto-switch off`);
+		await env1.runCommand(`on corrupt-${kind} --min-handoff-turns 0 --auto-switch off`);
 		const chainId = getLonewolfHudState(env1.sessionId)!.chainId;
 
 		const snap = restoreState(env1.branchEntries, DEFAULT_CONFIG)!;
@@ -2022,7 +2027,7 @@ for (const tool of [UPDATE_GOAL_TOOL_NAME, WRITE_HANDOFF_TOOL_NAME]) {
 	test(`${tool} completion keeps active session turn progress across wrap-up and reload`, async (t) => {
 		const env = createMockEnv(makeWorkspace(t));
 		registerLonewolf(env.pi);
-		await env.runCommand("on progress --max-turns 2");
+		await env.runCommand("on progress --max-turns 2 --min-handoff-turns 0");
 		const { createChainGoal } = await import("../../src/lonewolf/goal.ts");
 		const goal = createChainGoal({ objective: "Verify output", acceptanceCriteria: ["Check output"], constraints: [], blockedCondition: "Ask user" })!;
 		const snap = restoreState(env.branchEntries, DEFAULT_CONFIG)!;
@@ -2073,7 +2078,7 @@ for (const tool of [UPDATE_GOAL_TOOL_NAME, WRITE_HANDOFF_TOOL_NAME]) {
 
 for (const failure of ["appendEntry", "writeChainMeta"] as const) {
 	test(`completion falls back to idle if the next chain fails in ${failure}`, async (t) => {
-		const env = createMockEnv(makeWorkspace(t));
+		const env = createMockEnv(makeWorkspace(t), { settings: { tachikoma: { lonewolf: { minHandoffTurns: 0 } } } });
 		const root = getHandoffRoot(env.cwd);
 		registerLonewolf(env.pi);
 		const tools = [...env.activeTools];
@@ -2118,7 +2123,7 @@ test("task completion keeps lonewolf active on a fresh chain without returning t
 	t.after(() => clearLonewolfHudState(env.sessionId));
 	registerLonewolf(env.pi);
 	await env.emit("session_start", { reason: "startup" });
-	await env.runCommand("on task-one --max-tokens 10000 --max-turns 5 --auto-switch off");
+	await env.runCommand("on task-one --max-tokens 10000 --max-turns 5 --min-handoff-turns 0 --auto-switch off");
 	const root = getHandoffRoot(cwd);
 	const chain1 = getLonewolfHudState(env.sessionId)!.chainId;
 
@@ -2239,7 +2244,7 @@ test("rejected 11th addCriteria during write_handoff persists blocker across seg
 	t.after(() => clearLonewolfHudState(env1.sessionId));
 	registerLonewolf(env1.pi);
 	await env1.emit("session_start", { reason: "startup" });
-	await env1.runCommand("on eleventh-req --auto-switch on");
+	await env1.runCommand("on eleventh-req --min-handoff-turns 0 --auto-switch on");
 	const chainId = getLonewolfHudState(env1.sessionId)!.chainId;
 
 	const { createChainGoal, applyGoalUpdates } = await import("../../src/lonewolf/goal.ts");
@@ -2460,7 +2465,7 @@ test("goalCorrupt pauses autoSwitch and skips automatic kickoff on manual /lonew
 	t.after(() => clearLonewolfHudState(env1.sessionId));
 	registerLonewolf(env1.pi);
 	await env1.emit("session_start", { reason: "startup" });
-	await env1.runCommand("on corrupt-autoswitch --auto-switch on");
+	await env1.runCommand("on corrupt-autoswitch --min-handoff-turns 0 --auto-switch on");
 
 	const snap = restoreState(env1.branchEntries, DEFAULT_CONFIG)!;
 	env1.pi.appendEntry(LONEWOLF_STATE_ENTRY_TYPE, {
@@ -2486,4 +2491,104 @@ test("goalCorrupt pauses autoSwitch and skips automatic kickoff on manual /lonew
 	assert.equal(env2.sentUserMessages.length, 0, "corrupt chain must not auto-send kickoff on /lonewolf next");
 	assert.ok(env2.notifications.some((n) => /did not auto-start.*corrupted/i.test(n.message)));
 	await env2.runCommand("off");
+});
+
+test("default minHandoffTurns (15) blocks all handoff triggers until 15 turns and allows them at >= 15 turns", async (t) => {
+	const cwd = makeWorkspace(t);
+	const root = getHandoffRoot(cwd);
+	const env = createMockEnv(cwd, { sessionId: "sess-min-turns" });
+	t.after(() => clearLonewolfHudState(env.sessionId));
+	registerLonewolf(env.pi);
+	await env.emit("session_start", { type: "session_start", reason: "startup" });
+
+	// Idle manual handoff is blocked by default minHandoffTurns=15 without creating any chain or lock
+	await env.runCommand("handoff too early");
+	assert.equal(getLonewolfHudState(env.sessionId), undefined);
+	assert.equal(listAllChainDirs(root).length, 0);
+	assert.match(env.notifications.at(-1)!.message, /minimum turns \(0\/15\)/i);
+
+	// Enable with aggressive maxTokens/maxTurns but default minHandoffTurns=15
+	await env.runCommand("on min-turns --max-tokens 8000 --max-turns 3 --auto-switch off");
+	env.tokens = 12_000;
+	const turn = { type: "turn_end", outcome: "completed", toolResults: [], context: { pendingMessages: [] } };
+
+	// Turns 1..14: turn_end emits blocked softTokenWarn once, never hands off
+	for (let i = 1; i <= 14; i++) {
+		const res = await env.emit("turn_end", turn);
+		assert.equal(res, undefined);
+		assert.equal(getLonewolfHudState(env.sessionId)?.phase, "running");
+		assert.equal(getLonewolfHudState(env.sessionId)?.turnCount, i);
+	}
+	assert.ok(env.notifications.some((n) => n.type === "warning" && /handoff blocked until 15 turns \(1\/15\)/i.test(n.message)));
+
+	// Compaction threshold & overflow below 15 turns return undefined (native compaction runs, no handoff)
+	assert.equal(await env.emit("session_before_compact", { reason: "threshold", branchEntries: [], signal: new AbortController().signal }), undefined);
+	assert.equal(await env.emit("session_before_compact", { reason: "overflow", branchEntries: [], signal: new AbortController().signal }), undefined);
+	assert.equal(getLonewolfHudState(env.sessionId)?.phase, "running");
+
+	// In-place threshold tightening below 15 turns still respects minHandoffTurns=15
+	await env.runCommand("on --max-tokens 5000 --max-turns 2");
+	assert.equal(getLonewolfHudState(env.sessionId)?.phase, "running");
+
+	// Manual /lonewolf handoff at turn 14 is blocked
+	await env.runCommand("handoff manual early");
+	assert.equal(getLonewolfHudState(env.sessionId)?.phase, "running");
+	assert.match(env.notifications.at(-1)!.message, /minimum turns \(14\/15\)/i);
+
+	// Turn 15 reaches minHandoffTurns -> turn_end triggers handoff immediately
+	await env.emit("turn_end", turn);
+	assert.equal(getLonewolfHudState(env.sessionId)?.turnCount, 15);
+	assert.equal(getLonewolfHudState(env.sessionId)?.phase, "handoff_required");
+	await env.runCommand("off");
+
+	// Verify >= 15 turns also unlocks compaction (threshold & overflow), manual handoff, and in-place lowering
+	const env2 = createMockEnv(cwd, { sessionId: "sess-min-turns-2" });
+	t.after(() => clearLonewolfHudState(env2.sessionId));
+	registerLonewolf(env2.pi);
+	await env2.emit("session_start", { type: "session_start", reason: "startup" });
+	await env2.runCommand("on min-turns-allowed --max-tokens 100000 --max-turns 50 --auto-switch off");
+	env2.tokens = 10_000;
+	for (let i = 0; i < 15; i++) await env2.emit("turn_end", turn);
+	assert.equal(getLonewolfHudState(env2.sessionId)?.turnCount, 15);
+	assert.equal(getLonewolfHudState(env2.sessionId)?.phase, "running");
+
+	// At 15 turns, threshold compaction intercepts and enters handoff_required
+	assert.deepEqual(
+		await env2.emit("session_before_compact", { reason: "threshold", branchEntries: [], signal: new AbortController().signal }),
+		{ cancel: true },
+	);
+	assert.equal(getLonewolfHudState(env2.sessionId)?.phase, "handoff_required");
+
+	// Overflow compaction at >= 15 turns builds emergency handoff
+	assert.deepEqual(
+		await env2.emit("session_before_compact", { reason: "overflow", branchEntries: [], signal: new AbortController().signal }),
+		{ cancel: true },
+	);
+	assert.equal(getLonewolfHudState(env2.sessionId)?.phase, "handoff_ready");
+	await env2.runCommand("off");
+
+	// Manual /lonewolf handoff at 15 turns succeeds; lowering --min-handoff-turns in place triggers when over maxTokens
+	const env3 = createMockEnv(cwd, { sessionId: "sess-min-turns-3" });
+	t.after(() => clearLonewolfHudState(env3.sessionId));
+	registerLonewolf(env3.pi);
+	await env3.emit("session_start", { type: "session_start", reason: "startup" });
+	await env3.runCommand("on min-turns-manual --max-tokens 100000 --max-turns 50 --auto-switch off");
+	env3.tokens = 10_000;
+	for (let i = 0; i < 15; i++) await env3.emit("turn_end", turn);
+	await env3.runCommand("handoff ready now");
+	assert.equal(getLonewolfHudState(env3.sessionId)?.phase, "handoff_required");
+	await env3.runCommand("off");
+
+	const env4 = createMockEnv(cwd, { sessionId: "sess-min-turns-inplace" });
+	t.after(() => clearLonewolfHudState(env4.sessionId));
+	registerLonewolf(env4.pi);
+	await env4.emit("session_start", { type: "session_start", reason: "startup" });
+	await env4.runCommand("on min-turns-inplace --max-tokens 8000 --auto-switch off");
+	env4.tokens = 12_000;
+	await env4.emit("turn_end", turn);
+	await env4.emit("turn_end", turn);
+	assert.equal(getLonewolfHudState(env4.sessionId)?.phase, "running");
+	await env4.runCommand("on --min-handoff-turns 2");
+	assert.equal(getLonewolfHudState(env4.sessionId)?.phase, "handoff_required");
+	await env4.runCommand("off");
 });

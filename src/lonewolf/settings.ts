@@ -99,6 +99,9 @@ export function readLonewolfSettings(
 	const maxTurns =
 		parsePositiveInteger(environment.PI_TACHIKOMA_LONEWOLF_MAX_TURNS, stored.maxTurns) ??
 		DEFAULT_CONFIG.maxTurns;
+	const minHandoffTurns =
+		parseNonNegativeInteger(environment.PI_TACHIKOMA_LONEWOLF_MIN_HANDOFF_TURNS, stored.minHandoffTurns) ??
+		DEFAULT_CONFIG.minHandoffTurns;
 	const explicitMinHandoff = parsePositiveInteger(
 		environment.PI_TACHIKOMA_LONEWOLF_MIN_HANDOFF_TOKENS,
 		stored.minHandoffTokens,
@@ -130,6 +133,7 @@ export function readLonewolfSettings(
 		maxTokens,
 		softWarnRatio: parseRatio(stored.softWarnRatio) ?? DEFAULT_CONFIG.softWarnRatio,
 		maxTurns,
+		minHandoffTurns,
 		minHandoffTokens,
 		maxHandoffRetries: parseNonNegativeInteger(stored.maxHandoffRetries) ?? DEFAULT_CONFIG.maxHandoffRetries,
 		autoSwitch,

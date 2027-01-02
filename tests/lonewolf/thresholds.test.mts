@@ -13,11 +13,56 @@ import {
 	resolveMinHandoffTokens,
 } from "../../src/lonewolf/state.ts";
 
-test("hard token limit triggers immediate handoff regardless of turnCount", () => {
-	const state = createIdleState({ ...DEFAULT_CONFIG, maxTokens: 8000, maxTurns: 70, minHandoffTokens: 6400 });
+test("hard token limit triggers immediate handoff once minHandoffTurns is met", () => {
+	const state = createIdleState({ ...DEFAULT_CONFIG, maxTokens: 8000, maxTurns: 70, minHandoffTurns: 0, minHandoffTokens: 6400 });
 	state.turnCount = 1;
 	const outcome = evaluateThresholds(state, 8000);
 	assert.deepEqual(outcome, { kind: "handoff", reason: "hard_token_limit" });
+});
+
+test("minHandoffTurns defaults to 15 and takes highest priority over all handoff thresholds", () => {
+	assert.equal(DEFAULT_CONFIG.minHandoffTurns, 15);
+	const state = createIdleState({
+		...DEFAULT_CONFIG,
+		maxTokens: 10_000,
+		maxTurns: 3,
+		minHandoffTokens: 5_000,
+	});
+	state.enabled = true;
+	state.phase = "running";
+
+	// Below 15 turns: blocks hard_token_limit and maxTurns (soft_token_warn only, never handoff)
+	state.turnCount = 0;
+	assert.deepEqual(evaluateThresholds(state, 20_000), { kind: "soft_token_warn", alreadyWarned: false });
+	assert.equal(isWaitingForMinTokens(state, 1_000), false);
+
+	state.turnCount = 14;
+	state.softWarned = true;
+	assert.deepEqual(evaluateThresholds(state, 20_000), { kind: "soft_token_warn", alreadyWarned: true });
+	assert.deepEqual(evaluateThresholds(state, 6_000), { kind: "none" });
+	assert.equal(isWaitingForMinTokens(state, 1_000), false);
+
+	// At exact boundary 15: all normal thresholds take effect
+	state.turnCount = 15;
+	assert.deepEqual(evaluateThresholds(state, 10_000), { kind: "handoff", reason: "hard_token_limit" });
+	assert.deepEqual(evaluateThresholds(state, 5_000), { kind: "handoff", reason: "turn_and_min_tokens" });
+	assert.deepEqual(evaluateThresholds(state, 1_000), { kind: "soft_turn_warn", alreadyWarned: false });
+	assert.equal(isWaitingForMinTokens(state, 1_000), true);
+
+	// Even when minHandoffTurns > HARD_TURN_LIMIT (85), minHandoffTurns takes priority
+	const highFloor = createIdleState({ ...DEFAULT_CONFIG, minHandoffTurns: 100 });
+	highFloor.enabled = true;
+	highFloor.phase = "running";
+	highFloor.turnCount = 85;
+	assert.deepEqual(evaluateThresholds(highFloor, null), { kind: "none" });
+	assert.deepEqual(evaluateThresholds(highFloor, 200_000), { kind: "soft_token_warn", alreadyWarned: false });
+	highFloor.turnCount = 100;
+	assert.deepEqual(evaluateThresholds(highFloor, null), { kind: "handoff", reason: "hard_turn_limit" });
+
+	// Explicit minHandoffTurns=0 opts out of minimum turn floor
+	const noFloor = createIdleState({ ...DEFAULT_CONFIG, maxTokens: 8000, minHandoffTurns: 0 });
+	noFloor.turnCount = 0;
+	assert.deepEqual(evaluateThresholds(noFloor, 8000), { kind: "handoff", reason: "hard_token_limit" });
 });
 
 test("soft turn threshold below minHandoffTokens emits soft_turn_warn, then triggers handoff once minHandoffTokens is reached", () => {
@@ -25,6 +70,7 @@ test("soft turn threshold below minHandoffTokens emits soft_turn_warn, then trig
 		...DEFAULT_CONFIG,
 		maxTokens: 40_000,
 		maxTurns: 3,
+		minHandoffTurns: 0,
 		minHandoffTokens: 20_000,
 	});
 	state.enabled = true;
@@ -44,7 +90,7 @@ test("soft turn threshold below minHandoffTokens emits soft_turn_warn, then trig
 });
 
 test("unknown context warns at the soft threshold but cannot bypass the hard turn cap", () => {
-	const state = createIdleState({ ...DEFAULT_CONFIG, maxTurns: 5 });
+	const state = createIdleState({ ...DEFAULT_CONFIG, maxTurns: 5, minHandoffTurns: 0 });
 	state.enabled = true;
 	state.phase = "running";
 	state.turnCount = 2;
@@ -95,6 +141,7 @@ test("readLonewolfSettings merges env > tachikoma.lonewolf > defaults and append
 				maxTokens: 120_000,
 				softWarnRatio: 0.85,
 				maxTurns: 50,
+				minHandoffTurns: 12,
 				minHandoffTokens: 90_000,
 				maxHandoffRetries: 3,
 				autoSwitch: false,
@@ -108,14 +155,17 @@ test("readLonewolfSettings merges env > tachikoma.lonewolf > defaults and append
 	const env = {
 		PI_TACHIKOMA_LONEWOLF_MAX_TOKENS: "100000",
 		PI_TACHIKOMA_LONEWOLF_MAX_TURNS: "40",
+		PI_TACHIKOMA_LONEWOLF_MIN_HANDOFF_TURNS: "0",
 		PI_TACHIKOMA_LONEWOLF_AUTO_SWITCH: "on",
 		PI_TACHIKOMA_LONEWOLF_DISALLOW_SUBAGENTS: "TRUE",
 	};
 	const config = readLonewolfSettings(env, piSettings);
 	assert.equal(config.promptEnhancement, false);
 	assert.equal(readLonewolfSettings({}).promptEnhancement, true);
+	assert.equal(readLonewolfSettings({}).minHandoffTurns, 15);
 	assert.equal(config.maxTokens, 100_000);
 	assert.equal(config.maxTurns, 40);
+	assert.equal(config.minHandoffTurns, 0);
 	assert.equal(config.minHandoffTokens, 90_000); // from settings, capped at maxTokens
 	assert.equal(config.softWarnRatio, 0.85);
 	assert.equal(config.maxHandoffRetries, 3);
@@ -136,11 +186,16 @@ test("readLonewolfSettings merges env > tachikoma.lonewolf > defaults and append
 	assert.equal(parseBooleanEnv("OFF"), false);
 	assert.equal(parseBooleanEnv("maybe"), undefined);
 	const fallback = readLonewolfSettings(
-		{ PI_TACHIKOMA_LONEWOLF_AUTO_SWITCH: "invalid", PI_TACHIKOMA_LONEWOLF_MAX_TOKENS: "-5" },
+		{
+			PI_TACHIKOMA_LONEWOLF_AUTO_SWITCH: "invalid",
+			PI_TACHIKOMA_LONEWOLF_MAX_TOKENS: "-5",
+			PI_TACHIKOMA_LONEWOLF_MIN_HANDOFF_TURNS: "-1",
+		},
 		piSettings,
 	);
 	assert.equal(fallback.autoSwitch, false);
 	assert.equal(fallback.maxTokens, 120_000);
+	assert.equal(fallback.minHandoffTurns, 12);
 
 	// Secret guard defaults and overrides
 	const defaults = readLonewolfSettings({});
@@ -166,15 +221,23 @@ test("readLonewolfSettings merges env > tachikoma.lonewolf > defaults and append
 });
 
 test("parseOnArgs supports flags, backward-compatible positionals, and strict validation", () => {
-	const flagged = parseOnArgs("fix-auth --max-tokens 90000 --max-turns=35 --min-handoff-tokens 70000 --auto-switch off");
+	const flagged = parseOnArgs("fix-auth --max-tokens 90000 --max-turns=35 --min-handoff-turns 20 --min-handoff-tokens 70000 --auto-switch off");
 	assert.equal(flagged.ok, true);
 	if (flagged.ok) {
 		assert.equal(flagged.value.name, "fix-auth");
 		assert.equal(flagged.value.maxTokens, 90_000);
 		assert.equal(flagged.value.maxTurns, 35);
+		assert.equal(flagged.value.minHandoffTurns, 20);
 		assert.equal(flagged.value.minHandoffTokens, 70_000);
 		assert.equal(flagged.value.autoSwitch, false);
 		assert.equal(flagged.value.hasConfigUpdate, true);
+	}
+
+	const zeroMinTurns = parseOnArgs("--min-handoff-turns=0");
+	assert.equal(zeroMinTurns.ok, true);
+	if (zeroMinTurns.ok) {
+		assert.equal(zeroMinTurns.value.minHandoffTurns, 0);
+		assert.equal(zeroMinTurns.value.hasConfigUpdate, true);
 	}
 
 	const numericFirst = parseOnArgs("80000 30 60000");
@@ -197,6 +260,9 @@ test("parseOnArgs supports flags, backward-compatible positionals, and strict va
 	assert.equal(parseOnArgs("--unknown-flag 1").ok, false);
 	assert.equal(parseOnArgs("--max-tokens 0").ok, false);
 	assert.equal(parseOnArgs("--max-tokens abc").ok, false);
+	assert.equal(parseOnArgs("--min-handoff-turns -1").ok, false);
+	assert.equal(parseOnArgs("--min-handoff-turns abc").ok, false);
+	assert.equal(parseOnArgs("--min-handoff-turns").ok, false);
 	assert.equal(parseOnArgs("--auto-switch maybe").ok, false);
 });
 

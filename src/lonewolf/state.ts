@@ -57,6 +57,7 @@ export interface LonewolfConfig {
 	maxTokens: number;
 	softWarnRatio: number;
 	maxTurns: number;
+	minHandoffTurns: number;
 	minHandoffTokens: number;
 	maxHandoffRetries: number;
 	autoSwitch: boolean;
@@ -76,6 +77,7 @@ export const DEFAULT_CONFIG: LonewolfConfig = {
 	maxTokens: 170_000,
 	softWarnRatio: 0.9,
 	maxTurns: 70,
+	minHandoffTurns: 15,
 	minHandoffTokens: 140_000,
 	maxHandoffRetries: 2,
 	autoSwitch: true,
@@ -186,6 +188,7 @@ export function resolveMinHandoffTokens(
 
 /**
  * Asymmetric threshold matrix:
+ * 0. Minimum turn floor (turnCount < minHandoffTurns) -> never hand off (highest priority; soft token warning only).
  * 1. Hard token or turn limit -> immediate handoff, even if context usage is unknown at turn 85.
  * 2. Combined trigger (turnCount >= maxTurns && tokens >= minHandoffTokens) -> handoff.
  * 3. Soft turn warning (turnCount >= maxTurns && (tokens === null || tokens < minHandoffTokens)) -> warn once, wait.
@@ -196,7 +199,13 @@ export function evaluateThresholds(
 	state: Pick<LonewolfState, "turnCount" | "softWarned" | "turnWarned" | "config">,
 	tokens: number | null,
 ): ThresholdOutcome {
-	const { maxTokens, softWarnRatio, maxTurns, minHandoffTokens } = state.config;
+	const { maxTokens, softWarnRatio, maxTurns, minHandoffTurns, minHandoffTokens } = state.config;
+	if (state.turnCount < minHandoffTurns) {
+		if (tokens !== null && tokens >= maxTokens * softWarnRatio) {
+			return { kind: "soft_token_warn", alreadyWarned: state.softWarned };
+		}
+		return { kind: "none" };
+	}
 	if (tokens !== null && tokens >= maxTokens) {
 		return { kind: "handoff", reason: "hard_token_limit" };
 	}
@@ -217,6 +226,7 @@ export function isWaitingForMinTokens(state: LonewolfState, tokens: number | nul
 	return (
 		state.enabled &&
 		state.phase === "running" &&
+		state.turnCount >= state.config.minHandoffTurns &&
 		state.turnCount >= state.config.maxTurns &&
 		state.turnCount < HARD_TURN_LIMIT &&
 		(tokens === null || tokens < state.config.minHandoffTokens)
@@ -293,6 +303,9 @@ export function normalizeConfig(raw: unknown, fallback: LonewolfConfig): Lonewol
 		maxTurns: typeof raw.maxTurns === "number" && Number.isInteger(raw.maxTurns) && raw.maxTurns > 0
 			? raw.maxTurns
 			: fallback.maxTurns,
+		minHandoffTurns: typeof raw.minHandoffTurns === "number" && Number.isInteger(raw.minHandoffTurns) && raw.minHandoffTurns >= 0
+			? raw.minHandoffTurns
+			: fallback.minHandoffTurns,
 		minHandoffTokens: typeof raw.minHandoffTokens === "number" && Number.isInteger(raw.minHandoffTokens) && raw.minHandoffTokens > 0
 			? raw.minHandoffTokens
 			: fallback.minHandoffTokens,

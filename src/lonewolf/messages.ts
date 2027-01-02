@@ -173,6 +173,7 @@ export interface StatusSummaryData {
 	readonly chainIndex: number;
 	readonly turnCount: number;
 	readonly maxTurns: number;
+	readonly minHandoffTurns: number;
 	readonly hardTurnLimit: number;
 	readonly minHandoffTokens: number;
 	readonly tokens: number | null;
@@ -215,7 +216,7 @@ export const COMMAND_TEXT = {
 	description: "Single-session lonewolf mode with automated context/turn handoff",
 	usage: [
 		"Usage: /lonewolf <subcommand> [options]",
-		"  on [name] [--max-tokens N] [--max-turns N] [--min-handoff-tokens N] [--auto-switch on|off]",
+		"  on [name] [--max-tokens N] [--max-turns N] [--min-handoff-turns N] [--min-handoff-tokens N] [--auto-switch on|off]",
 		"  off",
 		"  status",
 		"  handoff [focus]",
@@ -227,6 +228,10 @@ export const COMMAND_TEXT = {
 	invalidFlag: (flag: string): string => `Unknown option for /lonewolf on: "${flag}".\n${COMMAND_TEXT.usage}`,
 	invalidNumber: (flag: string, raw: string | undefined): string =>
 		`Invalid positive integer for ${flag}: "${raw ?? ""}".`,
+	invalidNonNegativeNumber: (flag: string, raw: string | undefined): string =>
+		`Invalid non-negative integer for ${flag}: "${raw ?? ""}".`,
+	minHandoffTurnsNotReached: (turnCount: number, minHandoffTurns: number): string =>
+		`Cannot hand off before reaching minimum turns (${turnCount}/${minHandoffTurns}).`,
 	invalidAutoSwitch: (raw: string | undefined): string =>
 		`Invalid value for --auto-switch: "${raw ?? ""}". Expected on, off, true, or false.`,
 	invalidChainId: (raw: string): string =>
@@ -239,19 +244,21 @@ export const COMMAND_TEXT = {
 		chainId: string,
 		maxTokens: number,
 		maxTurns: number,
+		minHandoffTurns: number,
 		minHandoffTokens: number,
 		autoSwitch: boolean,
 	): string =>
-		`Updated lonewolf chain "${chainId}" (maxTokens=${maxTokens}, maxTurns=${maxTurns}, minHandoffTokens=${minHandoffTokens}, autoSwitch=${autoSwitch ? "on" : "off"}).`,
+		`Updated lonewolf chain "${chainId}" (maxTokens=${maxTokens}, maxTurns=${maxTurns}, minHandoffTurns=${minHandoffTurns}, minHandoffTokens=${minHandoffTokens}, autoSwitch=${autoSwitch ? "on" : "off"}).`,
 	enabled: (
 		chainId: string,
 		chainIndex: number,
 		maxTokens: number,
 		maxTurns: number,
+		minHandoffTurns: number,
 		minHandoffTokens: number,
 		autoSwitch: boolean,
 	): string =>
-		`Lonewolf mode enabled on chain "${chainId}" (#${chainIndex}; maxTokens=${maxTokens}, maxTurns=${maxTurns}, minHandoffTokens=${minHandoffTokens}, autoSwitch=${autoSwitch ? "on" : "off"}).`,
+		`Lonewolf mode enabled on chain "${chainId}" (#${chainIndex}; maxTokens=${maxTokens}, maxTurns=${maxTurns}, minHandoffTurns=${minHandoffTurns}, minHandoffTokens=${minHandoffTokens}, autoSwitch=${autoSwitch ? "on" : "off"}).`,
 	disabled: (chainId?: string): string =>
 		chainId ? `Lonewolf mode disabled (chain "${chainId}" stopped).` : "Lonewolf mode disabled.",
 	notEnabled: "Lonewolf mode is not currently enabled.",
@@ -269,14 +276,14 @@ export const COMMAND_TEXT = {
 			return [
 				"Lonewolf Status: idle (disabled)",
 				enhancement,
-				`Defaults: maxTokens=${data.maxTokens}, maxTurns=${data.maxTurns}, hardTurnLimit=${data.hardTurnLimit}, minHandoffTokens=${data.minHandoffTokens}, autoSwitch=${data.autoSwitch ? "on" : "off"}`,
+				`Defaults: maxTokens=${data.maxTokens}, maxTurns=${data.maxTurns}, minHandoffTurns=${data.minHandoffTurns}, hardTurnLimit=${data.hardTurnLimit}, minHandoffTokens=${data.minHandoffTokens}, autoSwitch=${data.autoSwitch ? "on" : "off"}`,
 			].join("\n");
 		}
 		const tokenText = data.tokens === null ? "unknown" : `${data.tokens}`;
 		const lines = [
 			`Lonewolf Status: ${data.phase}`,
 			`Chain: ${data.chainId ?? "(none)"} (Chain #${data.chainIndex})`,
-			`Turns: ${data.turnCount}/${data.maxTurns} (soft, minHandoffTokens=${data.minHandoffTokens}, hard limit=${data.hardTurnLimit})`,
+			`Turns: ${data.turnCount}/${data.maxTurns} (minHandoffTurns=${data.minHandoffTurns}, minHandoffTokens=${data.minHandoffTokens}, hard limit=${data.hardTurnLimit})`,
 			`Context: ${tokenText}/${data.maxTokens} tokens`,
 			`Auto-Switch: ${data.autoSwitch ? "on" : "off"}`,
 		];
@@ -347,8 +354,10 @@ export const LIFECYCLE_TEXT = {
 		`Context overflow detected. Generated emergency fallback handoff at ${handoffPath} and queued session handoff.`,
 	softTurnWarn: (turnCount: number, maxTurns: number, minHandoffTokens: number, hardTurnLimit: number): string =>
 		`Lonewolf: reached ${turnCount}/${maxTurns} turns, handoff at ${minHandoffTokens} tokens or ${hardTurnLimit} turns, whichever comes first.`,
-	softTokenWarn: (tokens: number, maxTokens: number): string =>
-		`Lonewolf: context usage reached ${tokens}/${maxTokens} tokens; handoff will trigger at ${maxTokens}.`,
+	softTokenWarn: (tokens: number, maxTokens: number, turnCount?: number, minHandoffTurns?: number): string =>
+		minHandoffTurns !== undefined && turnCount !== undefined && turnCount < minHandoffTurns
+			? `Lonewolf: context usage reached ${tokens}/${maxTokens} tokens; handoff blocked until ${minHandoffTurns} turns (${turnCount}/${minHandoffTurns}).`
+			: `Lonewolf: context usage reached ${tokens}/${maxTokens} tokens; handoff will trigger at ${maxTokens}.`,
 	abortedDuringHandoff: (phase: string): string =>
 		`Lonewolf handoff paused after abort (phase: ${phase}). Run /lonewolf ${phase === "handoff_ready" ? "next" : "handoff"} or /lonewolf off to proceed.`,
 	handoffRetryExhausted: (maxRetries: number): string =>

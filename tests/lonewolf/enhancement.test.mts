@@ -406,7 +406,7 @@ test('SDK: the execution threshold triggers handoff only after U2', async t => {
   const { session, calls, hud } = await setup(t, 'generated', false, api => {
     api.on('input', event => event.text.startsWith('[LONEWOLF HANDOFF') ? { action: 'handled' } : undefined)
   })
-  await session.prompt('/lonewolf on --max-turns 1 --min-handoff-tokens 1')
+  await session.prompt('/lonewolf on --max-turns 1 --min-handoff-turns 0 --min-handoff-tokens 1')
   await session.prompt('task')
   assert.deepEqual(calls.map(users), [['task'], ['task', 'generated']])
   assert.equal(hud()?.phase, 'handoff_required')
@@ -427,7 +427,12 @@ for (const name of ['read', 'unknown']) test(`SDK: no ${name} execution or extra
   assert.deepEqual(ai.getCurrentTools(calls[1]).map(tool => tool.name), ['read', 'bash', 'edit', 'write'])
 })
 
-async function runHandoffPlanningScenario(t: TestContext, continuationPlan?: ContinuationPlanInput, cancel?: 'manual' | 'auto') {
+async function runHandoffPlanningScenario(
+  t: TestContext,
+  continuationPlan?: ContinuationPlanInput,
+  cancel?: 'manual' | 'auto',
+  minHandoffTurns = 0,
+) {
   const harness = createTestHarness()
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR
   const previousOffline = process.env.PI_OFFLINE
@@ -548,7 +553,7 @@ async function runHandoffPlanningScenario(t: TestContext, continuationPlan?: Con
   })
 
   const auto = cancel === 'auto'
-  await runtime.session.prompt('/lonewolf on --auto-switch ' + (auto ? 'on' : 'off') + ' --max-tokens 12000')
+  await runtime.session.prompt('/lonewolf on --auto-switch ' + (auto ? 'on' : 'off') + ' --max-tokens 12000 --min-handoff-turns ' + minHandoffTurns)
   const longTask = 'task '.repeat(10000)
   if (!continuationPlan) {
     await runtime.session.prompt(longTask)
@@ -602,6 +607,16 @@ test('SDK: a hard limit on U1 executes write_handoff on the first attempt', asyn
   assert.ok(result?.role === 'toolResult' && result.toolName === WRITE_HANDOFF_TOOL_NAME)
   assert.equal(result.isError, false, JSON.stringify(result.content))
   assert.equal(getLonewolfHudState(runtime.session.sessionId)?.phase, 'handoff_ready')
+})
+
+test('SDK: default minHandoffTurns (15) blocks U1 hard-limit handoff and rejects enhancement on budget cleanly', async t => {
+  const { calls, runtime } = await runHandoffPlanningScenario(t, undefined, undefined, 15)
+  assert.equal(calls.length, 0)
+  const hud = getLonewolfHudState(runtime.session.sessionId)
+  assert.equal(hud?.phase, 'running')
+  assert.equal(hud?.turnCount, 0)
+  assert.equal(restoreState(runtime.session.sessionManager.getBranch(), DEFAULT_CONFIG)?.enhancement?.reason, 'budget')
+  assert.deepEqual(runtime.session.getActiveToolNames(), ['read', 'bash', 'edit', 'write'])
 })
 
 test('SDK: handoff continuation runs dedicated plan_continuation tool on Chain #2 and carries taskChecklist with CONTINUATION_EXECUTION_GUARD', { timeout: 15000 }, async t => {
@@ -850,7 +865,7 @@ test('SDK: pi-goal loop auto-continues on premature stop, verifies across handof
   })
 
   // Force handoff at turn 4 so Chain #1 demonstrates auto-continuation first, then hands off automatically to Chain #2!
-  await runtime.session.prompt('/lonewolf on --max-turns 4 --min-handoff-tokens 1 --auto-switch off')
+  await runtime.session.prompt('/lonewolf on --max-turns 4 --min-handoff-turns 0 --min-handoff-tokens 1 --auto-switch off')
   assert.equal(await acp.prompt('fix chinese export filenames and tests'), 'end_turn')
   await runtime.session.waitForIdle()
 

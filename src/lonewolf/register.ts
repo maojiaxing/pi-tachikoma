@@ -133,6 +133,7 @@ const SUBCOMMANDS = [
 const ON_FLAGS = [
 	{ flag: "--max-tokens", description: `Hard context token limit (default ${DEFAULT_CONFIG.maxTokens})` },
 	{ flag: "--max-turns", description: `Soft turn limit (default ${DEFAULT_CONFIG.maxTurns}; hard cap ${HARD_TURN_LIMIT})` },
+	{ flag: "--min-handoff-turns", description: `Min turns before handoff is allowed (default ${DEFAULT_CONFIG.minHandoffTurns})` },
 	{ flag: "--min-handoff-tokens", description: `Min context tokens for turn handoff (default ${DEFAULT_CONFIG.minHandoffTokens})` },
 	{ flag: "--auto-switch", description: "Auto-switch on handoff ready (on|off)" },
 ] as const;
@@ -141,6 +142,7 @@ export interface ParsedOnArgs {
 	readonly name?: string;
 	readonly maxTokens?: number;
 	readonly maxTurns?: number;
+	readonly minHandoffTurns?: number;
 	readonly minHandoffTokens?: number;
 	readonly autoSwitch?: boolean;
 	readonly hasConfigUpdate: boolean;
@@ -156,6 +158,12 @@ function parsePositiveIntStrict(raw: string | undefined): number | undefined {
 	return Number.isSafeInteger(num) && num > 0 ? num : undefined;
 }
 
+function parseNonNegativeIntStrict(raw: string | undefined): number | undefined {
+	if (!raw || !/^\d+$/.test(raw)) return undefined;
+	const num = Number(raw);
+	return Number.isSafeInteger(num) && num >= 0 ? num : undefined;
+}
+
 function parseAutoSwitchStrict(raw: string | undefined): boolean | undefined {
 	if (!raw) return undefined;
 	const lower = raw.toLowerCase();
@@ -169,6 +177,7 @@ export function parseOnArgs(rest: string): ParseOnArgsResult {
 	let name: string | undefined;
 	let maxTokens: number | undefined;
 	let maxTurns: number | undefined;
+	let minHandoffTurns: number | undefined;
 	let minHandoffTokens: number | undefined;
 	let autoSwitch: boolean | undefined;
 	const positionals: string[] = [];
@@ -194,6 +203,12 @@ export function parseOnArgs(rest: string): ParseOnArgsResult {
 				const parsed = parsePositiveIntStrict(value);
 				if (parsed === undefined) return { ok: false, error: COMMAND_TEXT.invalidNumber(flag, value) };
 				maxTurns = parsed;
+				break;
+			}
+			case "--min-handoff-turns": {
+				const parsed = parseNonNegativeIntStrict(value);
+				if (parsed === undefined) return { ok: false, error: COMMAND_TEXT.invalidNonNegativeNumber(flag, value) };
+				minHandoffTurns = parsed;
 				break;
 			}
 			case "--min-handoff-tokens": {
@@ -240,12 +255,13 @@ export function parseOnArgs(rest: string): ParseOnArgsResult {
 	const hasConfigUpdate =
 		maxTokens !== undefined ||
 		maxTurns !== undefined ||
+		minHandoffTurns !== undefined ||
 		minHandoffTokens !== undefined ||
 		autoSwitch !== undefined;
 
 	return {
 		ok: true,
-		value: { name, maxTokens, maxTurns, minHandoffTokens, autoSwitch, hasConfigUpdate },
+		value: { name, maxTokens, maxTurns, minHandoffTurns, minHandoffTokens, autoSwitch, hasConfigUpdate },
 	};
 }
 
@@ -523,7 +539,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 		pauseOnTurn = false;
 		if (triggerReason) return;
 		safeNotify(ctx, COMMAND_TEXT.enabled(
-			chainId, state.chainIndex, config.maxTokens, config.maxTurns, config.minHandoffTokens, config.autoSwitch,
+			chainId, state.chainIndex, config.maxTokens, config.maxTurns, config.minHandoffTurns, config.minHandoffTokens, config.autoSwitch,
 		), "info");
 	};
 
@@ -1151,7 +1167,11 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 		if (outcome.kind === "soft_token_warn") {
 			if (!outcome.alreadyWarned) {
 				state.softWarned = true;
-				safeNotify(ctx, LIFECYCLE_TEXT.softTokenWarn(tokens!, state.config.maxTokens), "warning");
+				safeNotify(
+					ctx,
+					LIFECYCLE_TEXT.softTokenWarn(tokens!, state.config.maxTokens, state.turnCount, state.config.minHandoffTurns),
+					"warning",
+				);
 			}
 			persistState(pi, state);
 			syncHudAndStatus(pi, ctx, state, tokens);
@@ -1170,6 +1190,8 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 		}
 		if (state.phase === "running" && state.awaitingNextTaskTurn) return;
 		if (state.phase === "handoff_ready") return { cancel: true };
+		// Minimum handoff turns takes priority over compaction-triggered handoffs; allow native compaction instead.
+		if (state.phase === "running" && state.turnCount < state.config.minHandoffTurns) return;
 
 		if (event.reason === "threshold") {
 			if (state.phase === "running" && !isGoalLoopStopped(state.goal, state.goalCorrupt)) {
@@ -1909,7 +1931,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 						safeNotify(ctx, parsed.error, "error");
 						return;
 					}
-					const { name, maxTokens, maxTurns, minHandoffTokens, autoSwitch, hasConfigUpdate } = parsed.value;
+					const { name, maxTokens, maxTurns, minHandoffTurns, minHandoffTokens, autoSwitch, hasConfigUpdate } = parsed.value;
 
 					if (state.enabled) {
 						if (state.phase !== "running") {
@@ -1926,6 +1948,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 						}
 						const nextMaxTokens = maxTokens ?? state.config.maxTokens;
 						const nextMaxTurns = maxTurns ?? state.config.maxTurns;
+						const nextMinHandoffTurns = minHandoffTurns ?? state.config.minHandoffTurns;
 						const nextMinHandoff = resolveMinHandoffTokens(
 							nextMaxTokens,
 							minHandoffTokens,
@@ -1937,6 +1960,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 							...state.config,
 							maxTokens: nextMaxTokens,
 							maxTurns: nextMaxTurns,
+							minHandoffTurns: nextMinHandoffTurns,
 							minHandoffTokens: nextMinHandoff,
 							autoSwitch: nextAutoSwitch,
 						};
@@ -1963,6 +1987,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 								state.chainId ?? "",
 								state.config.maxTokens,
 								state.config.maxTurns,
+								state.config.minHandoffTurns,
 								state.config.minHandoffTokens,
 								state.config.autoSwitch,
 							),
@@ -1991,7 +2016,11 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 							} else if (outcome.kind === "soft_token_warn" && !outcome.alreadyWarned) {
 								state.softWarned = true;
 								persistState(pi, state);
-								safeNotify(ctx, LIFECYCLE_TEXT.softTokenWarn(tokens!, state.config.maxTokens), "warning");
+								safeNotify(
+									ctx,
+									LIFECYCLE_TEXT.softTokenWarn(tokens!, state.config.maxTokens, state.turnCount, state.config.minHandoffTurns),
+									"warning",
+								);
 							}
 						}
 						return;
@@ -2000,6 +2029,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 					const baseConfig = loadBaseConfig();
 					const effMaxTokens = maxTokens ?? baseConfig.maxTokens;
 					const effMaxTurns = maxTurns ?? baseConfig.maxTurns;
+					const effMinHandoffTurns = minHandoffTurns ?? baseConfig.minHandoffTurns;
 					const effMinHandoff = resolveMinHandoffTokens(
 						effMaxTokens,
 						minHandoffTokens,
@@ -2010,6 +2040,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 						...baseConfig,
 						maxTokens: effMaxTokens,
 						maxTurns: effMaxTurns,
+						minHandoffTurns: effMinHandoffTurns,
 						minHandoffTokens: effMinHandoff,
 						autoSwitch: effAutoSwitch,
 					};
@@ -2053,6 +2084,7 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 							chainIndex: state.chainIndex,
 							turnCount: state.turnCount,
 							maxTurns: config.maxTurns,
+							minHandoffTurns: config.minHandoffTurns,
 							hardTurnLimit: HARD_TURN_LIMIT,
 							minHandoffTokens: config.minHandoffTokens,
 							tokens: safeContextTokens(ctx),
@@ -2070,6 +2102,11 @@ export function registerLonewolf(pi: ExtensionAPI): void {
 				case "handoff": {
 					if (state.phase === "handoff_ready") {
 						safeNotify(ctx, COMMAND_TEXT.handoffAlreadyReady, "warning");
+						return;
+					}
+					const effectiveMinTurns = state.enabled ? state.config.minHandoffTurns : loadBaseConfig().minHandoffTurns;
+					if (state.phase !== "handoff_required" && state.turnCount < effectiveMinTurns) {
+						safeNotify(ctx, COMMAND_TEXT.minHandoffTurnsNotReached(state.turnCount, effectiveMinTurns), "warning");
 						return;
 					}
 					const focus = rest || undefined;
